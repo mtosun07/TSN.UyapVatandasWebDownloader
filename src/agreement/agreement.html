@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: kullanıcı sözleşmesi</title>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="agreement.css">
+</head>
+<body>
+  <main class="page">
+    <header class="masthead">
+      <p class="brand">
+        <img src="../../icons/icon32.png" alt="" width="20" height="20">
+        <span>Kâtip</span>
+      </p>
+      <p id="introText" class="lead">
+        Kâtip’i kullanmaya başlamadan önce aşağıdaki sözleşmenin tamamı okunmalı ve kabul edilmelidir.
+        Sözleşme kabul edilmeden eklenti hiçbir işlem yapmaz.
+      </p>
+    </header>
+
+    <p id="loadError" class="notice" data-tone="error" role="alert" hidden></p>
+
+    <article id="agreementText" class="agreement" aria-live="polite">
+      <p class="muted">Sözleşme metni yükleniyor…</p>
+    </article>
+  </main>
+
+  <footer class="consent" id="consentBar" aria-label="Sözleşme onayı" hidden>
+    <div class="consent-inner">
+      <div id="acceptBlock" hidden>
+        <label class="check">
+          <input id="consentCheckbox" type="checkbox">
+          <span>Sözleşmenin tamamını okudum, anladım ve kabul ediyorum.</span>
+        </label>
+        <div class="consent-actions">
+          <button id="acceptBtn" class="btn btn-primary" type="button" disabled>Kabul ediyorum</button>
+          <button id="declineBtn" class="btn btn-quiet" type="button">Kabul etmiyorum</button>
+        </div>
+        <p id="declineNote" class="notice" data-tone="warn" hidden>
+          Sözleşme kabul edilmeden Kâtip kullanılamaz. Eklentiyi kaldırmak için
+          <button id="uninstallBtn" class="link" type="button">eklentiyi kaldır</button>
+          bağlantısı kullanılabilir.
+        </p>
+      </div>
+
+      <div id="acceptedBlock" hidden>
+        <p id="acceptedText" class="accepted"></p>
+        <div class="consent-actions">
+          <button id="closeBtn" class="btn btn-secondary" type="button">Kapat</button>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../shared/constants.js"></script>
+  <script src="agreement.js"></script>
+</body>
+</html>

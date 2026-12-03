@@ -1,0 +1,18 @@
+{
+  "extName": {
+    "message": "Kâtip – UYAP Vatandaş Toplu Evrak İndirici",
+    "description": "Chrome Web Mağazası ve eklenti listesinde görünen ad"
+  },
+  "extShortName": {
+    "message": "Kâtip",
+    "description": "Dar alanlarda görünen kısa ad"
+  },
+  "extDescription": {
+    "message": "UYAP Vatandaş Portal'daki dava dosyanızın tüm evraklarını ve eklerini klasör düzeniyle tek seferde bilgisayarınıza indirir.",
+    "description": "En fazla 132 karakter"
+  },
+  "actionTitle": {
+    "message": "Kâtip: dava dosyasındaki evrakları indir",
+    "description": "Araç çubuğu düğmesinin ipucu"
+  }
+}

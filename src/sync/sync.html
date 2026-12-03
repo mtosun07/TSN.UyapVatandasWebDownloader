@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: klasörle eşitle</title>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="sync.css">
+</head>
+<body>
+  <main class="page">
+    <header class="masthead">
+      <p class="brand">
+        <img src="../../icons/icon32.png" alt="" width="20" height="20">
+        <span>Kâtip</span>
+      </p>
+      <h1>Önceki indirme klasörüyle eşitle</h1>
+      <p class="lead">
+        Daha önce indirdiğiniz klasördeki dosyalar, açık dava dosyasının evrak listesiyle tek tek karşılaştırılır.
+        Oturum düştüğünde inen hata sayfaları ayıklanır ve yalnızca eksik evraklar indirilir.
+        Karşılaştırma bu bilgisayarda yapılır; dosyaların yalnızca adları ve boyutları okunur.
+      </p>
+      <div class="case-chip" id="caseChip">
+        <span class="case-chip-tab">Açık dosya</span>
+        <span class="case-chip-body" id="caseTitle">Okunuyor</span>
+      </div>
+    </header>
+
+    <p id="globalError" class="notice" data-tone="error" role="alert" hidden></p>
+
+    <ol class="steps">
+      <li class="step" id="step1" data-state="active">
+        <div class="step-marker" aria-hidden="true">1</div>
+        <div class="step-body">
+          <h2>Evrak listesini okuyun</h2>
+          <p class="step-text">
+            UYAP sekmesindeki tüm sayfalar ve klasörler açılarak liste çıkarılır. Bu adımda hiçbir dosya indirilmez;
+            bitene kadar UYAP sekmesinde işlem yapmayın.
+          </p>
+          <div class="step-actions">
+            <button id="scanBtn" class="btn btn-primary" type="button">Listeyi oku</button>
+            <button id="cancelScanBtn" class="btn btn-quiet" type="button" hidden>Durdur</button>
+          </div>
+          <p id="scanStatus" class="step-status" aria-live="polite"></p>
+        </div>
+      </li>
+
+      <li class="step" id="step2" data-state="locked">
+        <div class="step-marker" aria-hidden="true">2</div>
+        <div class="step-body">
+          <h2>İndirme klasörünü seçin</h2>
+          <p class="step-text">
+            Bu dava dosyası için beklenen klasör:
+          </p>
+          <p class="path"><span class="path-root">…\UYAP_Evraklar\</span><strong id="expectedFolder">—</strong></p>
+          <p class="step-text muted">
+            Dava klasörünü içeren üst klasör (örneğin <strong>UYAP_Evraklar</strong>) da seçilebilir. Eksik evraklar
+            seçilen klasöre yazılacağı ve hatalı dosyalar silinebileceği için Chrome’un soracağı düzenleme iznine onay verin.
+          </p>
+          <span id="expectedFolderInline" hidden></span>
+          <div class="step-actions">
+            <button id="pickBtn" class="btn btn-primary" type="button" disabled>Klasör seç</button>
+            <input id="dirInput" type="file" webkitdirectory multiple hidden>
+          </div>
+          <p id="pickStatus" class="step-status" aria-live="polite"></p>
+        </div>
+      </li>
+
+      <li class="step" id="step3" data-state="locked">
+        <div class="step-marker" aria-hidden="true">3</div>
+        <div class="step-body">
+          <h2>Sonucu kontrol edip eşitleyin</h2>
+          <p class="step-text" id="step3Placeholder">Klasör seçildiğinde karşılaştırma sonucu burada görünür.</p>
+
+          <div id="resultBlock" hidden>
+            <div id="mismatchBox" class="verdict" data-tone="error" hidden>
+              <p class="verdict-title">Bu klasördeki dosyalar bu dava dosyasına ait değil gibi görünüyor; karışıklık yaşayabilirsiniz.</p>
+              <ul id="mismatchReasons" class="verdict-reasons"></ul>
+              <label class="check">
+                <input id="forceContinueCheckbox" type="checkbox">
+                <span>Riski anlıyorum, yine de bu klasörle devam edilsin.</span>
+              </label>
+            </div>
+            <div id="matchBox" class="verdict" data-tone="ok" hidden>
+              <p class="verdict-title" id="matchTitle">Klasör bu dava dosyasına ait.</p>
+              <p class="verdict-text" id="matchText">Klasördeki dosyalar dava dosyasındaki evraklarla eşleşti.</p>
+            </div>
+
+            <table class="ledger">
+              <caption class="sr-only">Karşılaştırma sonucu</caption>
+              <tbody>
+                <tr>
+                  <th scope="row">Dava dosyasındaki evrak ve ek</th>
+                  <td class="num" id="stExpected">0</td>
+                  <td class="note">Taramada bulunanların tamamı</td>
+                </tr>
+                <tr data-tone="ok">
+                  <th scope="row">Klasörde doğrulanan</th>
+                  <td class="num" id="stMatched">0</td>
+                  <td class="note">Yeniden indirilmeyecek</td>
+                </tr>
+                <tr data-tone="accent">
+                  <th scope="row">İndirilecek</th>
+                  <td class="num" id="stMissing">0</td>
+                  <td class="note">Klasörde gerçek dosyası yok</td>
+                </tr>
+                <tr data-tone="error">
+                  <th scope="row">Hatalı dosya</th>
+                  <td class="num" id="stBroken">0</td>
+                  <td class="note">Hata sayfası, boş ya da yarım dosya</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="lists">
+              <details id="brokenDetails">
+                <summary>Hatalı dosyalar <span class="figure" id="brokenCount">0</span></summary>
+                <ul id="brokenList" class="file-list"></ul>
+              </details>
+              <details id="missingDetails">
+                <summary>İndirilecek evraklar <span class="figure" id="missingCount">0</span></summary>
+                <ul id="missingList" class="file-list"></ul>
+              </details>
+              <details id="foreignDetails">
+                <summary>Dava dosyasıyla eşleşmeyen dosyalar <span class="figure" id="foreignCount">0</span></summary>
+                <ul id="foreignList" class="file-list"></ul>
+              </details>
+              <details id="sameIdentityDetails">
+                <summary>Bilgileri başka bir evrakla aynı olan kayıtlar <span class="figure" id="sameIdentityCount">0</span></summary>
+                <p class="file-list-note">
+                  Bu kayıtların adı, tarihi, birim evrak numarası ve türü dava dosyasındaki başka bir evrakla aynıdır; UYAP’ta ise
+                  ayrı evrak olarak listelenir. Her biri ayrı dosya olarak indirilir ve adına “-2”, “-3” eki alır.
+                  Klasörde bulunmayanlar indirilecekler listesine eklenmiştir.
+                </p>
+                <ul id="sameIdentityList" class="file-list"></ul>
+              </details>
+              <details id="duplicateDetails">
+                <summary>Aynı evrakın ikinci kopyaları <span class="figure" id="duplicateCount">0</span></summary>
+                <p class="file-list-note">Bu dosyalara dokunulmaz.</p>
+                <ul id="duplicateList" class="file-list"></ul>
+              </details>
+            </div>
+
+            <label class="check" id="deleteBrokenRow">
+              <input id="deleteBrokenCheckbox" type="checkbox" checked>
+              <span id="deleteBrokenText">Hatalı dosyaları klasörden sil (gerçek evraklara dokunulmaz)</span>
+            </label>
+            <p id="deleteUnavailableNote" class="step-text muted" hidden></p>
+
+            <div class="step-actions">
+              <button id="applyBtn" class="btn btn-primary" type="button">Eşitle</button>
+            </div>
+            <p id="applyStatus" class="step-status" aria-live="polite"></p>
+
+            <div id="startRow" class="finish" hidden>
+              <p id="targetNote" class="step-text"></p>
+              <label class="check" id="rememberRootRow" hidden>
+                <input id="rememberRootCheckbox" type="checkbox" checked>
+                <span id="rememberRootText">Bu klasörü indirme yeri olarak hatırla</span>
+              </label>
+              <button id="startMissingBtn" class="btn btn-primary btn-wide" type="button">Eksik evrakları indir</button>
+            </div>
+          </div>
+        </div>
+      </li>
+    </ol>
+  </main>
+
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/naming.js"></script>
+  <script src="../shared/folder-sync.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="sync.js"></script>
+</body>
+</html>

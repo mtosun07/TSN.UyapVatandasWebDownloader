@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <title>UYAP Vatandaş Portal (Yerel Doğrulama Ortamı)</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; background: #eef2f6; color: #1e293b; }
+    .modal-dialog { max-width: 920px; margin: 0 auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.12); }
+    .modal-header { padding: 12px 16px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+    .modal-title { margin: 0; color: #1d4ed8; font-size: 16px; }
+    .modal-body { padding: 14px 16px; position: relative; }
+    .nav-tabs { list-style: none; padding: 0; margin: 0 0 14px 0; display: flex; gap: 6px; border-bottom: 1px solid #cbd5e1; }
+    .nav-tabs li { padding: 6px 12px; border: 1px solid transparent; border-bottom: none; cursor: pointer; }
+    .nav-tabs li.active { background: #fff; border-color: #cbd5e1; font-weight: bold; color: #0284c7; }
+    .nav-tabs a { text-decoration: none; color: inherit; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    .pagination { list-style: none; display: inline-flex; gap: 4px; padding: 0; margin: 0; }
+    .pagination li { border: 1px solid #cbd5e1; border-radius: 4px; }
+    .pagination li a { display: block; padding: 4px 10px; text-decoration: none; color: #0284c7; }
+    .pagination li.active { background: #0284c7; }
+    .pagination li.active a { color: #fff; }
+    .pagination li.disabled a { color: #94a3b8; pointer-events: none; }
+    ul.filetree, ul.filetree ul { list-style: none; padding-left: 20px; margin: 4px 0; }
+    ul.filetree > li { padding-left: 0; }
+    .hitarea { display: inline-block; width: 14px; height: 14px; margin-right: 4px; cursor: pointer; text-align: center; line-height: 12px; border: 1px solid #94a3b8; border-radius: 2px; font-size: 11px; user-select: none; }
+    .folder { font-weight: 600; cursor: pointer; padding: 2px 4px; }
+    .file { cursor: pointer; padding: 2px 6px; border-radius: 3px; display: inline-block; }
+    .file:hover { background: #e0f2fe; }
+    .blockUI.blockOverlay { position: absolute; inset: 0; background: rgba(255,255,255,0.75); display: flex; align-items: center; justify-content: center; font-weight: bold; z-index: 50; }
+
+    /* UYAP JSP "Görüntüle / Kaydet" yüzer bağlam menüsü (b-m-mpanel / jqContextMenu stili: button/a/modal yok!) */
+    .b-m-mpanel {
+      position: absolute;
+      width: 118px;
+      background: #ffffff;
+      border: 1px solid #9ca3af;
+      box-shadow: 2px 3px 8px rgba(0,0,0,0.18);
+      padding: 2px;
+      z-index: 99997;
+      user-select: none;
+      font-size: 12px;
+    }
+    .b-m-gutter {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 26px;
+      background: #e5e7eb;
+    }
+    .b-m-item {
+      position: relative;
+      padding: 4px 8px 4px 32px;
+      cursor: pointer;
+      color: #111827;
+      font-weight: 600;
+    }
+    .b-m-item.b-m-ifocus {
+      background: #dbeafe;
+    }
+    .b-m-split {
+      margin: 2px 2px 2px 28px;
+      border-top: 1px solid #d1d5db;
+    }
+    .evrak-action-dialog {
+      position: fixed;
+      top: 30%;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #ffffff;
+      border: 1px solid #94a3b8;
+      border-radius: 8px;
+      padding: 16px 20px;
+      box-shadow: 0 14px 32px rgba(0,0,0,0.25);
+      z-index: 1000;
+      min-width: 300px;
+    }
+    .evrak-action-buttons { display: flex; gap: 8px; justify-content: flex-end; }
+    .btn { padding: 6px 12px; border-radius: 4px; border: 1px solid #cbd5e1; cursor: pointer; background: #f8fafc; }
+    .btn-primary { background: #0284c7; color: #fff; border-color: #0284c7; }
+  </style>
+</head>
+<body>
+  <div class="modal-dialog modal-lg" id="modal-dialog">
+    <div class="modal-content modal-lg" id="modal-content">
+      <div class="modal-header">
+        <h4 id="dosyaTitle" class="modal-title font-blue bold">2024/999 - Örnek 1. Asliye Hukuk Mahkemesi - Hukuk Dava Dosyası</h4>
+        <button type="button" class="close" id="mainModalCloseBtn" aria-label="Kapat">×</button>
+      </div>
+      <div class="modal-body" id="modalBody">
+        <div class="tabbable">
+          <ul class="nav nav-tabs parent" id="dosya_goruntule_ul">
+            <li id="li_dosya_ayrinti_bilgileri">
+              <a href="#dosya_ayrinti_bilgileri_tab" id="linkInfoTab">Dosya Bilgileri</a>
+            </li>
+            <li id="li_dosya_evrak_bilgileri" class="active">
+              <a href="#dosya_evrak_bilgileri_tab" id="linkEvrakTab">Evrak</a>
+            </li>
+            <li id="li_dosya_evrak_gonderme">
+              <a href="#dosya_evrak_gonderme_tab" id="linkGonderTab">Evrak Gönderme</a>
+            </li>
+          </ul>
+
+          <div class="tab-content" id="dosya_goruntule_tab">
+            <div class="tab-pane" id="dosya_ayrinti_bilgileri_tab">
+              <p>Dava Türü: Örnek Alacak Davası (Test Ortamı)</p>
+            </div>
+
+            <div class="tab-pane active" id="dosya_evrak_bilgileri_tab">
+              <div id="dosya_evrak_bilgileri_result"></div>
+            </div>
+
+            <!-- Başka sekmedeki alakasız Kaydet butonu: Eklenti buna ASLA tıklamamalı -->
+            <div class="tab-pane" id="dosya_evrak_gonderme_tab">
+              <button type="button" class="btn btn-primary" id="unrelatedSaveBtn">Kaydet</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="actionModalHost"></div>
+
+  <script>
+    (function initMockUyap() {
+      const params = new URLSearchParams(window.location.search);
+      const startOnInfoTab = params.get('startOnInfoTab') === '1';
+      const unexpectedDom = params.get('unexpectedDom') === '1';
+      const viewerNoAutoClick = params.get('viewerNoAutoClick') === '1';
+      const singlePage = params.get('singlePage') === '1';
+      // Two different evrak (different evrak_id) with identical visible metadata, as they occur on the portal.
+      const twinDoc = params.get('twin') === '1';
+      let failOnceId = params.get('failOnce') || '';
+      // Session-timeout simulation: after N successful saves the portal answers Kaydet with a
+      // 437-byte Hata.html until window.__uyapRelogin() is called (user logs in again).
+      const sessionExpireAfter = Number.parseInt(params.get('sessionExpireAfter') || '0', 10) || 0;
+      let successfulSaves = 0;
+      let sessionExpired = false;
+      window.__uyapRelogin = () => { sessionExpired = false; successfulSaves = -100000; };
+
+      window.__unrelatedSaveClicked = false;
+      document.getElementById('unrelatedSaveBtn').addEventListener('click', () => {
+        window.__unrelatedSaveClicked = true;
+      });
+
+      const liInfo = document.getElementById('li_dosya_ayrinti_bilgileri');
+      const liEvrak = document.getElementById('li_dosya_evrak_bilgileri');
+      const paneInfo = document.getElementById('dosya_ayrinti_bilgileri_tab');
+      const paneEvrak = document.getElementById('dosya_evrak_bilgileri_tab');
+
+      function switchTab(tabName) {
+        if (tabName === 'info') {
+          liInfo.classList.add('active');
+          liEvrak.classList.remove('active');
+          paneInfo.classList.add('active');
+          paneEvrak.classList.remove('active');
+        } else {
+          liInfo.classList.remove('active');
+          liEvrak.classList.add('active');
+          paneInfo.classList.remove('active');
+          paneEvrak.classList.add('active');
+          if (!document.getElementById('dosya_evrak_bilgileri_result').innerHTML.trim()) {
+            renderEvrakPage(1, true);
+          }
+        }
+      }
+
+      document.getElementById('linkInfoTab').addEventListener('click', (e) => {
+        e.preventDefault();
+        switchTab('info');
+      });
+      document.getElementById('linkEvrakTab').addEventListener('click', (e) => {
+        e.preventDefault();
+        switchTab('evrak');
+      });
+
+      function makeTooltip(birimNo, onayTarih, turu, tipi) {
+        return (
+          '&lt;div&gt;Birim Evrak No: ' + birimNo + '&lt;/div&gt;' +
+          '&lt;div&gt;Evrakın Onaylandığı Tarih : ' + onayTarih + '&lt;/div&gt;' +
+          '&lt;div&gt;Sisteme Gönderildiği Tarih: ' + onayTarih + '&lt;/div&gt;' +
+          '&lt;div&gt;Türü: ' + turu + '&lt;/div&gt;' +
+          '&lt;div&gt;Tipi: ' + tipi + '&lt;/div&gt;'
+        );
+      }
+
+      const totalPages = singlePage ? 1 : 2;
+
+      // Tree layout as observed on the real portal:
+      //   "<Mahkeme> <Esas>" > ["Dosyaya Eklenen Son 20 Evrak", "Tüm Evraklar" > ["<Esas> (<Dosya türü>)" > "<Tür> (N)" > evrak > ekler]]
+      // The recent folder is repeated on every page with re-issued evrak_id values.
+      function fileLi(id, label, tip, atts) {
+        const tipAttr = tip ? makeTooltip(tip[0], tip[1], tip[2], tip[3]) : '';
+        if (!atts || atts.length === 0) {
+          return `<li><span class="file" evrak_id="&quot;${id}&quot;" data-original-title="${tipAttr}">${label}</span></li>`;
+        }
+        const inner = atts.map((attId, i) =>
+          `<li><span class="file" ana_evrak_id="9${i}" evrak_id="&quot;${attId}&quot;">Ek ${i + 1}</span></li>`).join('');
+        return `<li class="expandable"><div class="hitarea expandable-hitarea">+</div>` +
+          `<span class="file" evrak_id="&quot;${id}&quot;" data-original-title="${tipAttr}">${label}</span>` +
+          `<ul style="display: none;">${inner}</ul></li>`;
+      }
+
+      function folderLi(name, innerHtml, extraStyle) {
+        return `<li class="closed expandable"><div class="hitarea closed-hitarea expandable-hitarea">+</div>` +
+          `<span class="folder"${extraStyle ? ` style="${extraStyle}"` : ''}>${name}</span>` +
+          `<ul style="display: none;">${innerHtml}</ul></li>`;
+      }
+
+      const TIP_DILEKCE = ['101', '10/03/2025', 'Dava Dilekçesi', 'GLN'];
+      const TIP_MUZEKKERE = ['205', '14/05/2025', 'Genel Müzekkere', 'GDN'];
+      const TIP_BILIRKISI = ['310', '19/02/2026', 'Bilirkişi Raporu', 'DOSYA'];
+      const TIP_ARA_KARAR = ['400', '20/11/2026', 'Ara Karar', 'GDN'];
+
+      function recentFolderHtml(pageNumber) {
+        const sfx = pageNumber === 1 ? '' : `_RE${pageNumber}`;
+        let inner =
+          fileLi(`MOCK_DOC_P1_1${sfx}`, 'Dava Dilekçesi 10/03/2025', TIP_DILEKCE) +
+          fileLi(`MOCK_DOC_P1_2${sfx}`, 'Genel Müzekkere 14/05/2025', TIP_MUZEKKERE,
+            [`MOCK_ATT_P1_2_1${sfx}`, `MOCK_ATT_P1_2_2${sfx}`, `MOCK_ATT_P1_2_3${sfx}`]);
+        if (!singlePage) {
+          // Same document as the one under "Tüm Evraklar" on page 2, but with a different evrak_id.
+          inner += fileLi(`MOCK_REC_310${sfx}`, 'Bilirkişi Raporu 19/02/2026', TIP_BILIRKISI);
+        }
+        // Listed only in the recent folder: must be saved under "Diğer Evraklar".
+        inner += fileLi(`MOCK_REC_ONLY${sfx}`, 'Ara Karar 20/11/2026', TIP_ARA_KARAR);
+        return folderLi('Dosyaya Eklenen Son 20 Evrak', inner, 'color: red;');
+      }
+
+      function caseRoot(innerHtml) {
+        return `
+          <ul id="browser" class="filetree treeview-gray treeview">
+            <li class="collapsable lastCollapsable">
+              <div class="hitarea collapsable-hitarea">-</div>
+              <span class="folder">Örnek 1. Asliye Hukuk Mahkemesi 2024/999</span>
+              <ul>${innerHtml}</ul>
+            </li>
+          </ul>`;
+      }
+
+      function buildPage1TreeHtml() {
+        const muzekkereCount = twinDoc ? 2 : 1;
+        const esas =
+          folderLi('Dava Dilekçesi (1)', fileLi('MOCK_DOC_P1_1', 'Dava Dilekçesi 10/03/2025', TIP_DILEKCE)) +
+          folderLi(`Genel Müzekkere (${muzekkereCount})`,
+            fileLi('MOCK_DOC_P1_2', 'Genel Müzekkere 14/05/2025', TIP_MUZEKKERE, ['MOCK_ATT_P1_2_1', 'MOCK_ATT_P1_2_2', 'MOCK_ATT_P1_2_3']) +
+            (twinDoc ? fileLi('MOCK_DOC_P1_2_TWIN', 'Genel Müzekkere 14/05/2025', TIP_MUZEKKERE, ['MOCK_ATT_P1_2_TWIN_1']) : ''));
+        return caseRoot(
+          recentFolderHtml(1) +
+          folderLi('Tüm Evraklar', folderLi('2024/999 (Hukuk Dava Dosyası)', esas))
+        );
+      }
+
+      function buildPage2TreeHtml() {
+        const esas =
+          folderLi('Duruşma Tutanağı (2)',
+            fileLi('MOCK_DOC_P2_SAME_A', 'Duruşma Tutanağı 07/01/2026', null) +
+            fileLi('MOCK_DOC_P2_SAME_B', 'Duruşma Tutanağı 07/01/2026', null)) +
+          folderLi('Bilirkişi Raporu (1)', fileLi('MOCK_TRANSIENT_ERR', 'Bilirkişi Raporu 19/02/2026', TIP_BILIRKISI));
+        return caseRoot(
+          recentFolderHtml(2) +
+          folderLi('Tüm Evraklar', folderLi('2024/999 (Hukuk Dava Dosyası)', esas))
+        );
+      }
+
+      function renderEvrakPage(pageNumber, withDelay = false) {
+        const resultDiv = document.getElementById('dosya_evrak_bilgileri_result');
+        if (unexpectedDom) {
+          resultDiv.innerHTML = '<div class="unknown-new-portal-widget"><p>Tanınmayan Özel Arayüz</p></div>';
+          return;
+        }
+
+        const finishRender = () => {
+          const prevDisabled = pageNumber <= 1 ? 'disabled' : '';
+          const nextDisabled = pageNumber >= totalPages ? 'disabled' : '';
+          const prevLp = Math.max(1, pageNumber - 1);
+          const nextLp = Math.min(totalPages, pageNumber + 1);
+
+          let pageLis = `<li data-lp="${prevLp}" class="prev ${prevDisabled}"><a href="javascript:void(0);">Önceki</a></li>`;
+          for (let p = 1; p <= totalPages; p += 1) {
+            pageLis += `<li data-lp="${p}" class="${p === pageNumber ? 'active' : ''}"><a href="javascript:void(0);">${p}</a></li>`;
+          }
+          pageLis += `<li data-lp="${nextLp}" class="next ${nextDisabled}"><a href="javascript:void(0);">Sonraki</a></li>`;
+
+          const treeHtml = pageNumber === 1 ? buildPage1TreeHtml() : buildPage2TreeHtml();
+
+          resultDiv.innerHTML = `
+            <div class="row">
+              <p>
+                Toplam <span class="bold" id="pageTotalSpan">${totalPages}</span> sayfadan
+                <span class="bold" id="pageNumberSpan">${pageNumber}</span>. sayfa gösteriliyor.
+                <button type="button" class="btn btn-primary" value="1" id="onizleme">Ön İzlemeyi Aktifleştir</button>
+              </p>
+              <div id="dynamic_doc_page">
+                <ul class="pagination bootpag">${pageLis}</ul>
+              </div>
+            </div>
+            <hr>
+            ${treeHtml}
+          `;
+
+          bindTreeEvents(resultDiv);
+          bindPaginationEvents(resultDiv);
+        };
+
+        if (withDelay) {
+          const overlay = document.createElement('div');
+          overlay.className = 'blockUI blockOverlay';
+          overlay.textContent = 'Dosya Evrak Bilgileri Getirilirken Lütfen Bekleyiniz...';
+          document.getElementById('modalBody').appendChild(overlay);
+          setTimeout(() => {
+            overlay.remove();
+            finishRender();
+          }, 180);
+        } else {
+          finishRender();
+        }
+      }
+
+      function bindTreeEvents(scope) {
+        scope.querySelectorAll('.hitarea, span.folder').forEach((toggle) => {
+          toggle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const li = toggle.closest('li');
+            if (!li) return;
+            const ul = Array.from(li.children).find((ch) => ch.tagName === 'UL');
+            if (!ul) return;
+            const isHidden = ul.style.display === 'none';
+            ul.style.display = isHidden ? 'block' : 'none';
+            li.classList.toggle('expandable', !isHidden);
+            li.classList.toggle('closed', !isHidden);
+            li.classList.toggle('collapsable', isHidden);
+          });
+        });
+
+        scope.querySelectorAll('span.file').forEach((fileSpan) => {
+          const onSelectEvrak = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const rawId = (fileSpan.getAttribute('evrak_id') || '').replace(/"/g, '');
+            const label = fileSpan.textContent.trim();
+            const rect = fileSpan.getBoundingClientRect();
+            const pageX = (e.pageX || Math.round(rect.left + 40));
+            const pageY = (e.pageY || Math.round(rect.bottom + 4));
+            openEvrakOptionsDialog(rawId, label, pageX, pageY);
+          };
+          fileSpan.addEventListener('click', onSelectEvrak);
+          fileSpan.addEventListener('contextmenu', onSelectEvrak);
+        });
+      }
+
+      function bindPaginationEvents(scope) {
+        scope.querySelectorAll('#dynamic_doc_page li:not(.disabled):not(.active) a').forEach((a) => {
+          a.addEventListener('click', (e) => {
+            e.preventDefault();
+            const li = a.closest('li');
+            const lp = Number.parseInt(li.getAttribute('data-lp'), 10);
+            if (Number.isFinite(lp)) {
+              renderEvrakPage(lp, true);
+            }
+          });
+        });
+      }
+
+      function createMinimalPdfBytes(docLabel, docId) {
+        const text = `MOCK PDF - ${docLabel} (${docId})`;
+        const pdfContent = `%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R >> endobj
+4 0 obj << /Length ${text.length + 24} >> stream
+BT /F1 12 Tf 20 80 Td (${text.replace(/[()\\]/g, '')}) Tj ET
+endstream endobj
+xref
+0 5
+0000000000 65535 f 
+trailer << /Root 1 0 R /Size 5 >>
+startxref
+220
+%%EOF`;
+        return new TextEncoder().encode(pdfContent);
+      }
+
+      // Persistent reused floating context menu node directly under document.body (exact UYAP JSP pattern)
+      const floatingMenu = document.createElement('div');
+      floatingMenu.className = 'b-m-mpanel';
+      floatingMenu.style.display = 'none';
+      floatingMenu.innerHTML = `
+        <div class="b-m-gutter"></div>
+        <div class="b-m-item" id="cmGoruntuleItem">
+          <div class="b-m-ibody"><nobr><span>Görüntüle</span></nobr></div>
+        </div>
+        <div class="b-m-split"></div>
+        <div class="b-m-item" id="cmKaydetItem">
+          <div class="b-m-ibody"><nobr><span>Kaydet</span></nobr></div>
+        </div>
+      `;
+      document.body.appendChild(floatingMenu);
+
+      let currentMenuContext = null;
+      let kaydetFocusedByHover = false;
+
+      // Dismiss menu when clicking outside .b-m-mpanel
+      document.addEventListener('mousedown', (e) => {
+        if (floatingMenu.style.display !== 'none' && !floatingMenu.contains(e.target)) {
+          floatingMenu.style.display = 'none';
+        }
+      });
+
+      floatingMenu.addEventListener('mousedown', (e) => {
+        e.stopPropagation();
+      });
+
+      const cmKaydetItem = document.getElementById('cmKaydetItem');
+      cmKaydetItem.addEventListener('mouseenter', () => {
+        kaydetFocusedByHover = true;
+        cmKaydetItem.classList.add('b-m-ifocus');
+      });
+      cmKaydetItem.addEventListener('mouseover', () => {
+        kaydetFocusedByHover = true;
+        cmKaydetItem.classList.add('b-m-ifocus');
+      });
+      cmKaydetItem.addEventListener('mouseleave', () => {
+        cmKaydetItem.classList.remove('b-m-ifocus');
+      });
+
+      cmKaydetItem.addEventListener('click', () => {
+        if (!currentMenuContext || !kaydetFocusedByHover) return;
+        const { evrakId, label } = currentMenuContext;
+        if (sessionExpireAfter > 0 && !sessionExpired && successfulSaves >= sessionExpireAfter) {
+          sessionExpired = true;
+        }
+        if (sessionExpired) {
+          const errHtml = '<html><head><title>Hata</title></head><body><h3>Hata</h3><p>Oturumunuz sonlanmıştır. Lütfen sisteme yeniden giriş yapınız.</p></body></html>' + ' '.repeat(300);
+          const errUrl = URL.createObjectURL(new Blob([errHtml], { type: 'text/html' }));
+          const ea = document.createElement('a');
+          ea.href = errUrl;
+          ea.download = 'Hata.html';
+          document.body.appendChild(ea);
+          ea.click();
+          ea.remove();
+          setTimeout(() => URL.revokeObjectURL(errUrl), 5000);
+          floatingMenu.style.display = 'none';
+          return;
+        }
+        successfulSaves += 1;
+        const pdfBytes = createMinimalPdfBytes(label, evrakId);
+        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+        const blobUrl = URL.createObjectURL(blob);
+
+        if (viewerNoAutoClick) {
+          floatingMenu.style.display = 'none';
+          const host = document.getElementById('actionModalHost');
+          host.innerHTML = `<div class="evrak-action-dialog"><iframe src="${blobUrl}" style="width:10px;height:10px;border:0;"></iframe></div>`;
+          return;
+        }
+
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = 'evrak.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        floatingMenu.style.display = 'none';
+      });
+
+      function openEvrakOptionsDialog(evrakId, label, pageX = 260, pageY = 300) {
+        const host = document.getElementById('actionModalHost');
+        host.innerHTML = '';
+
+        // Simulate transient error once if configured
+        if (failOnceId && evrakId === failOnceId) {
+          failOnceId = ''; // succeed on next retry!
+          floatingMenu.style.display = 'none';
+          const errDialog = document.createElement('div');
+          errDialog.className = 'bootbox modal in evrak-action-dialog';
+          errDialog.setAttribute('role', 'dialog');
+          errDialog.innerHTML = `
+            <h5>Uyarı</h5>
+            <p>Evrak görüntülenemedi: Geçici sunucu yoğunluğu oluştu.</p>
+            <div class="evrak-action-buttons">
+              <button type="button" class="btn" data-dismiss="modal" id="errCloseBtn">Tamam</button>
+            </div>
+          `;
+          host.appendChild(errDialog);
+          document.getElementById('errCloseBtn').addEventListener('click', () => {
+            host.innerHTML = '';
+          });
+          return;
+        }
+
+        currentMenuContext = { evrakId, label };
+        kaydetFocusedByHover = false;
+        cmKaydetItem.classList.remove('b-m-ifocus');
+        floatingMenu.style.left = `${Math.max(20, pageX)}px`;
+        floatingMenu.style.top = `${Math.max(20, pageY)}px`;
+        floatingMenu.style.display = 'block';
+      }
+
+      if (startOnInfoTab) {
+        switchTab('info');
+      } else {
+        renderEvrakPage(1, false);
+      }
+    })();
+  </script>
+</body>
+</html>

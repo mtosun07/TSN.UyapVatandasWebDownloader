@@ -1,0 +1,262 @@
+/*
+ * Kâtip design tokens.
+ * Palette: shelf grey (background), ink (text), manila (the case folder), stamp blue (actions).
+ * Contrast targets: body text >= 7:1, secondary text and controls >= 4.5:1 (WCAG 2.2 AA).
+ * Type: Segoe UI Variable for reading; Bahnschrift (DIN family, ships with Windows) for figures,
+ * case numbers and counters, as on a filed court folder.
+ */
+:root {
+  --shelf: #eef0ec;
+  --paper: #ffffff;
+  --line: #d6d9d2;
+  --line-strong: #b9beb4;
+
+  --ink: #1a1f2c;
+  --ink-2: #464d5e;
+  --ink-3: #5f6677;
+
+  --manila: #ecdcae;
+  --manila-edge: #cfb878;
+  --manila-ink: #3d3110;
+
+  --stamp: #2b3fa0;
+  --stamp-hover: #23348a;
+  --stamp-soft: #e6e9f7;
+  --on-stamp: #ffffff;
+
+  --ok: #24693f;
+  --warn-ink: #7a4800;
+  --warn-bg: #fff3d6;
+  --warn-line: #ecc779;
+  --error: #b42318;
+  --error-bg: #fdecea;
+  --error-line: #f2b8b2;
+  --info-bg: #e6e9f7;
+  --info-line: #b9c1ea;
+
+  --focus: #2b3fa0;
+
+  --font-text: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-figure: Bahnschrift, "DIN Alternate", "DIN 2014", "Roboto Condensed", "Arial Narrow", var(--font-text);
+
+  /* Modular scale (≈1.2) */
+  --fs-xs: 11.5px;
+  --fs-sm: 12.5px;
+  --fs-md: 13.5px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 28px;
+
+  /* 4px spacing grid */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+
+  --r-control: 7px;
+  --r-tab: 10px;
+
+  --target: 36px;
+  --target-lg: 44px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --shelf: #15171c;
+    --paper: #1e2128;
+    --line: #2f333c;
+    --line-strong: #444a55;
+
+    --ink: #e8e9ed;
+    --ink-2: #b8bcc7;
+    --ink-3: #9aa0ad;
+
+    --manila: #3b3324;
+    --manila-edge: #5c4f31;
+    --manila-ink: #f1e3bc;
+
+    --stamp: #8796ec;
+    --stamp-hover: #a3afff;
+    --stamp-soft: #262c47;
+    --on-stamp: #10153a;
+
+    --ok: #7fd19c;
+    --warn-ink: #f6d38a;
+    --warn-bg: #2f2716;
+    --warn-line: #6b5524;
+    --error: #ff9b91;
+    --error-bg: #351c1a;
+    --error-line: #6e3530;
+    --info-bg: #222842;
+    --info-line: #3b4677;
+
+    --focus: #9aaaff;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--shelf);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  font-kerning: normal;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.figure {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: var(--target);
+  padding: 0 var(--s4);
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  font-weight: 600;
+  font-size: var(--fs-md);
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.btn-primary {
+  background: var(--stamp);
+  color: var(--on-stamp);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--stamp-hover);
+}
+
+.btn-secondary {
+  background: var(--paper);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--ink-3);
+}
+
+.btn-quiet {
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.btn-quiet:hover:not(:disabled) {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.btn-danger-text {
+  color: var(--error);
+}
+
+.btn-wide {
+  width: 100%;
+  min-height: var(--target-lg);
+  font-size: var(--fs-lg);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--stamp);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.link:hover {
+  color: var(--stamp-hover);
+}
+
+.link-danger {
+  color: var(--error);
+}
+
+/* Notices */
+.notice {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border: 1px solid;
+  border-left-width: 4px;
+  border-radius: 4px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.notice[data-tone="error"] {
+  background: var(--error-bg);
+  border-color: var(--error-line);
+  border-left-color: var(--error);
+  color: var(--ink);
+}
+
+.notice[data-tone="warn"] {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  border-left-color: var(--warn-ink);
+  color: var(--ink);
+}
+
+.notice[data-tone="info"] {
+  background: var(--info-bg);
+  border-color: var(--info-line);
+  border-left-color: var(--stamp);
+  color: var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extName__",
+  "short_name": "__MSG_extShortName__",
+  "description": "__MSG_extDescription__",
+  "version": "1.0.0",
+  "version_name": "1.0",
+  "default_locale": "tr",
+  "minimum_chrome_version": "110",
+  "author": "Mustafa Tosun",
+  "homepage_url": "https://www.mustafatosun.net",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "__MSG_actionTitle__",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "permissions": [
+    "downloads",
+    "storage",
+    "scripting",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://vatandas.uyap.gov.tr/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://vatandas.uyap.gov.tr/*"
+      ],
+      "js": [
+        "src/shared/constants.js",
+        "src/shared/naming.js",
+        "src/shared/signature.js",
+        "src/content/dom-adapter.js",
+        "src/content/overlay-pill.js",
+        "src/content/content-main.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

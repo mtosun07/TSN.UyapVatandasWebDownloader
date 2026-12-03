@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip</title>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="../../icons/icon32.png" alt="" width="20" height="20">
+        <span class="brand-name">Kâtip</span>
+        <span class="brand-version" id="versionText"></span>
+      </div>
+      <p class="status" id="statusBadge" data-tone="neutral" role="status">Kontrol ediliyor</p>
+    </header>
+
+    <div class="notices" aria-live="polite">
+      <p id="errorBanner" class="notice" data-tone="error" hidden></p>
+      <p id="warningBanner" class="notice" data-tone="warn" hidden></p>
+      <p id="checkpointBanner" class="notice" data-tone="warn" hidden></p>
+      <p id="modeNotice" class="notice" data-tone="info" hidden></p>
+    </div>
+
+    <!-- Shown until the end-user agreement has been accepted -->
+    <section id="agreementCard" class="empty" hidden>
+      <p class="empty-text">
+        Kâtip, kullanıcı sözleşmesi okunup kabul edilmeden kullanılamaz.
+        Sözleşme yeni sekmede tam metin olarak açılır.
+      </p>
+      <div class="button-row">
+        <button id="openAgreementBtn" class="btn btn-primary" type="button">Sözleşmeyi oku</button>
+      </div>
+    </section>
+
+    <!-- Shown when no case / Evrak tab is ready -->
+    <section id="portalNoticeCard" class="empty" hidden>
+      <svg class="empty-art" viewBox="0 0 64 48" aria-hidden="true">
+        <path d="M4 10a4 4 0 0 1 4-4h14l5 5h29a4 4 0 0 1 4 4v25a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" />
+      </svg>
+      <p id="portalNoticeText" class="empty-text"></p>
+      <div class="button-row">
+        <button id="activateEvrakTabBtn" class="btn btn-primary" type="button" hidden>Evrak sekmesini aç</button>
+        <button id="refreshBtn" class="btn btn-quiet" type="button">Yeniden kontrol et</button>
+      </div>
+    </section>
+
+    <!-- The case, drawn as a file folder -->
+    <section id="caseCard" class="folder" hidden aria-labelledby="caseNumber">
+      <div class="folder-tab">
+        <span id="caseKind">Dava dosyası</span>
+      </div>
+      <div class="folder-body">
+        <h1 class="case-number" id="caseNumber">—</h1>
+        <p class="case-court" id="caseCourt"></p>
+
+        <dl class="tally">
+          <div>
+            <dt>ana evrak</dt>
+            <dd id="mainDocCount">0</dd>
+          </div>
+          <div>
+            <dt>ek</dt>
+            <dd id="attachmentCount">0</dd>
+          </div>
+          <div class="tally-total">
+            <dt>toplam dosya</dt>
+            <dd id="totalUniqueCount">0</dd>
+          </div>
+        </dl>
+
+        <p class="folder-meta" id="paginationRow">
+          <span id="paginationText">1 sayfa</span>
+          <button id="scanAllPagesBtn" class="link" type="button" hidden>Tüm sayfaları say</button>
+          <button id="rescanBtn" class="link" type="button">Listeyi yenile</button>
+        </p>
+        <p class="folder-meta" id="completedHistoryRow" hidden>
+          <span id="completedHistoryText"></span>
+        </p>
+        <p class="folder-meta" id="dedupNoteRow" hidden>
+          <span id="dedupNoteText"></span>
+        </p>
+      </div>
+    </section>
+
+    <!-- Progress -->
+    <section id="progressCard" class="progress" hidden aria-label="İndirme durumu">
+      <div class="progress-head">
+        <span class="progress-count" id="progressCountText">0 / 0</span>
+        <span class="progress-pct" id="progressPercentText">%0</span>
+      </div>
+      <div class="meter" role="progressbar" id="progressMeter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="meter-fill" id="progressBarFill"></div>
+      </div>
+      <ul class="counters">
+        <li data-tone="ok"><span class="counter-n" id="dlCompletedCount">0</span> indirildi</li>
+        <li data-tone="muted"><span class="counter-n" id="dlSkippedCount">0</span> zaten vardı</li>
+        <li data-tone="error"><span class="counter-n" id="dlFailedCount">0</span> hata</li>
+        <li data-tone="muted" class="counter-page" id="dlPagePill">Sayfa 1/1</li>
+      </ul>
+      <p class="current" id="currentActionText">Hazır</p>
+    </section>
+
+    <!-- Actions -->
+    <section class="actions">
+      <button id="startBtn" class="btn btn-primary btn-wide" type="button" hidden>Tümünü indir</button>
+      <div id="activeControlsRow" class="button-row" hidden>
+        <button id="pauseBtn" class="btn btn-secondary" type="button">Duraklat</button>
+        <button id="resumeBtn" class="btn btn-primary" type="button" hidden>Devam et</button>
+        <button id="stopBtn" class="btn btn-quiet btn-danger-text" type="button">Durdur</button>
+      </div>
+      <button id="retryFailedBtn" class="btn btn-secondary btn-wide" type="button" hidden>Başarısız evrakları yeniden dene</button>
+    </section>
+
+    <!-- Secondary things, one level down -->
+    <nav class="more" aria-label="Diğer işlemler">
+      <button id="folderSyncBtn" class="row row-button" type="button">
+        <span class="row-title">Önceki indirme klasörüyle eşitle</span>
+        <span class="row-desc">Klasördeki dosyalar doğrulanır, hatalı inenler ayıklanır, yalnızca eksikler indirilir.</span>
+      </button>
+
+      <details id="failedSection" class="row" hidden>
+        <summary>
+          <span class="row-title">Başarısız evraklar <span class="row-count" id="failedSummaryCount">0</span></span>
+        </summary>
+        <ul id="failedList" class="plain-list"></ul>
+      </details>
+
+      <details id="settingsSection" class="row">
+        <summary>
+          <span class="row-title">Ayarlar</span>
+          <span class="row-desc">İndirme yeri, klasör düzeni ve hız</span>
+        </summary>
+        <div class="settings">
+          <div class="field">
+            <span class="field-label">İndirme yeri</span>
+            <div class="location">
+              <span id="locationText" class="location-text">Chrome indirme klasörü</span>
+              <button id="changeLocationBtn" class="link" type="button">Değiştir</button>
+            </div>
+            <p id="locationWarning" class="notice" data-tone="warn" hidden>
+              Seçilen klasöre yazma izni yenilenmelidir.
+              <button id="renewLocationBtn" class="link" type="button">İzni yenile</button>
+            </p>
+          </div>
+          <label class="field" id="rootFolderField">
+            <span class="field-label">İndirme klasöründeki ana klasör</span>
+            <input id="rootFolderInput" type="text" maxlength="36" placeholder="UYAP_Evraklar" autocomplete="off">
+          </label>
+          <div class="field-pair">
+            <label class="field">
+              <span class="field-label">Aynı anda</span>
+              <select id="concurrencySelect">
+                <option value="1">1 (önerilen)</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Bekleme (ms)</span>
+              <input id="delayInput" type="number" min="200" max="10000" step="100" value="600" inputmode="numeric">
+            </label>
+          </div>
+          <label class="check">
+            <input id="skipCompletedCheckbox" type="checkbox" checked>
+            <span>Daha önce indirilen evrakları atla</span>
+          </label>
+          <fieldset class="layout" id="layoutFieldset">
+            <legend class="field-label">Evrakların klasör düzeni</legend>
+            <div id="layoutOptions" class="layout-options"></div>
+            <pre class="layout-preview" id="layoutPreview" aria-label="Örnek klasör ve dosya adları"></pre>
+            <span class="field-hint">Dosya adları her düzende tarih, birim evrak numarası ve evrak türüyle başlar. Klasör adları UYAP’taki gibidir.</span>
+          </fieldset>
+          <label class="check">
+            <input id="dedupRecentCheckbox" type="checkbox" checked>
+            <span>“Son 20 evrak” tekrarlarını atla; yalnızca orada bulunan evrakları “Diğer Evraklar” klasörüne kaydet</span>
+          </label>
+          <label class="check">
+            <input id="showOverlayCheckbox" type="checkbox" checked>
+            <span>İndirme sürerken UYAP sayfasında küçük ilerleme paneli göster</span>
+          </label>
+          <div class="settings-links">
+            <button id="readAgreementBtn" class="link" type="button">Kullanıcı sözleşmesini oku</button>
+          </div>
+          <div class="settings-danger">
+            <button id="clearHistoryBtn" class="link link-danger" type="button">Bu dosyanın indirme geçmişini sıfırla</button>
+            <span class="field-hint">Sıfırlanırsa sonraki indirmede tüm evraklar yeniden indirilir.</span>
+          </div>
+        </div>
+      </details>
+
+      <details id="logsSection" class="row" hidden>
+        <summary><span class="row-title">İşlem kaydı</span></summary>
+        <ol id="logsList" class="log"></ol>
+      </details>
+    </nav>
+
+    <footer class="foot">
+      Evraklar yalnızca bu bilgisayara kaydedilir. Hiçbir veri dışarı gönderilmez.
+      Yalnızca UYAP Vatandaş Portal için geliştirilmiştir.
+    </footer>
+  </main>
+
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

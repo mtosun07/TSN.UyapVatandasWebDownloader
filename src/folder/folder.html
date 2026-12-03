@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: indirme yeri</title>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="folder.css">
+</head>
+<body>
+  <main class="page">
+    <header class="masthead">
+      <p class="brand">
+        <img src="../../icons/icon32.png" alt="" width="20" height="20">
+        <span>Kâtip</span>
+      </p>
+      <h1>İndirme yeri</h1>
+      <p class="lead">
+        Evrakların kaydedileceği klasör burada seçilir. Seçim hatırlanır ve sonraki bütün indirmelerde kullanılır.
+      </p>
+    </header>
+
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+
+    <section class="card" aria-labelledby="currentTitle">
+      <h2 id="currentTitle" class="card-title">Şu anki indirme yeri</h2>
+      <p id="currentText" class="current">Yükleniyor…</p>
+      <p id="permissionNote" class="notice" data-tone="warn" hidden>
+        Bu klasöre yazma izni yenilenmelidir. İzin yenilenmeden indirme başlatılmaz.
+      </p>
+      <div class="actions">
+        <button id="pickBtn" class="btn btn-primary" type="button">Klasör seç</button>
+        <button id="renewBtn" class="btn btn-secondary" type="button" hidden>İzni yenile</button>
+        <button id="resetBtn" class="btn btn-quiet" type="button" hidden>Chrome indirme klasörünü kullan</button>
+      </div>
+      <p id="statusText" class="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card explain" aria-labelledby="howTitle">
+      <h2 id="howTitle" class="card-title">Nasıl çalışır</h2>
+      <ul>
+        <li>Klasör seçilmezse evraklar Chrome’un indirme klasörüne, ayarlardaki kök klasör adıyla (varsayılan <code>UYAP_Evraklar</code>) kaydedilir.</li>
+        <li>Bir klasör seçildiğinde dava klasörleri doğrudan bu klasörün içine açılır; evraklar Chrome’un indirme klasörüne uğramadan Kâtip tarafından yazılır.</li>
+        <li>Chrome, güvenlik nedeniyle klasörün tam yolunu eklentilere göstermez; yalnızca klasör adı görüntülenir.</li>
+        <li>Chrome yeniden başlatıldıktan sonraki ilk indirmede izin bir kez daha sorulur. Bu soruda <strong>her ziyarette izin verme</strong> seçeneği seçilirse izin kalıcı olur ve bir daha sorulmaz. İzin, Chrome’un site ayarlarından her zaman kaldırılabilir.</li>
+        <li>Klasördeki mevcut dosyaların üzerine yazılmaz; aynı adlı dosya varsa yeni dosyanın adına “(1)” eklenir.</li>
+      </ul>
+    </section>
+  </main>
+
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="folder.js"></script>
+</body>
+</html>
