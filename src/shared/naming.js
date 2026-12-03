@@ -116,28 +116,94 @@
     return text || fallback;
   }
 
+  /* ------------------------------------------------------------------------------------------------
+   * Folder structure and file naming
+   *
+   * The full document name (parts carried by a parent folder are left out, see below):
+   *   YYYYMMDD-<esasno>-<esasturu>-<evrakno>-<evrakturu><sonek>.<uzantı>
+   *   esasno    "2024/999" written without separator: "2024999"; "dosyanoyok" when it cannot be
+   *             determined (then <esasturu> is left out)
+   *   esasturu  slug of the esas type, e.g. "hukukdavadosyasi"
+   *   evrakno   Birim Evrak No from the tooltip, "nosuz" when absent
+   *   evrakturu slug of the UYAP type folder (or tooltip "Türü", or the label without its date)
+   *   sonek     "-anaevrak" for a main document that has attachments, "-ek-001" for attachments,
+   *             nothing for a main document without attachments
+   * A name that is already taken in the same folder receives "-2", "-3" before the suffix, so
+   * attachments always sort directly after their own main document.
+   *
+   * Folder structures:
+   *   uyapTree  the UYAP tree is kept; "Tüm Evraklar" is created only when another top-level folder
+   *             ("Diğer Evraklar" or "Dosyaya Eklenen Son 20 Evrak") is created next to it
+   *   flat      every document is saved directly in the case folder
+   *   byEsas    one folder per esas inside the case folder, no type folders
+   * In every structure, the entries of "Dosyaya Eklenen Son 20 Evrak" go to a folder of that name
+   * when the duplicate check is turned off. With the check on, the entries found only there go to
+   * "Diğer Evraklar" (uyapTree, byEsas) or to the case folder itself (flat).
+   * The attachment layout (side by side / own folder for documents with attachments / own folder
+   * for every main document) applies to every structure.
+   *
+   * Every piece of information appears once in the path. A name leaves out what its parent folders
+   * already carry: the esas (UYAP esas folder in uyapTree and byEsas) and the type (UYAP type folder
+   * in uyapTree). A document's own folder carries the document name; the files in it are named
+   * "anaevrak", "ek-001", ... ("evrak" for a main document without attachments). Folders keep their
+   * UYAP names; "Diğer Evraklar" and "Dosyaya Eklenen Son 20 Evrak" carry neither esas nor type.
+   * ---------------------------------------------------------------------------------------------- */
+
+  const FOLDER_STRUCTURES = Object.freeze({
+    UYAP_TREE: 'uyapTree',
+    FLAT: 'flat',
+    BY_ESAS: 'byEsas'
+  });
+  const ATTACHMENT_LAYOUTS = Object.freeze({
+    SIDE_BY_SIDE: 'sideBySide',
+    WITH_ATTACHMENTS: 'withAttachments',
+    PER_DOCUMENT: 'perDocument'
+  });
+  const DEFAULT_FOLDER_STRUCTURE = FOLDER_STRUCTURES.UYAP_TREE;
+  const DEFAULT_ATTACHMENT_LAYOUT = ATTACHMENT_LAYOUTS.SIDE_BY_SIDE;
+  const OTHER_DOCS_FOLDER = 'Diğer Evraklar';
+  const NO_ESAS = 'dosyanoyok';
+  const MAX_ROOT_FOLDER = 36;
+  const MAX_FOLDER_SEGMENT = 200;
+  const MAX_LEAF_SEGMENT = 200;
+  const MAX_RELATIVE_PATH = 230;
+  const MAX_TYPE_SLUG = 48;
+  const MIN_TYPE_SLUG = 4;
+  // Room kept for "-anaevrak" / "-ek-001", a "-2" collision suffix and the extension.
+  const PATH_RESERVE = 1 + '-anaevrak'.length + 3 + 10;
+
+  function normalizeFolderStructure(value) {
+    return Object.values(FOLDER_STRUCTURES).includes(value) ? value : DEFAULT_FOLDER_STRUCTURE;
+  }
+
+  function normalizeAttachmentLayout(value) {
+    return Object.values(ATTACHMENT_LAYOUTS).includes(value) ? value : DEFAULT_ATTACHMENT_LAYOUT;
+  }
+
+  /**
+   * Case folder: "<esas no> - <court>", e.g. "2024-999 - Örnek 1. Asliye Hukuk Mahkemesi".
+   * The name is never shortened; only characters that are invalid in file names are replaced.
+   */
   function formatCaseFolderName(caseInfo) {
     if (!caseInfo || !caseInfo.title) {
       return 'Dava_Dosyasi';
     }
-    // Example: "2024/999 - Örnek 1. Asliye Hukuk Mahkemesi - Hukuk Dava Dosyası"
-    // Keep case number + court name concise
     const parts = String(caseInfo.title)
       .split(/\s+-\s+/)
       .map((p) => p.trim())
       .filter(Boolean);
+    const concise = parts.length >= 2 ? `${parts[0]} - ${parts[1]}` : caseInfo.title;
+    return sanitizeSegment(concise, MAX_FOLDER_SEGMENT, 'Dava_Dosyasi');
+  }
 
-    let concise = caseInfo.title;
-    if (parts.length >= 2) {
-      concise = `${parts[0]} - ${parts[1]}`;
-    }
-    return sanitizeSegment(concise, 48, 'Dava_Dosyasi');
+  function formatRootFolderName(value) {
+    return sanitizeSegment(value || 'UYAP_Evraklar', MAX_ROOT_FOLDER, 'UYAP_Evraklar');
   }
 
   function isRedundantCaseRootFolder(folderName, caseInfo) {
     if (!folderName || !caseInfo || !caseInfo.title) return false;
-    const normFolder = sanitizeSegment(folderName, 100, '').toLocaleLowerCase('tr-TR');
-    const normTitle = sanitizeSegment(caseInfo.title, 120, '').toLocaleLowerCase('tr-TR');
+    const normFolder = sanitizeSegment(folderName, 200, '').toLocaleLowerCase('tr-TR');
+    const normTitle = sanitizeSegment(caseInfo.title, 200, '').toLocaleLowerCase('tr-TR');
     if (!normFolder) return true;
     if (normFolder === normTitle) return true;
 
@@ -149,37 +215,6 @@
       }
     }
     return false;
-  }
-
-  /* ------------------------------------------------------------------------------------------------
-   * Folder layout and file naming
-   *
-   * File names follow:  YYYYMMDD-<evrakno>-<evrakturu><sonek>.<uzantı>
-   *   evrakno   Birim Evrak No from the tooltip, "nosuz" when absent
-   *   evrakturu slug of the UYAP type folder (or tooltip "Türü", or the label without its date)
-   *   sonek     "-anaevrak" for a main document that has attachments, "-ek-001" for attachments,
-   *             nothing for a main document without attachments
-   * In the single-folder layout the case information is inserted after the date:
-   *   YYYYMMDD-<esasno>-<esasturu>-<evrakno>-<evrakturu><sonek>.<uzantı>
-   * A name that is already taken in the same folder receives "-2", "-3" before the suffix, so
-   * attachments always sort directly after their own main document.
-   * ---------------------------------------------------------------------------------------------- */
-
-  const FOLDER_LAYOUTS = Object.freeze({
-    PER_DOCUMENT: 'perDocument',
-    WITH_ATTACHMENTS: 'withAttachments',
-    SIDE_BY_SIDE: 'sideBySide',
-    SINGLE_FOLDER: 'singleFolder'
-  });
-  const DEFAULT_FOLDER_LAYOUT = FOLDER_LAYOUTS.SIDE_BY_SIDE;
-  const OTHER_DOCS_FOLDER = 'Diğer Evraklar';
-  const MAX_FOLDER_SEGMENT = 60;
-  const MAX_RELATIVE_PATH = 230;
-  const MAX_TYPE_SLUG = 48;
-  const MIN_TYPE_SLUG = 8;
-
-  function normalizeFolderLayout(value) {
-    return Object.values(FOLDER_LAYOUTS).includes(value) ? value : DEFAULT_FOLDER_LAYOUT;
   }
 
   const TR_FOLD = {
@@ -214,10 +249,29 @@
     return /^t[üu]m\s+evraklar$/i.test(stripFolderCount(name));
   }
 
-  /** "2024/999 (Hukuk Dava Dosyası)" -> { no: "2024-999", type: "Hukuk Dava Dosyası" } */
+  /** "2024/999" -> "2024999" (the separator is left out of file names for readability). */
+  function compactEsasNo(year, number) {
+    return `${year}${number}`;
+  }
+
+  /**
+   * "2024/999 (Hukuk Dava Dosyası)" -> { no: "2024999", type: "Hukuk Dava Dosyası",
+   * folderName: "2024/999 (Hukuk Dava Dosyası)" }
+   */
   function parseEsasFolderName(name) {
-    const m = stripFolderCount(name).match(/^(\d{4})\s*[/-]\s*(\d+)\s*\((.+)\)$/);
-    return m ? { no: `${m[1]}-${m[2]}`, type: m[3].trim() } : null;
+    const folderName = stripFolderCount(name);
+    const m = folderName.match(/^(\d{4})\s*[/-]\s*(\d+)\s*\((.+)\)$/);
+    return m ? { no: compactEsasNo(m[1], m[2]), type: m[3].trim(), folderName } : null;
+  }
+
+  /** The innermost esas folder on a tree path, or null. */
+  function esasFromSegments(segments) {
+    let esas = null;
+    for (const seg of Array.isArray(segments) ? segments : []) {
+      const parsed = parseEsasFolderName(seg);
+      if (parsed) esas = parsed;
+    }
+    return esas;
   }
 
   function stripDateFromLabel(label) {
@@ -243,12 +297,6 @@
     return cleaned || 'nosuz';
   }
 
-  function caseNoDashed(caseInfo) {
-    const raw = String((caseInfo && caseInfo.caseNo) || '');
-    const m = raw.match(/(\d{4})\s*[/-]\s*(\d+)/);
-    return m ? `${m[1]}-${m[2]}` : sanitizeSegment(raw, 20, '');
-  }
-
   /**
    * Identity of a main document that does not rely on the session-encrypted evrak_id. Used to
    * decide whether an entry of "Dosyaya Eklenen Son 20 Evrak" also exists under "Tüm Evraklar".
@@ -262,16 +310,13 @@
   }
 
   /**
-   * Maps the UYAP tree position of an item to local folders.
-   *  - the case root node ("<Mahkeme> <Esas>") becomes the case folder itself
-   *  - folder names lose the UYAP document count "(N)"
-   *  - entries of "Dosyaya Eklenen Son 20 Evrak" that are kept go to "Diğer Evraklar"
+   * Tree segments below the case root node. The root node ("<Mahkeme> <Esas>") is the case folder
+   * itself and is therefore removed.
    */
-  function describeLocation(item, caseInfo, settings = {}) {
-    const raw = (Array.isArray(item.folderSegments) ? item.folderSegments : [])
+  function caseRelativeSegments(item, caseInfo) {
+    const segs = (Array.isArray(item.folderSegments) ? item.folderSegments : [])
       .map((s) => String(s || '').replace(/\s+/g, ' ').trim())
       .filter(Boolean);
-    const segs = raw.slice();
     if (
       segs.length > 0 &&
       !parseEsasFolderName(segs[0]) &&
@@ -281,19 +326,27 @@
     ) {
       segs.shift();
     }
+    return segs;
+  }
 
-    const defaultEsas = {
-      no: caseNoDashed(caseInfo),
-      type: (caseInfo && caseInfo.caseType) || ''
-    };
-
+  /**
+   * Describes where an item stands in the UYAP tree:
+   *  kind      "tree" (a real folder), "recentOnly" (kept from "Son 20 Evrak" by the duplicate
+   *            check) or "recent" ("Son 20 Evrak" kept as in UYAP, duplicate check off)
+   *  folders   UYAP folder names below the case folder, without the document count "(N)"
+   *  esas      { no, type, folderName } or null when the esas cannot be determined
+   *  typeFolder UYAP type folder name (the folder below the esas folder), or ""
+   */
+  function describeLocation(item, caseInfo, settings = {}) {
+    const segs = caseRelativeSegments(item, caseInfo);
     const recentIdx = segs.findIndex(isRecentDocsFolderName);
     if (item.inRecentFolder || recentIdx >= 0) {
       const from = Math.max(0, recentIdx);
-      const folders = settings.deduplicateRecentFolder === false
-        ? segs.slice(from).map(stripFolderCount)
-        : [OTHER_DOCS_FOLDER];
-      return { folders, esas: defaultEsas, typeFolder: '' };
+      const esas = item.matchedEsas || null;
+      if (settings.deduplicateRecentFolder === false) {
+        return { kind: 'recent', folders: segs.slice(from).map(stripFolderCount), esas, typeFolder: '' };
+      }
+      return { kind: 'recentOnly', folders: [OTHER_DOCS_FOLDER], esas, typeFolder: '' };
     }
 
     const folders = segs.map(stripFolderCount);
@@ -307,7 +360,55 @@
       }
     }
     const typeFolder = esasIdx >= 0 && folders.length - 1 > esasIdx ? folders[folders.length - 1] : '';
-    return { folders, esas: esas || defaultEsas, typeFolder };
+    return { kind: 'tree', folders, esas, typeFolder };
+  }
+
+  /**
+   * Gives every entry of "Dosyaya Eklenen Son 20 Evrak" the esas of the same document under
+   * "Tüm Evraklar" (matched by evrak_id, otherwise by date + Birim Evrak No + type, identical
+   * identities counted). Entries without a match keep no esas ("dosyanoyok"). Attachments follow
+   * their main document. The items are changed in place (item.matchedEsas).
+   */
+  function annotateRecentEsas(items) {
+    const byId = new Map();
+    const byIdentity = new Map();
+    for (const item of items || []) {
+      if (!item || item.inRecentFolder || item.isAttachment) continue;
+      const esas = esasFromSegments(item.folderSegments);
+      if (!esas) continue;
+      if (item.inMemoryEvrakId) byId.set(item.inMemoryEvrakId, esas);
+      const key = buildEvrakIdentityKey(item.label, item.meta);
+      if (!byIdentity.has(key)) byIdentity.set(key, []);
+      byIdentity.get(key).push(esas);
+    }
+    const byRef = new Map();
+    for (const item of items || []) {
+      if (!item || !item.inRecentFolder) continue;
+      let esas = null;
+      if (item.isAttachment) {
+        esas = (item.parentRef && byRef.get(item.parentRef)) || null;
+      } else {
+        const queue = byIdentity.get(buildEvrakIdentityKey(item.label, item.meta));
+        const viaIdentity = queue && queue.length ? queue.shift() : null;
+        esas = (item.inMemoryEvrakId && byId.get(item.inMemoryEvrakId)) || viaIdentity || null;
+        if (item.ref) byRef.set(item.ref, esas);
+      }
+      item.matchedEsas = esas;
+    }
+    return items;
+  }
+
+  /**
+   * uyapTree: "Tüm Evraklar" is created only when another folder is created next to it in the
+   * case folder ("Diğer Evraklar", "Dosyaya Eklenen Son 20 Evrak" or any other UYAP folder).
+   */
+  function needsAllDocsFolder(items, caseInfo, settings = {}) {
+    for (const item of items || []) {
+      if (!item) continue;
+      const loc = describeLocation(item, caseInfo, settings);
+      if (loc.folders.length === 0 || !isAllDocsFolderName(loc.folders[0])) return true;
+    }
+    return false;
   }
 
   function describeDocument(label, meta, loc) {
@@ -319,35 +420,58 @@
         slugifyTr(meta && meta.turu, MAX_TYPE_SLUG) ||
         slugifyTr(stripDateFromLabel(label), MAX_TYPE_SLUG) ||
         'evrak',
-      esasNo: (loc.esas && loc.esas.no) || '',
-      esasTypeSlug: slugifyTr(loc.esas && loc.esas.type, 32)
+      esasNo: (loc.esas && loc.esas.no) || NO_ESAS,
+      esasTypeSlug: loc.esas ? slugifyTr(loc.esas.type, 32) : ''
     };
   }
 
-  function buildDocumentBase(info, singleFolder, typeSlugOverride) {
+  /**
+   * Document name without the parts a parent folder already carries:
+   * YYYYMMDD[-<esasno>-<esasturu>]-<evrakno>[-<evrakturu>]
+   */
+  function buildDocumentBase(info, typeSlug, { withEsas = true, withType = true } = {}) {
     const parts = [info.ymd];
-    if (singleFolder) {
-      parts.push(info.esasNo || 'esassiz');
+    if (withEsas) {
+      parts.push(info.esasNo);
       if (info.esasTypeSlug) parts.push(info.esasTypeSlug);
     }
-    parts.push(info.evrakNo, typeSlugOverride || info.typeSlug);
+    parts.push(info.evrakNo);
+    if (withType) parts.push(typeSlug);
     return parts.join('-');
+  }
+
+  const joinName = (base, suffix) => (base ? `${base}-${suffix}` : suffix);
+
+  function toSlugMap(value) {
+    if (!value) return new Map();
+    if (value instanceof Map) return value;
+    return new Map(Object.entries(value).filter(([k, v]) => typeof k === 'string' && typeof v === 'string' && v));
   }
 
   /**
    * Creates a planner that assigns each item a relative stem (path without extension) in tree order.
    * One planner is used per run, so names (including "-2" for collisions) are deterministic and the
    * download run and the folder-sync manifest produce identical paths.
+   *
+   * options.keepAllDocsFolder  uyapTree only: keep the "Tüm Evraklar" level (see needsAllDocsFolder)
+   * options.caseFolderName     case folder name chosen by the user for long paths
+   * options.typeSlugMap        shortened document types chosen by the user for long paths
    */
-  function createPathPlanner(caseInfo, settings = {}) {
-    const layout = normalizeFolderLayout(settings.folderLayout);
-    const singleFolder = layout === FOLDER_LAYOUTS.SINGLE_FOLDER;
-    const rootFolder = sanitizeSegment(settings.rootFolderName || 'UYAP_Evraklar', 28, 'UYAP_Evraklar');
-    const caseFolder = formatCaseFolderName(caseInfo);
+  function createPathPlanner(caseInfo, settings = {}, options = {}) {
+    const structure = normalizeFolderStructure(settings.folderStructure);
+    const attachmentLayout = normalizeAttachmentLayout(settings.attachmentLayout);
+    const rootFolder = formatRootFolderName(settings.rootFolderName);
+    const caseFolder = options.caseFolderName
+      ? sanitizeSegment(options.caseFolderName, MAX_FOLDER_SEGMENT, formatCaseFolderName(caseInfo))
+      : formatCaseFolderName(caseInfo);
+    const keepAllDocsFolder = options.keepAllDocsFolder !== false;
+    const slugMap = toSlugMap(options.typeSlugMap);
     const usedNames = new Set();
     const groups = new Map();
+    const measures = [];
 
     const key = (dirParts, name) => `${dirParts.join('/')}//${name}`.toLocaleLowerCase('tr-TR');
+    const seg = (name) => sanitizeSegment(name, MAX_FOLDER_SEGMENT, 'Klasor');
 
     function allocate(dirParts, base) {
       let candidate = base;
@@ -360,33 +484,55 @@
       return candidate;
     }
 
-    function folderPartsFor(loc) {
-      if (singleFolder) return [rootFolder, caseFolder];
-      return [rootFolder, caseFolder, ...loc.folders.map((f) => sanitizeSegment(f, MAX_FOLDER_SEGMENT, 'Klasor'))];
+    /** Folders below the case folder. */
+    function innerFolders(loc) {
+      if (loc.kind === 'recent') return loc.folders;
+      if (structure === FOLDER_STRUCTURES.UYAP_TREE) {
+        if (!keepAllDocsFolder && loc.folders.length > 0 && isAllDocsFolderName(loc.folders[0])) {
+          return loc.folders.slice(1);
+        }
+        return loc.folders;
+      }
+      if (loc.kind === 'recentOnly') {
+        return structure === FOLDER_STRUCTURES.BY_ESAS ? [OTHER_DOCS_FOLDER] : [];
+      }
+      if (structure === FOLDER_STRUCTURES.BY_ESAS) {
+        return [loc.esas ? loc.esas.folderName : NO_ESAS];
+      }
+      return [];
+    }
+
+    /** Which parts of the document name a parent folder already carries. */
+    function carriedByFolders(loc) {
+      const inTree = loc.kind === 'tree';
+      return {
+        esas: inTree && Boolean(loc.esas) && (structure === FOLDER_STRUCTURES.UYAP_TREE || structure === FOLDER_STRUCTURES.BY_ESAS),
+        type: inTree && Boolean(loc.typeFolder) && structure === FOLDER_STRUCTURES.UYAP_TREE
+      };
     }
 
     function openGroup(ref, label, meta, loc, hasAttachments) {
-      const dirParts = folderPartsFor(loc);
+      const dirParts = [rootFolder, caseFolder, ...innerFolders(loc).map(seg)];
       const ownFolder =
-        !singleFolder &&
-        (layout === FOLDER_LAYOUTS.PER_DOCUMENT || (layout === FOLDER_LAYOUTS.WITH_ATTACHMENTS && hasAttachments));
+        attachmentLayout === ATTACHMENT_LAYOUTS.PER_DOCUMENT ||
+        (attachmentLayout === ATTACHMENT_LAYOUTS.WITH_ATTACHMENTS && hasAttachments);
       const info = describeDocument(label, meta, loc);
+      const fullSlug = info.typeSlug;
+      const typeSlug = slugMap.get(fullSlug) || fullSlug;
 
-      // Long paths: the document type part of the name is shortened, folders are never dropped.
-      const dirLen = dirParts.join('/').length;
-      const reserve = 1 + '-anaevrak'.length + 3 + 10;
-      let typeSlug = info.typeSlug;
-      const lengthOf = (slug) => {
-        const b = buildDocumentBase(info, singleFolder, slug).length;
-        return dirLen + 1 + (ownFolder ? b + 1 : 0) + b + reserve;
-      };
-      while (lengthOf(typeSlug) > MAX_RELATIVE_PATH && typeSlug.length > MIN_TYPE_SLUG) {
-        typeSlug = typeSlug.slice(0, -1);
-      }
-
-      const base = allocate(dirParts, buildDocumentBase(info, singleFolder, typeSlug));
-      const group = { dir: ownFolder ? [...dirParts, base] : dirParts, base, hasAttachments };
+      // Every piece of information appears once in the path: the name leaves out what the parent
+      // folders carry; inside a document's own folder the files carry only "anaevrak" / "ek-001".
+      const carried = carriedByFolders(loc);
+      const own = allocate(dirParts, buildDocumentBase(info, typeSlug, { withEsas: !carried.esas, withType: !carried.type }));
+      const group = ownFolder
+        ? { dir: [...dirParts, own], base: '', hasAttachments }
+        : { dir: dirParts, base: own, hasAttachments };
       if (ref) groups.set(ref, group);
+
+      // Length of the longest path of this group, split into the parts a user decision can change.
+      const slugCount = carried.type ? 0 : 1;
+      const total = dirParts.join('/').length + 1 + own.length + (ownFolder ? 1 : 0) + PATH_RESERVE;
+      measures.push({ fullSlug, slugLen: typeSlug.length, slugCount, total });
       return group;
     }
 
@@ -396,7 +542,7 @@
         const hasAttachments = Number(item.childCount) > 0;
         const loc = describeLocation(item, caseInfo, settings);
         const group = openGroup(item.ref || '', item.label, item.meta || {}, loc, hasAttachments);
-        const name = hasAttachments ? `${group.base}-anaevrak` : group.base;
+        const name = hasAttachments ? joinName(group.base, 'anaevrak') : (group.base || 'evrak');
         usedNames.add(key(group.dir, name));
         return [...group.dir, name].join('/');
       }
@@ -407,17 +553,258 @@
           label: item.parentLabel || 'Ana Evrak',
           meta: item.parentMeta || {},
           folderSegments: item.folderSegments,
-          inRecentFolder: item.inRecentFolder
+          inRecentFolder: item.inRecentFolder,
+          matchedEsas: item.matchedEsas
         };
         const loc = describeLocation(parentItem, caseInfo, settings);
         group = openGroup(item.parentRef || '', parentItem.label, parentItem.meta, loc, true);
       }
       const idx = Math.max(1, Number(item.attachmentIndex) || 1);
-      const name = allocate(group.dir, `${group.base}-ek-${String(idx).padStart(3, '0')}`);
+      const name = allocate(group.dir, joinName(group.base, `ek-${String(idx).padStart(3, '0')}`));
       return [...group.dir, name].join('/');
     }
 
-    return { layout, rootFolder, caseFolder, plan };
+    return {
+      structure,
+      attachmentLayout,
+      rootFolder,
+      caseFolder,
+      keepAllDocsFolder,
+      plan,
+      measures: () => measures.slice()
+    };
+  }
+
+  /* ------------------------------------------------------------------------------------------------
+   * Long paths
+   *
+   * Before anything is downloaded, every path is computed. When a path would exceed the limit the
+   * user chooses how it is shortened:
+   *   caseFolder  a shorter case folder name, entered by the user (maximum length is shown)
+   *   equalize    the longest document types are cut to one common length, as far as needed
+   *   uniform     every document type is cut by the same number of characters
+   *   combined    a shorter case folder name entered by the user, and then the longest types cut
+   *               to a common length as far as still needed (for paths no single way can fix)
+   * A shortened type is identical in every file of that type, and two types never end up with the
+   * same short form. Folders other than the case folder are never shortened.
+   * ---------------------------------------------------------------------------------------------- */
+
+  const SHORTENING_MODES = Object.freeze({
+    CASE_FOLDER: 'caseFolder',
+    EQUALIZE: 'equalize',
+    UNIFORM: 'uniform',
+    // a shorter case folder name AND, as far as still needed, the longest types to a common length
+    COMBINED: 'combined'
+  });
+  // Shortest case folder name assumed when checking whether the combined way can work at all.
+  const MIN_COMBINED_CASE_FOLDER = 10;
+
+  /** Makes every shortened type unique; a clash gets a number at its end ("ihzarmuz2"). */
+  function resolveSlugClashes(fullSlugs, map) {
+    const result = new Map();
+    const taken = new Set();
+    for (const full of fullSlugs) {
+      if (!map.has(full)) taken.add(full);
+    }
+    for (const full of fullSlugs) {
+      const short = map.get(full);
+      if (!short) continue;
+      let candidate = short;
+      let n = 1;
+      while (taken.has(candidate)) {
+        n += 1;
+        const suffix = String(n);
+        candidate = `${short.slice(0, Math.max(1, short.length - suffix.length))}${suffix}`;
+      }
+      taken.add(candidate);
+      result.set(full, candidate);
+    }
+    return result;
+  }
+
+  /**
+   * Computes, from the planner measures (full type slugs, no decision applied), whether shortening
+   * is needed and what each way of shortening would produce.
+   */
+  function analyzePathLengths(measures, caseFolderName, limit = MAX_RELATIVE_PATH) {
+    const list = Array.isArray(measures) ? measures : [];
+    let worst = 0;
+    let longest = 0;
+    let overflowCount = 0;
+    const maxSlugByType = new Map();
+    const lenByType = new Map();
+    let typesCannotHelp = false;
+    for (const m of list) {
+      longest = Math.max(longest, m.total);
+      if (m.total > limit) {
+        overflowCount += 1;
+        worst = Math.max(worst, m.total - limit);
+      }
+      if (m.slugCount === 0) {
+        // the type is carried by a UYAP folder only: shortening types cannot shorten this path
+        if (m.total > limit) typesCannotHelp = true;
+        continue;
+      }
+      const fixed = m.total - m.slugCount * m.slugLen;
+      const maxSlug = Math.floor((limit - fixed) / m.slugCount);
+      maxSlugByType.set(m.fullSlug, Math.min(maxSlugByType.has(m.fullSlug) ? maxSlugByType.get(m.fullSlug) : Infinity, maxSlug));
+      lenByType.set(m.fullSlug, m.slugLen);
+    }
+
+    const report = { needed: overflowCount > 0, limit, longest, overflowCount, typesInFoldersOnly: typesCannotHelp, options: {} };
+    if (!report.needed) return report;
+
+    const caseLen = Array.from(String(caseFolderName || '')).length;
+    const maxCaseFolderLength = caseLen - worst;
+    report.options[SHORTENING_MODES.CASE_FOLDER] = {
+      feasible: maxCaseFolderLength >= 3,
+      maxLength: Math.max(0, maxCaseFolderLength),
+      currentLength: caseLen
+    };
+
+    const types = Array.from(lenByType.keys()).sort();
+    const needing = types.filter((t) => lenByType.get(t) > maxSlugByType.get(t));
+    const feasibleTypes = !typesCannotHelp && needing.every((t) => maxSlugByType.get(t) >= MIN_TYPE_SLUG);
+
+    // equalize: one common maximum length for the longest types
+    const cap = needing.length ? Math.min(...needing.map((t) => maxSlugByType.get(t))) : Infinity;
+    const eqRaw = new Map();
+    for (const t of types) {
+      if (cap >= MIN_TYPE_SLUG && lenByType.get(t) > cap) eqRaw.set(t, t.slice(0, cap));
+    }
+    const eqMap = resolveSlugClashes(types, eqRaw);
+
+    // uniform: every type cut by the same number of characters
+    const cut = needing.length ? Math.max(...needing.map((t) => lenByType.get(t) - maxSlugByType.get(t))) : 0;
+    const unRaw = new Map();
+    for (const t of types) {
+      const len = lenByType.get(t);
+      const next = Math.max(len - cut, Math.min(len, MIN_TYPE_SLUG));
+      if (next < len) unRaw.set(t, t.slice(0, next));
+    }
+    const unMap = resolveSlugClashes(types, unRaw);
+
+    const typesFeasible = feasibleTypes && needing.length > 0;
+    const describe = (map) => (typesFeasible ? Array.from(map.entries()).map(([from, to]) => ({ from, to })) : []);
+    report.options[SHORTENING_MODES.EQUALIZE] = {
+      feasible: typesFeasible,
+      maxTypeLength: typesFeasible ? cap : 0,
+      changes: describe(eqMap)
+    };
+    report.options[SHORTENING_MODES.UNIFORM] = {
+      feasible: typesFeasible,
+      cutBy: typesFeasible ? cut : 0,
+      changes: describe(unMap)
+    };
+    report.anyFeasible = report.options[SHORTENING_MODES.CASE_FOLDER].feasible || typesFeasible;
+    return report;
+  }
+
+  /** Planner options that apply a stored or newly made user decision. */
+  function decisionToPlannerOptions(decision) {
+    if (!decision || typeof decision !== 'object') return {};
+    if (decision.mode === SHORTENING_MODES.CASE_FOLDER && decision.caseFolderName) {
+      return { caseFolderName: decision.caseFolderName };
+    }
+    if ((decision.mode === SHORTENING_MODES.EQUALIZE || decision.mode === SHORTENING_MODES.UNIFORM) && decision.typeSlugMap) {
+      return { typeSlugMap: decision.typeSlugMap };
+    }
+    if (decision.mode === SHORTENING_MODES.COMBINED && decision.caseFolderName) {
+      return { caseFolderName: decision.caseFolderName, typeSlugMap: decision.typeSlugMap || null };
+    }
+    return {};
+  }
+
+  /**
+   * Turns the user's choice into a decision that can be stored with the case:
+   * { mode, caseFolderName? , typeSlugMap? }. Returns null when the choice is not usable.
+   */
+  function buildShorteningDecision(report, choice) {
+    if (!report || !report.needed || !choice) return null;
+    const opt = report.options[choice.mode];
+    if (!opt || !opt.feasible) return null;
+    if (choice.mode === SHORTENING_MODES.CASE_FOLDER || choice.mode === SHORTENING_MODES.COMBINED) {
+      const name = sanitizeSegment(choice.caseFolderName || '', MAX_FOLDER_SEGMENT, '');
+      if (!name || Array.from(name).length > opt.maxLength) return null;
+      // combined: the type part is computed for this name by completeCombinedDecision
+      return { mode: choice.mode, caseFolderName: name };
+    }
+    const typeSlugMap = {};
+    for (const { from, to } of opt.changes) typeSlugMap[from] = to;
+    return { mode: choice.mode, typeSlugMap };
+  }
+
+  /**
+   * combined: plans with the case folder name the user entered and, when paths are still too long,
+   * adds the "longest types to a common length" shortening computed for that name. Returns the
+   * complete decision, or null when even that is not enough.
+   */
+  function completeCombinedDecision(items, caseInfo, settings, decision) {
+    if (!decision || decision.mode !== SHORTENING_MODES.COMBINED || !decision.caseFolderName) return null;
+    const list = Array.isArray(items) ? items : [];
+    annotateRecentEsas(list);
+    const planner = createPathPlanner(caseInfo, settings, {
+      keepAllDocsFolder: needsAllDocsFolder(list, caseInfo, settings),
+      caseFolderName: decision.caseFolderName
+    });
+    for (const item of list) planner.plan(item);
+    const measures = planner.measures();
+    if (!exceedsLimit(measures)) return { mode: decision.mode, caseFolderName: decision.caseFolderName };
+    const report = analyzePathLengths(measures, planner.caseFolder);
+    const eq = report.options[SHORTENING_MODES.EQUALIZE];
+    if (!eq.feasible) return null;
+    const typeSlugMap = {};
+    for (const { from, to } of eq.changes) typeSlugMap[from] = to;
+    return { mode: decision.mode, caseFolderName: decision.caseFolderName, typeSlugMap };
+  }
+
+  function exceedsLimit(measures, limit = MAX_RELATIVE_PATH) {
+    return (measures || []).some((m) => m.total > limit);
+  }
+
+  /**
+   * Plans every item of a run at once. The esas of the "Son 20 Evrak" entries is resolved first and
+   * the "Tüm Evraklar" level is decided from the whole list.
+   *  - decision given and the paths fit     -> { stems, planner, decisionUsed: true }
+   *  - no decision needed                   -> { stems, planner, decisionUsed: false }
+   *  - paths too long, no usable decision   -> { needsDecision: true, report }
+   */
+  function planItems(items, caseInfo, settings = {}, decision = null) {
+    const list = Array.isArray(items) ? items : [];
+    annotateRecentEsas(list);
+    const keepAllDocsFolder = needsAllDocsFolder(list, caseInfo, settings);
+    const run = (extra) => {
+      const planner = createPathPlanner(caseInfo, settings, { keepAllDocsFolder, ...extra });
+      const stems = list.map((item) => planner.plan(item));
+      return { planner, stems };
+    };
+
+    if (decision) {
+      const withDecision = run(decisionToPlannerOptions(decision));
+      if (!exceedsLimit(withDecision.planner.measures())) {
+        return { ...withDecision, decisionUsed: true };
+      }
+    }
+    const plain = run({});
+    const measures = plain.planner.measures();
+    if (!exceedsLimit(measures)) {
+      return { ...plain, decisionUsed: false };
+    }
+    const report = analyzePathLengths(measures, plain.planner.caseFolder);
+    report.caseFolderName = plain.planner.caseFolder;
+
+    // combined: is there a case folder name (at least MIN_COMBINED_CASE_FOLDER long) with which
+    // shortening the types is enough?
+    const shortest = run({ caseFolderName: 'x'.repeat(MIN_COMBINED_CASE_FOLDER) }).planner.measures();
+    const probe = analyzePathLengths(shortest, 'x'.repeat(MIN_COMBINED_CASE_FOLDER));
+    const caseLen = report.options[SHORTENING_MODES.CASE_FOLDER].currentLength;
+    report.options[SHORTENING_MODES.COMBINED] = {
+      feasible: caseLen > MIN_COMBINED_CASE_FOLDER && (!probe.needed || probe.options[SHORTENING_MODES.EQUALIZE].feasible),
+      minLength: MIN_COMBINED_CASE_FOLDER,
+      maxLength: caseLen - 1
+    };
+    report.anyFeasible = report.anyFeasible || report.options[SHORTENING_MODES.COMBINED].feasible;
+    return { needsDecision: true, report };
   }
 
   /**
@@ -483,12 +870,6 @@
     return index;
   }
 
-  /** Convenience wrapper: plans one item with the given planner (or a fresh one). */
-  function buildPlannedRelativeStem(item, caseInfo, settings = {}, planner = null) {
-    const p = planner && typeof planner.plan === 'function' ? planner : createPathPlanner(caseInfo, settings);
-    return p.plan(item);
-  }
-
   /**
    * Determines the extension of a saved document. The extension sent by UYAP is kept; a file that
    * UYAP sends without an extension is saved without one (no guessing from content). The MIME type
@@ -523,22 +904,33 @@
     const ext = resolveSafeExtension(originalFilename, mimeType);
     const cleanStem = String(plannedStem || 'UYAP_Evraklar/Evrak')
       .split('/')
-      .map((part, idx, arr) => sanitizeSegment(part, idx === arr.length - 1 ? 140 : 100, idx === arr.length - 1 ? 'Evrak' : 'Klasor'))
+      .map((part, idx, arr) => sanitizeSegment(
+        part,
+        idx === arr.length - 1 ? MAX_LEAF_SEGMENT : MAX_FOLDER_SEGMENT,
+        idx === arr.length - 1 ? 'Evrak' : 'Klasor'
+      ))
       .join('/');
     return `${cleanStem}${ext}`;
   }
 
   const exported = {
-    FOLDER_LAYOUTS,
-    DEFAULT_FOLDER_LAYOUT,
+    FOLDER_STRUCTURES,
+    ATTACHMENT_LAYOUTS,
+    DEFAULT_FOLDER_STRUCTURE,
+    DEFAULT_ATTACHMENT_LAYOUT,
     OTHER_DOCS_FOLDER,
+    NO_ESAS,
+    MAX_RELATIVE_PATH,
+    SHORTENING_MODES,
     decodeBasicEntities,
     normalizeTurkishDateToIso,
     sanitizeSegment,
     truncateReadable,
     formatCaseFolderName,
+    formatRootFolderName,
     isRedundantCaseRootFolder,
-    normalizeFolderLayout,
+    normalizeFolderStructure,
+    normalizeAttachmentLayout,
     slugifyTr,
     stripFolderCount,
     isRecentDocsFolderName,
@@ -547,10 +939,15 @@
     stripDateFromLabel,
     buildEvrakIdentityKey,
     describeLocation,
+    annotateRecentEsas,
+    needsAllDocsFolder,
     createPathPlanner,
+    analyzePathLengths,
+    buildShorteningDecision,
+    completeCombinedDecision,
+    planItems,
     createRealFolderIndex,
     selectRecentOnlyItems,
-    buildPlannedRelativeStem,
     resolveSafeExtension,
     finalizeRelativeFilename
   };

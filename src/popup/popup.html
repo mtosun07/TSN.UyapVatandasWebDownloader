@@ -105,6 +105,17 @@
       <p class="current" id="currentActionText">Hazır</p>
     </section>
 
+    <!-- Long paths: the run waits until the user chooses how names are shortened -->
+    <section id="namingCard" class="naming" hidden aria-labelledby="namingTitle">
+      <h2 class="naming-title" id="namingTitle">Bazı dosya yolları çok uzun</h2>
+      <p class="naming-text" id="namingText"></p>
+      <form id="namingForm" class="naming-form">
+        <div id="namingOptions" class="layout-options"></div>
+        <p id="namingError" class="notice" data-tone="error" hidden></p>
+        <button id="namingSubmitBtn" class="btn btn-primary btn-wide" type="submit">Bu seçimle devam et</button>
+      </form>
+    </section>
+
     <!-- Actions -->
     <section class="actions">
       <button id="startBtn" class="btn btn-primary btn-wide" type="button" hidden>Tümünü indir</button>
@@ -155,7 +166,7 @@
             <label class="field">
               <span class="field-label">Aynı anda</span>
               <select id="concurrencySelect">
-                <option value="1">1 (önerilen)</option>
+                <option value="1">1</option>
                 <option value="2">2</option>
                 <option value="3">3</option>
               </select>
@@ -169,12 +180,19 @@
             <input id="skipCompletedCheckbox" type="checkbox" checked>
             <span>Daha önce indirilen evrakları atla</span>
           </label>
-          <fieldset class="layout" id="layoutFieldset">
-            <legend class="field-label">Evrakların klasör düzeni</legend>
-            <div id="layoutOptions" class="layout-options"></div>
-            <pre class="layout-preview" id="layoutPreview" aria-label="Örnek klasör ve dosya adları"></pre>
-            <span class="field-hint">Dosya adları her düzende tarih, birim evrak numarası ve evrak türüyle başlar. Klasör adları UYAP’taki gibidir.</span>
+          <fieldset class="layout" id="structureFieldset">
+            <legend class="field-label">Klasör yapısı</legend>
+            <div id="structureOptions" class="layout-groups"></div>
           </fieldset>
+          <fieldset class="layout" id="attachmentFieldset">
+            <legend class="field-label">Eklerin yerleşimi</legend>
+            <div id="attachmentOptions" class="layout-options"></div>
+          </fieldset>
+          <div class="field">
+            <span class="field-label">Örnek</span>
+            <pre class="layout-preview" id="layoutPreview" aria-label="Örnek klasör ve dosya adları"></pre>
+            <span class="field-hint">Her bilgi yolda bir kez yer alır: üst klasörün taşıdığı esas, evrak türü ya da evrak adı dosya adında tekrarlanmaz. Klasör adları UYAP’taki gibidir.</span>
+          </div>
           <label class="check">
             <input id="dedupRecentCheckbox" type="checkbox" checked>
             <span>“Son 20 evrak” tekrarlarını atla; yalnızca orada bulunan evrakları “Diğer Evraklar” klasörüne kaydet</span>
@@ -206,6 +224,7 @@
   </main>
 
   <script src="../shared/constants.js"></script>
+  <script src="../shared/naming.js"></script>
   <script src="../shared/folder-store.js"></script>
   <script src="popup.js"></script>
 </body>

@@ -59,9 +59,10 @@ Eklenti penceresi, Vatandaş Portal dışındaki bir sayfada açıldığında bu
 
 - **Tek tıkla tüm dosya.** Ana evraklar, ekler, iç içe klasörler ve sayfalama tek seferde dolaşılır.
 - **İndirme yeri seçimi.** Evraklar varsayılan olarak Chrome’un indirme klasörüne kaydedilir; ayarlardan istenen herhangi bir klasör seçilebilir ve seçim hatırlanır.
-- **UYAP ile aynı klasör yapısı.** Evraklar `İndirilenler\UYAP_Evraklar\<Dosya No - Mahkeme>\` (veya seçilen klasördeki `<Dosya No - Mahkeme>\`) altında, portalda görünen klasör düzeniyle (“Tüm Evraklar” › esas › evrak türü) saklanır. Dört klasörleme seçeneği sunulur.
+- **UYAP ile aynı klasör yapısı.** Evraklar `İndirilenler\UYAP_Evraklar\<Dosya No - Mahkeme>\` (veya seçilen klasördeki `<Dosya No - Mahkeme>\`) altında, portalda görünen klasör düzeniyle (esas › evrak türü) saklanır. UYAP klasör yapısını korumayan iki seçenek ve üç ek yerleşimi de sunulur.
 - **Sıralanabilir dosya adları.** `20240416-1101-genelmuzekkere-anaevrak.udf` biçiminde tarih, birim evrak numarası ve evrak türüyle adlandırılır; ekler ana evrakın hemen arkasında sıralanır. Uzun yollarda klasörler korunur, yalnızca adın tür kısmı kısaltılır.
 - **“Son 20 Evrak” tekrarı yok.** “Dosyaya Eklenen Son 20 Evrak” klasöründeki kayıtlar, tüm sayfalar okunduktan sonra “Tüm Evraklar” altındakilerle evrak kimliği ve tarih–numara–tür bilgisiyle karşılaştırılır; yalnızca orada bulunanlar “Diğer Evraklar” klasörüne kaydedilir.
+- **Uzun yollar sessizce kısaltılmaz.** İndirme başlamadan bütün dosya yolları hesaplanır; sınırı aşan yol varsa dava klasörünün mü yoksa dosya adlarındaki evrak türlerinin mi kısaltılacağı kullanıcıya sorulur.
 - **Binlerce evrakta kararlı çalışma.** Eşzamanlı indirme sınırı, evraklar arası bekleme, duraklatma, devam ettirme ve durdurma desteklenir.
 - **Kaldığı yerden devam.** Tamamlanan evraklar hatırlanır; işlem yeniden başlatıldığında yalnızca eksikler indirilir.
 - **Oturum düşmesine karşı koruma.** Portalın oturum süresi dolduğunda gönderdiği hata sayfası (Hata.html) evrak sanılıp kaydedilmez; indirme duraklatılır ve yeniden girişten sonra devam edilir.
@@ -116,61 +117,100 @@ Daha önce (örneğin başka bir bilgisayarda ya da oturum düşmesi yaşanmış
    - Klasör adı dava dosyasıyla uyuşmuyorsa ya da klasörde bu dosyaya ait olmayan dosyalar varsa *“Bu klasördeki dosyalar bu dava dosyasına ait değil gibi görünüyor”* uyarısı gösterilir. Bu durumda eşitleme, ancak **yine de devam edilsin** kutusu işaretlenirse yapılır.
 5. **Eşitle** ile doğrulanan evraklar tamamlandı olarak işaretlenir ve (seçiliyse) hatalı dosyalar silinir. Ardından **Eksik evrakları indir** ile yalnızca eksikler indirilir.
 
-Eşitlemenin doğru sonuç vermesi için **Ayarlar** bölümündeki seçeneklerin (özellikle klasör düzeni) ilk indirmedeki gibi bırakılması gerekir.
+Eşitlemenin doğru sonuç vermesi için **Ayarlar** bölümündeki seçeneklerin (özellikle klasör yapısı ve ek yerleşimi) ilk indirmedeki gibi bırakılması gerekir. Uzun yollar için indirmede yapılan kısaltma seçimi dava dosyası için saklanır ve eşitlemede de kullanılır.
 
 ## Klasör düzeni ve dosya adları
 
-### Klasörleme seçenekleri
+### Klasör yapısı
 
-**Ayarlar › Evrakların klasör düzeni** bölümünden seçilir:
+**Ayarlar › Klasör yapısı** bölümünde seçenekler iki grupta sunulur:
+
+| Grup | Seçenek | Açıklama |
+|---|---|---|
+| UYAP klasör yapısını koruyanlar | **UYAP’taki klasör yapısı** (varsayılan) | Klasörler UYAP’taki gibi açılır: esas › evrak türü. |
+| UYAP klasör yapısını korumayanlar | **Tüm evraklar dava klasöründe** | Esas ve evrak türü klasörü açılmaz; bütün evraklar doğrudan dava klasörüne kaydedilir. |
+| | **Her esas için ayrı klasör** | Dava klasöründe her esas için bir klasör açılır; evrak türü klasörü açılmaz. |
+
+- **Dava klasörü** `<esas no> - <mahkeme>` biçimindedir (örn. `2024-999 - Örnek 1. Asliye Hukuk Mahkemesi`) ve kısaltılmaz.
+- **“Tüm Evraklar” klasörü** yalnızca yanında başka bir klasör oluştuğunda açılır. Bu klasör “Diğer Evraklar” ya da “Dosyaya Eklenen Son 20 Evrak” olabilir. Aksi halde esas klasörleri doğrudan dava klasöründe yer alır.
+- **“Son 20 tekrarlarını atla” açıkken**, yalnızca “Dosyaya Eklenen Son 20 Evrak” klasöründe bulunan evraklar “Diğer Evraklar” klasörüne kaydedilir. “Tüm evraklar dava klasöründe” seçeneğinde bu evraklar da doğrudan dava klasörüne kaydedilir.
+- **Bu ayar kapalıyken** her klasör yapısında dava klasörü altında ayrıca “Dosyaya Eklenen Son 20 Evrak” klasörü açılır ve oradaki bütün evraklar bu klasöre kaydedilir.
+- UYAP’taki klasör adlarının sonundaki evrak sayısı (örneğin “Beyan Dilekçesi (10)”) yerel klasör adına aktarılmaz.
+
+### Eklerin yerleşimi
+
+Her klasör yapısında geçerlidir:
 
 | Seçenek | Açıklama |
 |---|---|
-| **Ekler ana evrakın yanında** (varsayılan) | Ana evrak ve ekleri aynı tür klasörüne yan yana kaydedilir. |
-| **Ekli evraklar kendi klasöründe** | Eki olan her ana evrak, ekleriyle birlikte ayrı bir klasöre kaydedilir; eki olmayanlar klasör açılmadan kaydedilir. |
+| **Ana evrakın yanında** (varsayılan) | Ana evrak ve ekleri aynı klasöre yan yana kaydedilir. |
+| **Eki olan evraklar kendi klasöründe** | Eki olan her ana evrak, ekleriyle birlikte ayrı bir klasöre kaydedilir; eki olmayanlar klasör açılmadan kaydedilir. |
 | **Her ana evrak kendi klasöründe** | Eki olsun olmasın her ana evrak için ayrı klasör açılır. |
-| **Tüm evraklar tek klasörde** | UYAP klasör yapısı uygulanmaz; bütün evraklar dava klasörüne kaydedilir, esas bilgisi dosya adına eklenir. |
 
-Örnek (varsayılan düzen):
+### Dosya ve klasör adları
+
+**Her bilgi yolda bir kez yer alır.** Bir evrakın tam adı şu parçalardan oluşur:
+
+```
+YYYYMMDD-<esasno>-<esasturu>-<evrakno>-<evrakturu><sonek>.<uzantı>
+```
+
+| Parça | Açıklama |
+|---|---|
+| `YYYYMMDD` | Evrakın onay tarihi (yoksa sisteme gönderildiği tarih) |
+| `esasno` | Esas numarası, ayırıcısız (`2024/999` → `2024999`); esası belirlenemeyen evraklarda `dosyanoyok` |
+| `esasturu` | Esas türü, sadeleştirilmiş (örn. `hukukdavadosyasi`); esas belirlenemiyorsa yer almaz |
+| `evrakno` | Birim evrak numarası; numarası olmayan evraklarda `nosuz` |
+| `evrakturu` | UYAP evrak türü/klasör adı, Türkçe karakterler sadeleştirilerek yalnızca `a-z0-9` ile (örn. `gerekcelikararevraki`) |
+| `sonek` | Eki olan ana evrakta `-anaevrak`, eklerde `-ek-001`, `-ek-002` …; eki olmayan ana evrakta yoktur |
+| `uzantı` | UYAP’ın gönderdiği uzantı; uzantısız gönderilen dosyalar uzantısız bırakılır |
+
+Üst klasörün zaten taşıdığı parça adda tekrarlanmaz:
+
+- **Esas** (`esasno-esasturu`), UYAP’taki esas klasörü bulunan yapılarda (UYAP’taki klasör yapısı, her esas için ayrı klasör) adlara eklenmez.
+- **Evrak türü**, UYAP’taki klasör yapısında evrak türü klasöründen anlaşıldığı için adlara eklenmez.
+- **Evrak klasörü** açılan düzenlerde klasör, evrakın adını taşır. İçindeki dosyalar yalnızca rollerini taşır: `anaevrak`, `ek-001`, `ek-002` …; eki olmayan ana evrak `evrak` adını alır.
+- “Diğer Evraklar” ve “Dosyaya Eklenen Son 20 Evrak” klasörleri esas ya da tür bilgisi taşımadığından, bu klasörlerdeki adlar tam haliyle kalır. Bu klasörlerdeki bir evrakın esası, aynı evrak “Tüm Evraklar” altında bulunuyorsa oradan alınır; bulunmuyorsa `dosyanoyok` yazılır.
+
+| Klasör yapısı | Ana evrakın yanında | Evrak klasöründe |
+|---|---|---|
+| UYAP’taki klasör yapısı | `…\Genel Müzekkere\20240416-1101-anaevrak.udf` | `…\Genel Müzekkere\20240416-1101\anaevrak.udf` |
+| Her esas için ayrı klasör | `…\2024-999 (Hukuk Dava Dosyası)\20240416-1101-genelmuzekkere-anaevrak.udf` | `…\2024-999 (Hukuk Dava Dosyası)\20240416-1101-genelmuzekkere\anaevrak.udf` |
+| Tüm evraklar dava klasöründe | `…\20240416-2024999-hukukdavadosyasi-1101-genelmuzekkere-anaevrak.udf` | `…\20240416-2024999-hukukdavadosyasi-1101-genelmuzekkere\anaevrak.udf` |
+
+Örnek (varsayılan seçenekler, “Son 20 Evrak” klasöründe yalnızca orada bulunan bir evrak var):
 
 ```
 UYAP_Evraklar\2024-999 - Örnek 1. Asliye Hukuk Mahkemesi\
 ├── Tüm Evraklar\
 │   ├── 2024-999 (Hukuk Dava Dosyası)\
 │   │   ├── Genel Müzekkere\
-│   │   │   ├── 20240416-1101-genelmuzekkere-anaevrak.udf
-│   │   │   ├── 20240416-1101-genelmuzekkere-ek-001.zip
-│   │   │   └── 20240420-1102-genelmuzekkere.udf
+│   │   │   ├── 20240416-1101-anaevrak.udf
+│   │   │   ├── 20240416-1101-ek-001.zip
+│   │   │   └── 20240420-1102.udf
 │   │   └── Reddiyat Fişi (Posta Reddiyat)\
-│   │       └── 20240419-1103-reddiyatfisipostareddiyat.udf
+│   │       └── 20240419-1103.udf
 │   └── 2024-1001 (Hukuk Tevzi Dosyası)\…
-└── Diğer Evraklar\           (yalnızca “Son 20 Evrak” klasöründe bulunanlar)
+└── Diğer Evraklar\
+    └── 20261202-dosyanoyok-9001-arakarar.udf
 ```
 
-UYAP’taki klasör adlarının sonundaki evrak sayısı (örneğin “Beyan Dilekçesi (10)”) yerel klasör adına aktarılmaz.
+Dosyalar adlarını klasörleriyle birlikte anlamlı kılar; bir dosya klasöründen çıkarıldığında (örneğin e-postaya eklendiğinde) adı tek başına esas ve türü göstermeyebilir.
 
-### Dosya adı biçimi
+Aynı adı alacak ikinci bir evrakta ad, sonekten önce `-2`, `-3` ile ayrılır (`20250514-205-2-anaevrak.udf`, `20250514-205-2-ek-001.pdf`); böylece her evrakın ekleri kendi ana evrakının hemen arkasında kalır.
 
-```
-YYYYMMDD-<evrakno>-<evrakturu><sonek>.<uzantı>
-```
+### Uzun yollar
 
-| Parça | Açıklama |
-|---|---|
-| `YYYYMMDD` | Evrakın onay tarihi (yoksa sisteme gönderildiği tarih) |
-| `evrakno` | Birim evrak numarası; numarası olmayan evraklarda `nosuz` |
-| `evrakturu` | UYAP evrak türü/klasör adı, Türkçe karakterler sadeleştirilerek yalnızca `a-z0-9` ile (örn. `gerekcelikararevraki`) |
-| `sonek` | Eki olan ana evrakta `-anaevrak`, eklerde `-ek-001`, `-ek-002` …; eki olmayan ana evrakta yoktur |
-| `uzantı` | UYAP’ın gönderdiği uzantı; uzantısız gönderilen dosyalar uzantısız bırakılır |
+Windows, çok uzun dosya yollarını açamayabilir. Bu nedenle indirme klasörüne göre yol uzunluğu 230 karakterle sınırlıdır. İndirme başlamadan bütün sayfalar okunur ve her dosyanın yolu hesaplanır:
 
-“Tüm evraklar tek klasörde” seçeneğinde esas bilgisi eklenir:
+- **Sınır aşılmıyorsa** hiçbir şey sorulmaz ve hiçbir ad kısaltılmaz.
+- **Sınır aşılıyorsa** indirme başlamadan bekler ve eklenti penceresinde, uygulanabilen seçenekler sunulur:
+  - **Dava klasörünün adını kısalt:** Yeni dava klasörü adı, gösterilen azami uzunlukta kullanıcı tarafından girilir. Dosya adları değişmez.
+  - **Dosya adlarında en uzun evrak türlerini kısalt:** En uzun evrak türleri, gereken ortak uzunluğa kadar kısaltılır.
+  - **Dosya adlarında bütün evrak türlerini eşit kısalt:** Her evrak türü aynı sayıda karakter kısaltılır.
+  - **Dava klasörünün adını kısalt, gerekirse evrak türlerini de:** Dava klasörü kullanıcının girdiği adla açılır. Yollar yine sınırı aşarsa en uzun evrak türleri gereken ortak uzunluğa indirilir. Tek başına hiçbir yöntemin yetmediği durumlar içindir.
 
-```
-YYYYMMDD-<esasno>-<esasturu>-<evrakno>-<evrakturu><sonek>.<uzantı>
-20240416-2024-999-hukukdavadosyasi-1101-genelmuzekkere-anaevrak.udf
-```
-
-Aynı adı alacak ikinci bir evrakta ad, sonekten önce `-2`, `-3` ile ayrılır (`…-genelmuzekkere-2-anaevrak.udf`, `…-genelmuzekkere-2-ek-001.pdf`); böylece her evrakın ekleri kendi ana evrakının hemen arkasında kalır.
+Evrak türü kısaltması yalnızca türün dosya adında yer aldığı yapılarda sunulur; UYAP’taki klasör yapısında tür, kısaltılmayan UYAP klasöründen anlaşıldığı için bu seçenekler yer almaz. Evrak türü kısaltılırken aynı türdeki her dosyada aynı kısa biçim kullanılır. Farklı türler aynı kısa biçime düşmez; çakışanların sonuna numara eklenir. Dava klasörü dışındaki klasörler hiçbir seçenekte kısaltılmaz. Yapılan seçim dava dosyası için saklanır; sonraki indirmelerde ve klasör eşitlemede aynı adlar kullanılır. **Bu dosyanın indirme geçmişini sıfırla** ile seçim de silinir.
 
 ## Gizlilik
 

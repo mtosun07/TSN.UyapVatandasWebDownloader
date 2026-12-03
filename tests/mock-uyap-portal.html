@@ -132,6 +132,11 @@
       const singlePage = params.get('singlePage') === '1';
       // Two different evrak (different evrak_id) with identical visible metadata, as they occur on the portal.
       const twinDoc = params.get('twin') === '1';
+      // A court name long enough that the default layout exceeds the path limit.
+      const COURT = params.get('longCourt') === '1'
+        ? 'İstanbul Anadolu Cumhuriyet Başsavcılığı Bünyesindeki 12. Asliye Ticaret Mahkemesi (Deniz İhtisas Mahkemesi Sıfatıyla) Ek Görevli'
+        : 'Örnek 1. Asliye Hukuk Mahkemesi';
+      document.getElementById('dosyaTitle').textContent = `2024/999 - ${COURT} - Hukuk Dava Dosyası`;
       let failOnceId = params.get('failOnce') || '';
       // Session-timeout simulation: after N successful saves the portal answers Kaydet with a
       // 437-byte Hata.html until window.__uyapRelogin() is called (user logs in again).
@@ -234,7 +239,7 @@
           <ul id="browser" class="filetree treeview-gray treeview">
             <li class="collapsable lastCollapsable">
               <div class="hitarea collapsable-hitarea">-</div>
-              <span class="folder">Örnek 1. Asliye Hukuk Mahkemesi 2024/999</span>
+              <span class="folder">${COURT} 2024/999</span>
               <ul>${innerHtml}</ul>
             </li>
           </ul>`;

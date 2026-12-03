@@ -193,6 +193,7 @@
       const activeStatuses = new Set([
         RUN_STATUS.RUNNING,
         RUN_STATUS.PAUSED,
+        RUN_STATUS.AWAITING_DECISION,
         RUN_STATUS.STOPPING,
         RUN_STATUS.COMPLETED,
         RUN_STATUS.COMPLETED_WITH_ERRORS
@@ -225,12 +226,20 @@
       this.els.currentItemText.textContent = state.currentActionText || '';
 
       this.els.dot.className = 'mark';
+      this.els.pauseResumeBtn.style.display = '';
       if (state.runStatus === RUN_STATUS.PAUSED) {
         const session = state.pauseReason === 'SESSION_EXPIRED';
         this.els.dot.classList.add(session ? 'error' : 'paused');
         this.els.statusTitle.textContent = session ? 'Oturum sona erdi' : 'Duraklatıldı';
         this.els.pauseResumeBtn.textContent = session ? 'Giriş yaptım, devam et' : 'Devam et';
         this.els.pauseResumeBtn.className = 'btn primary';
+        this.els.actionsRow.style.display = 'flex';
+      } else if (state.runStatus === RUN_STATUS.AWAITING_DECISION) {
+        this.els.dot.classList.add('paused');
+        this.els.statusTitle.textContent = 'Seçim bekleniyor';
+        this.els.pauseResumeBtn.textContent = 'Durdur';
+        this.els.pauseResumeBtn.className = 'btn';
+        this.els.pauseResumeBtn.style.display = 'none';
         this.els.actionsRow.style.display = 'flex';
       } else if (state.runStatus === RUN_STATUS.RUNNING || state.runStatus === RUN_STATUS.STOPPING) {
         this.els.statusTitle.textContent = 'İndiriliyor';

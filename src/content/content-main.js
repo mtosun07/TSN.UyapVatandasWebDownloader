@@ -21,6 +21,10 @@
     isAgreementAccepted,
     readAgreementRecord,
     createPathPlanner,
+    planItems,
+    buildShorteningDecision,
+    completeCombinedDecision,
+    SHORTENING_MODES,
     createRealFolderIndex,
     selectRecentOnlyItems,
     buildEvrakIdentityKey,
@@ -111,6 +115,9 @@
 
       this.abortController = null;
       this.pauseResolvers = [];
+      // Long paths: what the user is asked while the run waits, and the callback for the answer
+      this.namingDecision = null;
+      this.namingChoiceResolver = null;
       this.uiMutex = new AsyncMutex();
 
       // Active download waiters keyed by triggerToken
@@ -252,7 +259,7 @@
             this.heartbeatTimer = null;
           }
           // Reconnect automatically if batch is still active
-          if (this.runStatus === RUN_STATUS.RUNNING || this.runStatus === RUN_STATUS.PAUSED) {
+          if (this._isRunActive()) {
             setTimeout(() => this._ensureBackgroundPort(), 500);
           }
         });
@@ -321,8 +328,17 @@
       };
     }
 
+    /** A download run is in progress (also while paused or waiting for a naming decision). */
+    _isRunActive() {
+      return (
+        this.runStatus === RUN_STATUS.RUNNING ||
+        this.runStatus === RUN_STATUS.PAUSED ||
+        this.runStatus === RUN_STATUS.AWAITING_DECISION
+      );
+    }
+
     _closeBackgroundPortIfIdle() {
-      if (this.runStatus === RUN_STATUS.RUNNING || this.runStatus === RUN_STATUS.PAUSED) {
+      if (this._isRunActive()) {
         return;
       }
       if (this.heartbeatTimer) {
@@ -377,6 +393,7 @@
         warningBanner: this.warningBanner,
         pauseReason: this.pauseReason,
         sessionCheckpoint: this.sessionCheckpoint,
+        namingDecision: this.namingDecision,
         lastError: this.lastError,
         failedCount: this.failedItems.length,
         failedPreview: this.failedItems.slice(0, 100).map((f) => ({
@@ -393,7 +410,7 @@
     }
 
     async refreshCurrentPageScan(expandFolders = false) {
-      if (this.runStatus === RUN_STATUS.RUNNING || this.runStatus === RUN_STATUS.SCANNING) {
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) {
         return this.getPublicState();
       }
 
@@ -434,7 +451,7 @@
         const singlePage = !(inspected.pagination && inspected.pagination.totalPages > 1);
         if (this.caseInfo) {
           const plan = this._createRunPlan();
-          items = await this._dedupeAndPlanItems(items, plan);
+          items = await this._dedupeItems(items, plan);
           // With several pages, "Son 20 Evrak" entries can only be judged after all pages are read
           // ("Tüm sayfaları say"); until then they are left out of the counts.
           if (singlePage) {
@@ -484,7 +501,7 @@
      * Optional pre-start full scan across all paginated pages (triggered when user clicks "Tüm Sayfaları Say").
      */
     async scanAllPagesPreStart() {
-      if (this.runStatus === RUN_STATUS.RUNNING || this.runStatus === RUN_STATUS.SCANNING) {
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) {
         return this.getPublicState();
       }
 
@@ -539,7 +556,7 @@
           const treeRoot = findDocumentTreeRoot(evrakTab.pane);
           const pageResult = await collectPageItems(treeRoot, this.caseInfo, p, this.settings);
 
-          const plannedItems = await this._dedupeAndPlanItems(pageResult.items, scanPlan);
+          const plannedItems = await this._dedupeItems(pageResult.items, scanPlan);
           for (const item of plannedItems) {
             allDocHashes.push(item.docHash);
             if (item.isAttachment) attCount += 1;
@@ -606,7 +623,6 @@
         seenHashes: new Set(),
         hashOccurrences: new Map(),
         collisions: [],
-        planner: this.caseInfo ? createPathPlanner(this.caseInfo, this.settings) : null,
         realIndex: createRealFolderIndex(),
         recentQueue: [],
         recentSeenIds: new Set(),
@@ -618,18 +634,15 @@
     }
 
     /**
-     * Removes in-run duplicates (same evrak listed on several pages) and assigns a deterministic
-     * plannedStem to each remaining item in natural order. Shared by the download run and by the
-     * folder-sync manifest so both produce byte-identical relative paths.
+     * Removes in-run duplicates (same evrak listed on several pages); the remaining items keep their
+     * natural order. Paths are assigned afterwards for the whole list at once (_planScannedItems),
+     * identically for the download run and for the folder-sync manifest.
      *
      * Entries of "Dosyaya Eklenen Son 20 Evrak" are held back (runPlan.recentQueue): the same
      * document may be listed under "Tüm Evraklar" on a later page. They are released by
      * _resolveRecentItems() once every page has been read.
      */
-    async _dedupeAndPlanItems(items, runPlan) {
-      if (!runPlan.planner && this.caseInfo) {
-        runPlan.planner = createPathPlanner(this.caseInfo, this.settings);
-      }
+    async _dedupeItems(items, runPlan) {
       const out = [];
       // The recent folder may be repeated on several pages, with re-issued evrak_id values. Its
       // entries are recognised by identity plus their order on the page, so a repeated listing is
@@ -683,7 +696,6 @@
 
         runPlan.seenHashes.add(item.docHash);
         if (!item.inRecentFolder) runPlan.realIndex.add(item);
-        item.plannedStem = runPlan.planner.plan(item);
         out.push(item);
       }
       return out;
@@ -692,8 +704,8 @@
     /**
      * Called after the last page: entries of "Dosyaya Eklenen Son 20 Evrak" that also exist under
      * "Tüm Evraklar" (matched by evrak_id or by date + Birim Evrak No + type) are dropped; the rest
-     * are planned into "Diğer Evraklar". With the setting turned off, every entry is kept in a
-     * folder named as in UYAP.
+     * are kept ("Diğer Evraklar"). With the setting turned off, every entry is kept in a folder
+     * named as in UYAP.
      */
     async _resolveRecentItems(runPlan) {
       if (runPlan.recentResolved) return [];
@@ -707,9 +719,194 @@
         runPlan.recentSkipped += selection.skipped;
       }
       const before = candidates.length;
-      const planned = await this._dedupeAndPlanItems(candidates, runPlan);
+      const planned = await this._dedupeItems(candidates, runPlan);
       runPlan.recentSkipped += before - planned.length;
       return planned;
+    }
+
+    /**
+     * Reads every page of the case (no download) and returns the unique items in natural order:
+     * the entries of the real folders page by page, then the kept "Son 20 Evrak" entries.
+     */
+    async _scanAllPages(totalPages, signal, { stable = false, describe = null } = {}) {
+      const runPlan = this._createRunPlan();
+      const items = [];
+      for (let page = 1; page <= totalPages; page += 1) {
+        await this._waitIfPausedOrAborted(signal);
+        this.progress.currentPage = page;
+        this.currentActionText = describe ? describe(page, totalPages) : `Sayfa ${page} / ${totalPages} taranıyor...`;
+        this._emitStateUpdate();
+
+        await navigateToPage(page, document, signal, (el) => this._triggerMainWorldClick(el));
+        await expandAllFoldersOnCurrentPage(document, signal);
+
+        const caseContainer = findCaseContainer(document);
+        if (!caseContainer) {
+          throw new Error('Tarama sırasında dava dosyası penceresi kapandı.');
+        }
+        const evrakTab = findEvrakTabState(caseContainer, document);
+        const treeRoot = findDocumentTreeRoot(evrakTab.pane);
+        if (!treeRoot) {
+          throw new Error(`Sayfa ${page} üzerinde evrak ağacı tanınamadı.`);
+        }
+        const pageResult = stable
+          ? await this._collectStablePageItems(page, signal)
+          : await collectPageItems(treeRoot, this.caseInfo, page, this.settings);
+        items.push(...(await this._dedupeItems(pageResult.items, runPlan)));
+      }
+      items.push(...(await this._resolveRecentItems(runPlan)));
+      return { items, runPlan };
+    }
+
+    /**
+     * Assigns every scanned item its relative path. When a path would be longer than the limit, the
+     * decision stored for this case is used; without one, the run waits for the user's choice
+     * (interactive) or stops with an explanation (folder sync).
+     */
+    async _planScannedItems(items, signal, { interactive }) {
+      const stored = await this._loadNamingDecision();
+      let result = planItems(items, this.caseInfo, this.settings, stored);
+
+      if (result.needsDecision) {
+        const report = result.report;
+        if (!interactive) {
+          const err = new Error(
+            'Bu dava dosyasında bazı dosya yolları çok uzun ve nasıl kısaltılacakları henüz seçilmedi. ' +
+              'Önce eklenti penceresinden indirme başlatılarak kısaltma seçimi yapılmalıdır.'
+          );
+          err.code = 'NAMING_DECISION_REQUIRED';
+          throw err;
+        }
+        if (!report.anyFeasible) {
+          throw new Error(
+            `Bazı dosya yolları ${report.limit} karakter sınırını aşıyor (en uzunu ${report.longest} karakter) ` +
+              've dava klasörü adı ya da evrak türleri kısaltılarak sınırın altına indirilemiyor. ' +
+              'Ayarlardan ana klasör adı kısaltılabilir ya da daha az klasör açan bir klasör yapısı veya ek yerleşimi seçilebilir.'
+          );
+        }
+
+        let errorText = '';
+        for (;;) {
+          const choice = await this._awaitNamingChoice(report, signal, errorText);
+          let decision = buildShorteningDecision(report, choice);
+          const namesFolder = choice && (choice.mode === SHORTENING_MODES.CASE_FOLDER || choice.mode === SHORTENING_MODES.COMBINED);
+          if (!decision) {
+            errorText = namesFolder
+              ? `Klasör adı boş olamaz ve en fazla ${report.options[choice.mode].maxLength} karakter olabilir.`
+              : 'Bu seçenek kullanılamıyor; başka bir seçenek seçilmelidir.';
+            continue;
+          }
+          if (decision.mode === SHORTENING_MODES.COMBINED) {
+            decision = completeCombinedDecision(items, this.caseInfo, this.settings, decision);
+            if (!decision) {
+              errorText = 'Bu klasör adıyla evrak türleri kısaltılsa da yollar sınırın altına inmiyor; daha kısa bir ad girilmelidir.';
+              continue;
+            }
+          }
+          const next = planItems(items, this.caseInfo, this.settings, decision);
+          if (next.needsDecision || !next.decisionUsed) {
+            errorText = 'Bu seçimle bütün yollar sınırın altına inmedi; başka bir seçenek seçilmelidir.';
+            continue;
+          }
+          await this._saveNamingDecision(decision);
+          const typeCount = decision.typeSlugMap ? Object.keys(decision.typeSlugMap).length : 0;
+          this._log('info', [
+            decision.caseFolderName ? `dava klasörü adı “${decision.caseFolderName}” olarak belirlendi` : '',
+            typeCount ? `${typeCount} evrak türünün dosya adındaki karşılığı kısaltıldı` : ''
+          ].filter(Boolean).join('; ').replace(/^./, (c) => `Uzun yollar için ${c}`));
+          result = next;
+          break;
+        }
+      }
+
+      items.forEach((item, i) => {
+        item.plannedStem = result.stems[i];
+      });
+      return result.planner;
+    }
+
+    /** Waits until the user picks a way of shortening long paths in the extension window. */
+    _awaitNamingChoice(report, signal, errorText = '') {
+      return new Promise((resolve, reject) => {
+        if (signal && signal.aborted) {
+          reject(new DOMException('İşlem durduruldu.', 'AbortError'));
+          return;
+        }
+        const onAbort = () => {
+          cleanup();
+          reject(new DOMException('İşlem durduruldu.', 'AbortError'));
+        };
+        const cleanup = () => {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          this.namingChoiceResolver = null;
+          this.namingDecision = null;
+          this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '' }).catch(() => {});
+        };
+        this.namingChoiceResolver = (choice) => {
+          cleanup();
+          if (this.runStatus === RUN_STATUS.AWAITING_DECISION) this.runStatus = RUN_STATUS.RUNNING;
+          this.currentActionText = 'Seçim alındı; dosya yolları yeniden hesaplanıyor...';
+          this._emitStateUpdate();
+          resolve(choice || null);
+        };
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+        this.namingDecision = { ...report, errorText };
+        this.runStatus = RUN_STATUS.AWAITING_DECISION;
+        this.currentActionText =
+          `${report.overflowCount} dosyanın yolu ${report.limit} karakter sınırını aşıyor. ` +
+          'Nasıl kısaltılacağı eklenti penceresinden seçilmelidir.';
+        if (!errorText) this._log('warn', this.currentActionText);
+        this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '?', color: '#d97706' }).catch(() => {});
+        this._emitStateUpdate();
+      });
+    }
+
+    resolveNamingChoice(choice) {
+      if (this.runStatus === RUN_STATUS.AWAITING_DECISION && typeof this.namingChoiceResolver === 'function') {
+        this.namingChoiceResolver(choice && typeof choice === 'object' ? choice : null);
+      }
+      return this.getPublicState();
+    }
+
+    async _loadNamingDecision() {
+      if (!this.caseHash) return null;
+      try {
+        const stored = await chrome.storage.local.get(STORAGE_KEYS.NAMING_DECISIONS);
+        const all = (stored && stored[STORAGE_KEYS.NAMING_DECISIONS]) || {};
+        const rec = all[this.caseHash];
+        return rec && rec.decision ? rec.decision : null;
+      } catch {
+        return null;
+      }
+    }
+
+    async _saveNamingDecision(decision) {
+      if (!this.caseHash) return;
+      try {
+        const stored = await chrome.storage.local.get(STORAGE_KEYS.NAMING_DECISIONS);
+        const all = { ...((stored && stored[STORAGE_KEYS.NAMING_DECISIONS]) || {}) };
+        all[this.caseHash] = { decision, savedAt: Date.now() };
+        const keys = Object.keys(all).sort((a, b) => (all[b].savedAt || 0) - (all[a].savedAt || 0));
+        for (const k of keys.slice(LIMITS.MAX_STORED_NAMING_DECISIONS)) delete all[k];
+        await chrome.storage.local.set({ [STORAGE_KEYS.NAMING_DECISIONS]: all });
+      } catch {
+        // The decision then applies to this run only
+      }
+    }
+
+    async _clearNamingDecision() {
+      if (!this.caseHash) return;
+      try {
+        const stored = await chrome.storage.local.get(STORAGE_KEYS.NAMING_DECISIONS);
+        const all = { ...((stored && stored[STORAGE_KEYS.NAMING_DECISIONS]) || {}) };
+        if (all[this.caseHash]) {
+          delete all[this.caseHash];
+          await chrome.storage.local.set({ [STORAGE_KEYS.NAMING_DECISIONS]: all });
+        }
+      } catch {
+        // ignore
+      }
     }
 
     /**
@@ -719,8 +916,7 @@
      */
     async buildSyncManifest() {
       if (
-        this.runStatus === RUN_STATUS.RUNNING ||
-        this.runStatus === RUN_STATUS.PAUSED ||
+        this._isRunActive() ||
         this.runStatus === RUN_STATUS.SCANNING ||
         this.runStatus === RUN_STATUS.STOPPING
       ) {
@@ -759,11 +955,16 @@
         this.caseHash = nextCaseHash;
 
         const totalPages = Math.max(1, inspected.pagination.totalPages || 1);
-        const runPlan = this._createRunPlan();
+        const { items } = await this._scanAllPages(totalPages, signal, {
+          stable: true,
+          describe: (page, total) => `Eşitleme taraması: sayfa ${page} / ${total}...`
+        });
+        const planner = await this._planScannedItems(items, signal, { interactive: false });
+
         const entries = [];
         let mainCount = 0;
         let attCount = 0;
-        const pushEntry = (item) => {
+        for (const item of items) {
           if (item.isAttachment) attCount += 1;
           else mainCount += 1;
           entries.push({
@@ -772,31 +973,6 @@
             stem: item.plannedStem,
             label: item.isAttachment && item.parentLabel ? `${item.parentLabel} › ${item.label}` : item.label
           });
-        };
-
-        for (let page = 1; page <= totalPages; page += 1) {
-          this.currentActionText = `Eşitleme taraması: sayfa ${page} / ${totalPages}...`;
-          this._emitStateUpdate();
-
-          await navigateToPage(page, document, signal, (el) => this._triggerMainWorldClick(el));
-          await expandAllFoldersOnCurrentPage(document, signal);
-
-          const caseContainer = findCaseContainer(document);
-          if (!caseContainer) {
-            throw new Error('Tarama sırasında dava dosyası penceresi kapandı.');
-          }
-          const evrakTab = findEvrakTabState(caseContainer, document);
-          const treeRoot = findDocumentTreeRoot(evrakTab.pane);
-          if (!treeRoot) {
-            throw new Error(`Sayfa ${page} üzerinde evrak ağacı tanınamadı.`);
-          }
-          const pageResult = await this._collectStablePageItems(page, signal);
-          for (const item of await this._dedupeAndPlanItems(pageResult.items, runPlan)) {
-            pushEntry(item);
-          }
-        }
-        for (const item of await this._resolveRecentItems(runPlan)) {
-          pushEntry(item);
         }
 
         if (totalPages > 1) {
@@ -816,9 +992,10 @@
         return {
           caseTitle: this.caseInfo.title,
           caseHash: this.caseHash,
-          caseFolderName: runPlan.planner.caseFolder,
-          rootFolderName: runPlan.planner.rootFolder,
-          folderLayout: runPlan.planner.layout,
+          caseFolderName: planner.caseFolder,
+          rootFolderName: planner.rootFolder,
+          folderStructure: planner.structure,
+          attachmentLayout: planner.attachmentLayout,
           totalPages,
           entries
         };
@@ -962,11 +1139,7 @@
     }
 
     stopBatch() {
-      if (
-        this.runStatus !== RUN_STATUS.RUNNING &&
-        this.runStatus !== RUN_STATUS.PAUSED &&
-        this.runStatus !== RUN_STATUS.SCANNING
-      ) {
+      if (!this._isRunActive() && this.runStatus !== RUN_STATUS.SCANNING) {
         return this.getPublicState();
       }
 
@@ -1733,7 +1906,7 @@
     }
 
     async startBatch(customSettings = null) {
-      if (this.runStatus === RUN_STATUS.RUNNING || this.runStatus === RUN_STATUS.PAUSED) {
+      if (this._isRunActive()) {
         return this.getPublicState();
       }
 
@@ -1796,58 +1969,50 @@
         this._log('info', `Toplu indirme başlatıldı: ${this.caseInfo.title} (${totalPages} sayfa)`);
 
         const statsTracker = { consecutiveEarlyNoEventFailures: 0 };
-        const runPlan = this._createRunPlan();
 
-        for (let page = 1; page <= totalPages; page += 1) {
-          await this._waitIfPausedOrAborted(signal);
-          this.progress.currentPage = page;
-          this.currentActionText = totalPages > 1
-            ? `Sayfa ${page} / ${totalPages} hazırlanıyor ve klasörler açılıyor...`
-            : 'Klasörler ve alt evraklar açılıyor...';
-          this._emitStateUpdate();
-
-          await navigateToPage(page, document, signal, (el) => this._triggerMainWorldClick(el));
-          await expandAllFoldersOnCurrentPage(document, signal);
-
-          const caseContainer = findCaseContainer(document);
-          if (!caseContainer) {
-            throw new Error('İşlem sırasında dava dosyası penceresi kapandı.');
-          }
-          const evrakTab = findEvrakTabState(caseContainer, document);
-          const treeRoot = findDocumentTreeRoot(evrakTab.pane);
-          if (!treeRoot) {
-            throw new Error(`Sayfa ${page} üzerinde evrak ağacı tanınamadı.`);
-          }
-
-          const pageResult = await collectPageItems(treeRoot, this.caseInfo, page, this.settings);
-          // File names are planned in natural tree order for EVERY item (downloaded or skipped),
-          // so "-2", "-3" suffixes are identical across runs and match files already on disk.
-          const pageUniqueItems = await this._dedupeAndPlanItems(pageResult.items, runPlan);
-          await this._downloadPlannedItems(pageUniqueItems, signal, statsTracker);
-        }
-
-        // "Dosyaya Eklenen Son 20 Evrak": only entries that are not listed under "Tüm Evraklar"
-        // on any page are downloaded (into "Diğer Evraklar"). They are fetched from their own page.
-        const recentItems = await this._resolveRecentItems(runPlan);
+        // 1) Every page is read first, so that every path (and whether any of them is too long)
+        //    is known before the first document is saved.
+        const { items, runPlan } = await this._scanAllPages(totalPages, signal, {
+          describe: (page, total) => (total > 1
+            ? `Evrak listesi hazırlanıyor: sayfa ${page} / ${total}...`
+            : 'Evrak listesi hazırlanıyor...')
+        });
         if (runPlan.recentSkipped > 0) {
           this._log('info', `“Son 20 evrak” klasöründeki ${runPlan.recentSkipped} kayıt “Tüm Evraklar” altında da bulunduğu için ayrıca indirilmedi.`);
         }
-        if (recentItems.length > 0) {
-          const byPage = new Map();
-          for (const item of recentItems) {
-            const p = item.pageNumber || 1;
-            if (!byPage.has(p)) byPage.set(p, []);
-            byPage.get(p).push(item);
-          }
-          for (const page of Array.from(byPage.keys()).sort((x, y) => x - y)) {
-            await this._waitIfPausedOrAborted(signal);
-            this.progress.currentPage = page;
-            this.currentActionText = 'Yalnızca “Son 20 evrak” klasöründe bulunan evraklar indiriliyor...';
-            this._emitStateUpdate();
-            await navigateToPage(page, document, signal, (el) => this._triggerMainWorldClick(el));
-            await expandAllFoldersOnCurrentPage(document, signal);
-            await this._downloadPlannedItems(byPage.get(page), signal, statsTracker);
-          }
+
+        // 2) Paths for the whole list at once; waits for the user's choice when paths are too long.
+        await this._planScannedItems(items, signal, { interactive: true });
+        const mainCount = items.filter((it) => !it.isAttachment).length;
+        this.scanSummary = {
+          ...this.scanSummary,
+          mainDocCount: mainCount,
+          attachmentCount: items.length - mainCount,
+          uniqueCount: items.length,
+          duplicateRecentSkipped: runPlan.recentSkipped,
+          isAllPagesScanned: true,
+          scannedPagesCount: totalPages
+        };
+        this.progress.total = items.length;
+        this._emitStateUpdate();
+
+        // 3) Download page by page, in tree order.
+        const byPage = new Map();
+        for (const item of items) {
+          const p = item.pageNumber || 1;
+          if (!byPage.has(p)) byPage.set(p, []);
+          byPage.get(p).push(item);
+        }
+        for (const page of Array.from(byPage.keys()).sort((x, y) => x - y)) {
+          await this._waitIfPausedOrAborted(signal);
+          this.progress.currentPage = page;
+          this.currentActionText = totalPages > 1
+            ? `Sayfa ${page} / ${totalPages} indiriliyor...`
+            : 'Evraklar indiriliyor...';
+          this._emitStateUpdate();
+          await navigateToPage(page, document, signal, (el) => this._triggerMainWorldClick(el));
+          await expandAllFoldersOnCurrentPage(document, signal);
+          await this._downloadPlannedItems(byPage.get(page), signal, statsTracker);
         }
 
         // The whole tree was walked: any stored "interrupted by session timeout" checkpoint is obsolete.
@@ -1884,7 +2049,7 @@
     }
 
     async retryFailedItems() {
-      if (this.runStatus === RUN_STATUS.RUNNING || this.runStatus === RUN_STATUS.PAUSED) {
+      if (this._isRunActive()) {
         return this.getPublicState();
       }
       if (this.failedItems.length === 0) {
@@ -1969,6 +2134,8 @@
       this.sessionSeenEvrakIds.clear();
       if (this.caseHash) {
         await this._sendBgMessage(MSG.CLEAR_CASE_HISTORY, { caseHash: this.caseHash }).catch(() => {});
+        // A stored long-path decision belongs to the history: the next run asks again if needed.
+        await this._clearNamingDecision();
       }
       this._log('info', 'Bu dava dosyası için tamamlanan indirme geçmişi sıfırlandı.');
       return this.refreshCurrentPageScan(false);
@@ -2007,7 +2174,7 @@
               return this.refreshCurrentPageScan(false);
 
             case MSG.START_BATCH:
-              if (this.runStatus !== RUN_STATUS.RUNNING && this.runStatus !== RUN_STATUS.PAUSED) {
+              if (!this._isRunActive()) {
                 // Throws (shown to the user) when the chosen folder needs its permission renewed.
                 this.writeTarget = await this._resolveWriteTarget(message.writeTarget || '');
               }
@@ -2031,8 +2198,11 @@
             case MSG.STOP_BATCH:
               return this.stopBatch();
 
+            case MSG.RESOLVE_NAMING:
+              return this.resolveNamingChoice(message.choice);
+
             case MSG.RETRY_FAILED:
-              if (this.runStatus !== RUN_STATUS.RUNNING && this.runStatus !== RUN_STATUS.PAUSED) {
+              if (!this._isRunActive()) {
                 this.writeTarget = await this._resolveWriteTarget(this.writeTarget === 'sync' ? 'sync' : '');
               }
               this.retryFailedItems();

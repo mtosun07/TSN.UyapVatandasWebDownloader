@@ -464,18 +464,22 @@ async function runE2E() {
       swSession,
       `chrome.tabs.sendMessage(${uyapTabId}, { type: 'BUILD_SYNC_MANIFEST' }).then(r => r?.state)`
     );
-    const esasDir = 'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi/Tüm Evraklar/2024-999 (Hukuk Dava Dosyası)';
-    const plannedStems = mainManifest.entries.map((e) => e.stem);
+    // A document found only in "Son 20 Evrak" creates "Diğer Evraklar", so "Tüm Evraklar" is kept.
+    const caseDir = 'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi';
+    const esasDir = `${caseDir}/Tüm Evraklar/2024-999 (Hukuk Dava Dosyası)`;
+    const e = '2024999-hukukdavadosyasi';
+    // Every piece of information appears once: esas and type are carried by their UYAP folders.
+    const plannedStems = mainManifest.entries.map((en) => en.stem);
     assert.deepEqual(plannedStems, [
-      `${esasDir}/Dava Dilekçesi/20250310-101-davadilekcesi`,
-      `${esasDir}/Genel Müzekkere/20250514-205-genelmuzekkere-anaevrak`,
-      `${esasDir}/Genel Müzekkere/20250514-205-genelmuzekkere-ek-001`,
-      `${esasDir}/Genel Müzekkere/20250514-205-genelmuzekkere-ek-002`,
-      `${esasDir}/Genel Müzekkere/20250514-205-genelmuzekkere-ek-003`,
-      `${esasDir}/Duruşma Tutanağı/20260107-nosuz-durusmatutanagi`,
-      `${esasDir}/Duruşma Tutanağı/20260107-nosuz-durusmatutanagi-2`,
-      `${esasDir}/Bilirkişi Raporu/20260219-310-bilirkisiraporu`,
-      'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi/Diğer Evraklar/20261120-400-arakarar'
+      `${esasDir}/Dava Dilekçesi/20250310-101`,
+      `${esasDir}/Genel Müzekkere/20250514-205-anaevrak`,
+      `${esasDir}/Genel Müzekkere/20250514-205-ek-001`,
+      `${esasDir}/Genel Müzekkere/20250514-205-ek-002`,
+      `${esasDir}/Genel Müzekkere/20250514-205-ek-003`,
+      `${esasDir}/Duruşma Tutanağı/20260107-nosuz`,
+      `${esasDir}/Duruşma Tutanağı/20260107-nosuz-2`,
+      `${esasDir}/Bilirkişi Raporu/20260219-310`,
+      `${caseDir}/Diğer Evraklar/20261120-dosyanoyok-400-arakarar`
     ], JSON.stringify(plannedStems, null, 2));
 
     if (STRICT_NAMING) {
@@ -486,20 +490,27 @@ async function runE2E() {
       console.log('   (On-disk naming asserts skipped: onDeterminingFilename is inactive in this headless platform; planned paths verified.)');
     }
 
-    // Every folder layout is planned from the same tree.
-    const layoutStems = async (layout) => {
-      await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${uyapTabId}, { type: 'UPDATE_SETTINGS', settings: { folderLayout: '${layout}' } })`);
-      const m = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${uyapTabId}, { type: 'BUILD_SYNC_MANIFEST' }).then(r => r?.state)`);
-      return m.entries.map((e) => e.stem);
+    // Every folder structure and attachment layout is planned from the same tree.
+    const layoutStems = async (folderStructure, attachmentLayout) => {
+      await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${uyapTabId}, { type: 'UPDATE_SETTINGS', settings: { folderStructure: '${folderStructure}', attachmentLayout: '${attachmentLayout}' } })`);
+      const m = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${uyapTabId}, { type: 'BUILD_SYNC_MANIFEST' }).then(r => r?.state ?? r?.error)`);
+      return typeof m === 'string' ? m : m.entries.map((en) => en.stem);
     };
-    const single = await layoutStems('singleFolder');
-    assert.equal(single[1], 'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi/20250514-2024-999-hukukdavadosyasi-205-genelmuzekkere-anaevrak');
-    const perDoc = await layoutStems('perDocument');
-    assert.equal(perDoc[0], `${esasDir}/Dava Dilekçesi/20250310-101-davadilekcesi/20250310-101-davadilekcesi`);
-    const withAtt = await layoutStems('withAttachments');
-    assert.equal(withAtt[0], `${esasDir}/Dava Dilekçesi/20250310-101-davadilekcesi`);
-    assert.equal(withAtt[2], `${esasDir}/Genel Müzekkere/20250514-205-genelmuzekkere/20250514-205-genelmuzekkere-ek-001`);
-    await layoutStems('sideBySide');
+    const flat = await layoutStems('flat', 'sideBySide');
+    assert.equal(flat[1], `${caseDir}/20250514-${e}-205-genelmuzekkere-anaevrak`);
+    assert.equal(flat[8], `${caseDir}/20261120-dosyanoyok-400-arakarar`);
+    const byEsas = await layoutStems('byEsas', 'withAttachments');
+    assert.equal(byEsas[0], `${caseDir}/2024-999 (Hukuk Dava Dosyası)/20250310-101-davadilekcesi`);
+    assert.equal(byEsas[2], `${caseDir}/2024-999 (Hukuk Dava Dosyası)/20250514-205-genelmuzekkere/ek-001`);
+    assert.equal(byEsas[8], `${caseDir}/Diğer Evraklar/20261120-dosyanoyok-400-arakarar`);
+    const flatPerDoc = await layoutStems('flat', 'perDocument');
+    // A document's own folder carries its name; the files in it carry only their role.
+    assert.equal(flatPerDoc[0], `${caseDir}/20250310-${e}-101-davadilekcesi/evrak`);
+    assert.equal(flatPerDoc[1], `${caseDir}/20250514-${e}-205-genelmuzekkere/anaevrak`);
+    const treePerDoc = await layoutStems('uyapTree', 'perDocument');
+    assert.equal(treePerDoc[0], `${esasDir}/Dava Dilekçesi/20250310-101/evrak`);
+    assert.equal(treePerDoc[2], `${esasDir}/Genel Müzekkere/20250514-205/ek-001`);
+    await layoutStems('uyapTree', 'sideBySide');
 
     for (const file of downloadedFiles) {
       const head = fs.readFileSync(file, 'utf8').slice(0, 8);
@@ -1003,7 +1014,7 @@ async function runE2E() {
     const chosen = await cdp.evalInSession(twSync, opfsList('IndirmeYeri'));
     assert.equal(chosen.length, 8, JSON.stringify(chosen, null, 2));
     assert.ok(chosen.every((f) => f.path.startsWith(`${twManifest.caseFolderName}/Tüm Evraklar/`) || f.path.startsWith(`${twManifest.caseFolderName}/Diğer Evraklar/`)), JSON.stringify(chosen, null, 2));
-    assert.ok(chosen.some((f) => f.path.endsWith('-genelmuzekkere-2-anaevrak.pdf')), 'Twin naming must be kept');
+    assert.ok(chosen.some((f) => f.path.endsWith('/20250514-205-2-anaevrak.pdf')), 'Twin naming must be kept');
     assert.equal(listFilesRecursive(downloadsDir).length, filesBeforeRoot, 'Nothing may be added to Chrome’s download folder');
     const { targetId: folderPageId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/folder/folder.html` });
     const { sessionId: folderPage } = await cdp.send('Target.attachToTarget', { targetId: folderPageId, flatten: true });
@@ -1015,6 +1026,83 @@ async function runE2E() {
       `(document.getElementById('currentText')?.textContent || '').startsWith('Chrome indirme klasörü')`), 5000, 150, 'folder reset');
     await cdp.send('Target.closeTarget', { targetId: folderPageId });
     console.log('   ok: Documents written into the remembered folder; root folder name kept.');
+    // =========================================================================
+    // Long paths: the run waits for the user's choice in the popup, then continues
+    // =========================================================================
+    console.log('11b. Testing long paths: a very long court name; the run waits for a shortening choice...');
+    await cdp.send('Target.createTarget', { url: `${baseUrl}?singlePage=1&longCourt=1` });
+    await sleep(700);
+    const lcTabId = await cdp.evalInSession(
+      swSession,
+      `chrome.tabs.query({ url: '*://vatandas.uyap.gov.tr/*longCourt=1*' }).then(tabs => tabs[0]?.id)`
+    );
+    assert.ok(typeof lcTabId === 'number', 'Must resolve long-court tabId');
+    const { targetId: lcPopupId } = await cdp.send('Target.createTarget', {
+      url: `chrome-extension://${extId}/src/popup/popup.html?tabId=${lcTabId}`
+    });
+    const { sessionId: lcPopup } = await cdp.send('Target.attachToTarget', { targetId: lcPopupId, flatten: true });
+    await waitForCondition(async () => cdp.evalInSession(lcPopup, `document.getElementById('totalUniqueCount')?.textContent === '6'`), 15000, 200, 'long-court tab ready');
+    const lcState = (expr = 'r?.state') => cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${lcTabId}, { type: 'GET_STATE' }).then(r => ${expr})`);
+
+    // Folder sync cannot decide by itself.
+    await bringToFront(cdp, 'longCourt=1');
+    const lcSyncErr = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${lcTabId}, { type: 'BUILD_SYNC_MANIFEST' }).then(r => r?.error || '')`);
+    assert.ok(lcSyncErr.includes('kısaltma seçimi'), lcSyncErr);
+
+    await cdp.evalInSession(lcPopup, `document.getElementById('startBtn').click()`);
+    const awaiting = await waitForCondition(async () => {
+      const st = await lcState();
+      return st && st.runStatus === 'AWAITING_DECISION' ? st : null;
+    }, 30000, 250, 'run waiting for a naming decision');
+    const nd = awaiting.namingDecision;
+    assert.ok(nd && nd.overflowCount > 0, JSON.stringify(nd));
+    assert.equal(awaiting.progress.completed + awaiting.progress.skipped, 0, 'Nothing may be saved before the decision');
+    // In the UYAP tree the type is carried by its UYAP folder only: shortening types cannot help.
+    assert.deepEqual(['caseFolder', 'equalize', 'uniform', 'combined'].map((m) => nd.options[m].feasible), [true, false, false, true]);
+    const card = await waitForCondition(async () => cdp.evalInSession(lcPopup, `(() => {
+      const c = document.getElementById('namingCard');
+      if (!c || c.hidden) return null;
+      return {
+        radios: c.querySelectorAll('input[name="namingMode"]').length,
+        disabled: c.querySelectorAll('input[name="namingMode"]:disabled').length
+      };
+    })()`), 10000, 200, 'naming card in the popup');
+    assert.deepEqual(card, { radios: 4, disabled: 2 });
+    // A name that is too long is refused with a message; the run keeps waiting.
+    await cdp.evalInSession(lcPopup, `(() => {
+      document.querySelector('input[name="namingMode"][value="caseFolder"]').click();
+      document.getElementById('namingCaseFolderInput').value = ${JSON.stringify('x'.repeat(140))};
+      document.getElementById('namingSubmitBtn').click();
+    })()`);
+    await waitForCondition(async () => cdp.evalInSession(lcPopup,
+      `(() => { const e = document.getElementById('namingError'); return e && !e.hidden && e.textContent; })()`), 10000, 200, 'refusal of a too long name');
+    assert.equal((await lcState()).runStatus, 'AWAITING_DECISION');
+    await cdp.evalInSession(lcPopup, `(() => {
+      document.getElementById('namingCaseFolderInput').value = '2024-999 Deniz İhtisas';
+      document.getElementById('namingSubmitBtn').click();
+    })()`);
+    let lastSeen = null;
+    const afterDecision = await waitForCondition(async () => {
+      const st = await lcState();
+      lastSeen = st && { runStatus: st.runStatus, action: st.currentActionText, lastError: st.lastError, progress: st.progress };
+      return st && st.runStatus === 'COMPLETED' ? st : null;
+    }, 60000, 250, 'run after the naming decision').catch((err) => {
+      throw new Error(`${err.message} ${JSON.stringify(lastSeen)}`);
+    });
+    assert.equal(afterDecision.progress.completed, 6);
+    // The stored decision is used by folder sync as well; every path fits.
+    const decided = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${lcTabId}, { type: 'BUILD_SYNC_MANIFEST' }).then(r => r?.state)`);
+    assert.equal(decided.caseFolderName, '2024-999 Deniz İhtisas');
+    const lcCase = `${decided.rootFolderName}/2024-999 Deniz İhtisas`;
+    for (const en of decided.entries) {
+      assert.ok(`${en.stem}.pdf`.length <= 230, en.stem);
+      assert.ok(en.stem.startsWith(`${lcCase}/`), en.stem);
+    }
+    assert.ok(decided.entries.some((en) => en.stem === `${lcCase}/Tüm Evraklar/2024-999 (Hukuk Dava Dosyası)/Genel Müzekkere/20250514-205-anaevrak`),
+      JSON.stringify(decided.entries.map((en) => en.stem), null, 2));
+    await cdp.send('Target.closeTarget', { targetId: lcPopupId });
+    console.log('   ok: Long paths are decided by the user before anything is saved.');
+
     // =========================================================================
     // SCENARIO 10: Download keeps its pace while the UYAP tab stays hidden (background wake service)
     // =========================================================================

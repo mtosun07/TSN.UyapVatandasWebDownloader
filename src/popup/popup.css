@@ -498,6 +498,27 @@ body {
   margin-bottom: var(--s1);
 }
 
+.layout-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.layout-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.layout-group-title {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
 .layout-options {
   display: flex;
   flex-direction: column;
@@ -514,6 +535,11 @@ body {
   border-radius: var(--r-control);
   background: var(--paper);
   cursor: pointer;
+}
+
+.layout-option:has(input:disabled) {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .layout-option:has(input:checked) {
@@ -606,4 +632,76 @@ body {
   color: var(--ink-3);
   font-size: var(--fs-xs);
   line-height: 1.4;
+}
+
+/* Long paths decision */
+.naming {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4) var(--s4);
+  border: 1px solid var(--warn-ink);
+  border-radius: var(--r-tab);
+  background: var(--paper);
+}
+
+.naming-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.naming-text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.naming-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+}
+
+.naming-extra {
+  display: block;
+}
+
+.layout-option .naming-input {
+  width: 100%;
+  height: auto;
+  min-height: var(--target);
+  margin-top: var(--s1);
+  padding: 0 var(--s2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+
+.naming-count {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+}
+
+.naming-count[data-over="1"] {
+  color: var(--error);
+}
+
+.naming-changes {
+  display: block;
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  max-height: 96px;
+  overflow: auto;
 }

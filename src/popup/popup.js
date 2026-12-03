@@ -6,11 +6,14 @@
     RUN_STATUS,
     PORTAL_STATUS,
     DOWNLOAD_MODE,
-    FOLDER_LAYOUT_OPTIONS,
+    FOLDER_STRUCTURE_GROUPS,
+    ATTACHMENT_LAYOUT_OPTIONS,
     AGREEMENT_PAGE,
     sanitizeSettings,
     isAgreementAccepted,
-    readAgreementRecord
+    readAgreementRecord,
+    planItems,
+    SHORTENING_MODES
   } = globalThis.UyapDownloader;
 
   const $ = (id) => document.getElementById(id);
@@ -79,8 +82,16 @@
     concurrencySelect: $('concurrencySelect'),
     delayInput: $('delayInput'),
     skipCompletedCheckbox: $('skipCompletedCheckbox'),
-    layoutOptions: $('layoutOptions'),
+    structureOptions: $('structureOptions'),
+    attachmentOptions: $('attachmentOptions'),
     layoutPreview: $('layoutPreview'),
+
+    namingCard: $('namingCard'),
+    namingText: $('namingText'),
+    namingForm: $('namingForm'),
+    namingOptions: $('namingOptions'),
+    namingError: $('namingError'),
+    namingSubmitBtn: $('namingSubmitBtn'),
     dedupRecentCheckbox: $('dedupRecentCheckbox'),
     showOverlayCheckbox: $('showOverlayCheckbox'),
 
@@ -92,73 +103,284 @@
   const nf = new Intl.NumberFormat('tr-TR');
   const fmt = (n) => nf.format(Number(n) || 0);
 
-  /* Folder layout options (radio group) with a small example of the resulting names */
-  const LAYOUT_PREVIEWS = {
-    sideBySide: [
-      '…\\2024-999 (Hukuk Dava Dosyası)\\Genel Müzekkere\\',
-      '  20240416-1101-genelmuzekkere-anaevrak.udf',
-      '  20240416-1101-genelmuzekkere-ek-001.pdf',
-      '  20240420-1102-genelmuzekkere.udf'
-    ],
-    withAttachments: [
-      '…\\2024-999 (Hukuk Dava Dosyası)\\Genel Müzekkere\\',
-      '  20240416-1101-genelmuzekkere\\',
-      '    20240416-1101-genelmuzekkere-anaevrak.udf',
-      '    20240416-1101-genelmuzekkere-ek-001.pdf',
-      '  20240420-1102-genelmuzekkere.udf'
-    ],
-    perDocument: [
-      '…\\2024-999 (Hukuk Dava Dosyası)\\Genel Müzekkere\\',
-      '  20240416-1101-genelmuzekkere\\',
-      '    20240416-1101-genelmuzekkere-anaevrak.udf',
-      '    20240416-1101-genelmuzekkere-ek-001.pdf',
-      '  20240420-1102-genelmuzekkere\\',
-      '    20240420-1102-genelmuzekkere.udf'
-    ],
-    singleFolder: [
-      '…\\2024-999 - Örnek 1. Asliye Hukuk Mahkemesi\\',
-      '  20240416-2024-999-hukukdavadosyasi-1101-genelmuzekkere-anaevrak.udf',
-      '  20240416-2024-999-hukukdavadosyasi-1101-genelmuzekkere-ek-001.pdf',
-      '  20240420-2024-999-hukukdavadosyasi-1102-genelmuzekkere.udf'
-    ]
-  };
-
-  const layoutRadios = FOLDER_LAYOUT_OPTIONS.map((opt, index) => {
+  /* Folder structure (two groups) and attachment layout, with an example computed by the planner */
+  function makeRadio(name, opt, container) {
     const label = document.createElement('label');
     label.className = 'layout-option';
     const input = document.createElement('input');
     input.type = 'radio';
-    input.name = 'folderLayout';
+    input.name = name;
     input.value = opt.value;
-    input.checked = index === 0;
     const text = document.createElement('span');
     const title = document.createElement('span');
     title.className = 'layout-option-title';
-    title.textContent = index === 0 ? `${opt.title} (önerilen)` : opt.title;
+    title.textContent = opt.title;
     const desc = document.createElement('span');
     desc.className = 'layout-option-desc';
     desc.textContent = opt.description;
     text.append(title, desc);
     label.append(input, text);
-    els.layoutOptions.append(label);
+    container.append(label);
     return input;
-  });
-
-  function selectedLayout() {
-    const checked = layoutRadios.find((r) => r.checked);
-    return checked ? checked.value : FOLDER_LAYOUT_OPTIONS[0].value;
   }
 
-  function renderLayoutPreview(value) {
-    els.layoutPreview.textContent = (LAYOUT_PREVIEWS[value] || LAYOUT_PREVIEWS.sideBySide).join('\n');
+  const structureRadios = [];
+  for (const group of FOLDER_STRUCTURE_GROUPS) {
+    const box = document.createElement('div');
+    box.className = 'layout-group';
+    const heading = document.createElement('p');
+    heading.className = 'layout-group-title';
+    heading.textContent = group.title;
+    const list = document.createElement('div');
+    list.className = 'layout-options';
+    box.append(heading, list);
+    els.structureOptions.append(box);
+    for (const opt of group.options) structureRadios.push(makeRadio('folderStructure', opt, list));
   }
+  const attachmentRadios = ATTACHMENT_LAYOUT_OPTIONS.map((opt) => makeRadio('attachmentLayout', opt, els.attachmentOptions));
+  const layoutRadios = [...structureRadios, ...attachmentRadios];
+  const defaults = sanitizeSettings({});
 
-  function setSelectedLayout(value) {
-    const target = layoutRadios.find((r) => r.value === value) || layoutRadios[0];
+  const checkedValue = (radios, fallback) => {
+    const checked = radios.find((r) => r.checked);
+    return checked ? checked.value : fallback;
+  };
+  const setChecked = (radios, value, fallback) => {
+    const target = radios.find((r) => r.value === value) || radios.find((r) => r.value === fallback) || radios[0];
     target.checked = true;
-    renderLayoutPreview(target.value);
+  };
+  const selectedStructure = () => checkedValue(structureRadios, defaults.folderStructure);
+  const selectedAttachmentLayout = () => checkedValue(attachmentRadios, defaults.attachmentLayout);
+
+  /** A small sample case planned with the real planner, drawn as a folder tree. */
+  const SAMPLE_CASE = {
+    title: '2024/999 - Örnek 1. Asliye Hukuk Mahkemesi - Hukuk Dava Dosyası',
+    caseNo: '2024/999',
+    courtName: 'Örnek 1. Asliye Hukuk Mahkemesi',
+    caseType: 'Hukuk Dava Dosyası'
+  };
+  function sampleItems(withRecentOnly) {
+    const root = 'Örnek 1. Asliye Hukuk Mahkemesi 2024/999';
+    const folder = [root, 'Tüm Evraklar', '2024/999 (Hukuk Dava Dosyası)', 'Genel Müzekkere (2)'];
+    const tip = (no, date) => ({ birimEvrakNo: no, onayTarihi: date });
+    const items = [
+      { ref: 'a', label: 'Genel Müzekkere 16/04/2024', meta: tip('1101', '16/04/2024'), folderSegments: folder, childCount: 1, ext: '.udf' },
+      { ref: 'a1', parentRef: 'a', isAttachment: true, attachmentIndex: 1, label: 'Ek 1', folderSegments: folder, ext: '.pdf' },
+      { ref: 'b', label: 'Genel Müzekkere 20/04/2024', meta: tip('1102', '20/04/2024'), folderSegments: folder, childCount: 0, ext: '.udf' }
+    ];
+    if (withRecentOnly) {
+      items.push({ ref: 'c', label: 'Ara Karar 02/12/2026', meta: tip('9001', '02/12/2026'),
+        folderSegments: [root, 'Dosyaya Eklenen Son 20 Evrak'], inRecentFolder: true, childCount: 0, ext: '.udf' });
+    }
+    return items;
   }
-  renderLayoutPreview(selectedLayout());
+
+  function drawTree(paths) {
+    const lines = [];
+    const opened = [];
+    for (const path of paths) {
+      const parts = path.split('/');
+      const dirs = parts.slice(0, -1);
+      let same = 0;
+      while (same < dirs.length && same < opened.length && dirs[same] === opened[same]) same += 1;
+      opened.length = same;
+      for (let i = same; i < dirs.length; i += 1) {
+        lines.push(`${'  '.repeat(i)}${dirs[i]}\\`);
+        opened.push(dirs[i]);
+      }
+      lines.push(`${'  '.repeat(dirs.length)}${parts[parts.length - 1]}`);
+    }
+    return lines.join('\n');
+  }
+
+  function renderLayoutPreview() {
+    const settings = {
+      folderStructure: selectedStructure(),
+      attachmentLayout: selectedAttachmentLayout(),
+      deduplicateRecentFolder: els.dedupRecentCheckbox.checked,
+      rootFolderName: 'UYAP_Evraklar'
+    };
+    const items = sampleItems(true);
+    const result = planItems(items, SAMPLE_CASE, settings, null);
+    if (!result.stems) {
+      els.layoutPreview.textContent = '';
+      return;
+    }
+    // Paths are shown from the case folder on.
+    const paths = result.stems.map((stem, i) => `${stem.split('/').slice(1).join('/')}${items[i].ext}`);
+    els.layoutPreview.textContent = drawTree(paths);
+  }
+  setChecked(structureRadios, defaults.folderStructure, defaults.folderStructure);
+  setChecked(attachmentRadios, defaults.attachmentLayout, defaults.attachmentLayout);
+  renderLayoutPreview();
+
+  /* Long paths: the run waits for one of the offered ways of shortening */
+  let namingRenderKey = '';
+  function renderNamingCard(decision) {
+    show(els.namingCard, Boolean(decision));
+    if (!decision) {
+      namingRenderKey = '';
+      return;
+    }
+    const key = JSON.stringify({ ...decision, errorText: '' });
+    setNotice(els.namingError, decision.errorText || '');
+    if (key === namingRenderKey) return; // keep what the user is typing
+    namingRenderKey = key;
+
+    const opts = decision.options || {};
+    els.namingText.textContent =
+      `${fmt(decision.overflowCount)} dosyanın yolu ${fmt(decision.limit)} karakter sınırını aşıyor ` +
+      `(en uzunu ${fmt(decision.longest)} karakter). Windows bu uzunluktaki yolları açamayabilir. ` +
+      'İndirme, aşağıdaki seçeneklerden biri seçilene kadar bekler; seçim bu dava dosyası için saklanır.';
+
+    const caseOpt = opts[SHORTENING_MODES.CASE_FOLDER] || { feasible: false };
+    const eqOpt = opts[SHORTENING_MODES.EQUALIZE] || { feasible: false, changes: [] };
+    const unOpt = opts[SHORTENING_MODES.UNIFORM] || { feasible: false, changes: [] };
+
+    const items = [];
+    const addOption = (mode, title, description, feasible, extra) => {
+      const label = document.createElement('label');
+      label.className = 'layout-option';
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'namingMode';
+      input.value = mode;
+      input.disabled = !feasible;
+      const text = document.createElement('span');
+      const t = document.createElement('span');
+      t.className = 'layout-option-title';
+      t.textContent = title;
+      const d = document.createElement('span');
+      d.className = 'layout-option-desc';
+      d.textContent = description;
+      text.append(t, d);
+      if (extra) text.append(extra);
+      label.append(input, text);
+      items.push(label);
+      return input;
+    };
+
+    // 1) a shorter case folder name
+    const caseExtra = document.createElement('span');
+    caseExtra.className = 'naming-extra';
+    const caseInput = document.createElement('input');
+    caseInput.type = 'text';
+    caseInput.className = 'naming-input';
+    caseInput.id = 'namingCaseFolderInput';
+    caseInput.autocomplete = 'off';
+    caseInput.value = decision.caseFolderName || '';
+    caseInput.setAttribute('aria-label', 'Yeni dava klasörü adı');
+    const count = document.createElement('span');
+    count.className = 'naming-count';
+    const updateCount = () => {
+      const len = Array.from(caseInput.value.trim()).length;
+      count.textContent = `${fmt(len)} / en fazla ${fmt(caseOpt.maxLength || 0)} karakter`;
+      count.dataset.over = len > (caseOpt.maxLength || 0) ? '1' : '';
+    };
+    caseInput.addEventListener('input', updateCount);
+    updateCount();
+    caseExtra.append(caseInput, count);
+    const caseRadio = addOption(
+      SHORTENING_MODES.CASE_FOLDER,
+      'Dava klasörünün adını kısalt',
+      caseOpt.feasible
+        ? `Dosya adları değişmez. Dava klasörü “${decision.caseFolderName}” (${fmt(caseOpt.currentLength)} karakter) yerine en fazla ${fmt(caseOpt.maxLength)} karakterlik bir adla açılır.`
+        : 'Dava klasörünün adı kısaltılarak bütün yollar sınırın altına inmiyor.',
+      caseOpt.feasible,
+      caseOpt.feasible ? caseExtra : null
+    );
+    caseInput.addEventListener('focus', () => {
+      if (!caseRadio.disabled) caseRadio.checked = true;
+    });
+
+    const typesNote = decision.typesInFoldersOnly
+      ? 'Uzun yollardaki dosya adlarında evrak türü yer almıyor (tür, UYAP’taki evrak türü klasöründen anlaşılıyor); bu yüzden evrak türlerini kısaltmak yolu kısaltmaz.'
+      : 'Evrak türleri kısaltılarak bütün yollar sınırın altına inmiyor.';
+    const changeList = (changes) => {
+      const ul = document.createElement('ul');
+      ul.className = 'naming-changes';
+      for (const c of changes) {
+        const li = document.createElement('li');
+        li.textContent = `${c.from} → ${c.to}`;
+        ul.append(li);
+      }
+      return ul;
+    };
+
+    // 2) the longest document types to one common length
+    addOption(
+      SHORTENING_MODES.EQUALIZE,
+      'Dosya adlarında en uzun evrak türlerini kısalt',
+      eqOpt.feasible
+        ? `Klasör adları değişmez. ${fmt(eqOpt.maxTypeLength)} karakterden uzun evrak türleri, dosya adlarında ${fmt(eqOpt.maxTypeLength)} karaktere indirilir; aynı türdeki her dosyada aynı kısaltma kullanılır.`
+        : typesNote,
+      eqOpt.feasible,
+      eqOpt.feasible ? changeList(eqOpt.changes) : null
+    );
+
+    // 3) every document type by the same amount
+    addOption(
+      SHORTENING_MODES.UNIFORM,
+      'Dosya adlarında bütün evrak türlerini eşit kısalt',
+      unOpt.feasible
+        ? `Klasör adları değişmez. Her evrak türü, dosya adlarında ${fmt(unOpt.cutBy)} karakter kısaltılır (en az 4 karakter kalır); aynı türdeki her dosyada aynı kısaltma kullanılır.`
+        : typesNote,
+      unOpt.feasible,
+      unOpt.feasible ? changeList(unOpt.changes) : null
+    );
+
+    // 4) both: a shorter case folder name, then the longest types as far as still needed
+    const comOpt = opts[SHORTENING_MODES.COMBINED] || { feasible: false };
+    const comExtra = document.createElement('span');
+    comExtra.className = 'naming-extra';
+    const comInput = document.createElement('input');
+    comInput.type = 'text';
+    comInput.className = 'naming-input';
+    comInput.id = 'namingCombinedFolderInput';
+    comInput.autocomplete = 'off';
+    comInput.value = decision.caseFolderName || '';
+    comInput.setAttribute('aria-label', 'Yeni dava klasörü adı');
+    const comCount = document.createElement('span');
+    comCount.className = 'naming-count';
+    const updateComCount = () => {
+      const len = Array.from(comInput.value.trim()).length;
+      comCount.textContent = `${fmt(len)} / en fazla ${fmt(comOpt.maxLength || 0)} karakter`;
+      comCount.dataset.over = len > (comOpt.maxLength || 0) ? '1' : '';
+    };
+    comInput.addEventListener('input', updateComCount);
+    updateComCount();
+    comExtra.append(comInput, comCount);
+    const comRadio = addOption(
+      SHORTENING_MODES.COMBINED,
+      'Dava klasörünün adını kısalt, gerekirse evrak türlerini de',
+      comOpt.feasible
+        ? 'Dava klasörü girilen adla açılır. Yollar yine sınırı aşarsa, dosya adlarında en uzun evrak türleri gereken ortak uzunluğa indirilir. Klasör adı ne kadar kısa olursa evrak türleri o kadar az kısaltılır.'
+        : 'Dava klasörünün adı ve evrak türleri birlikte kısaltılsa da bütün yollar sınırın altına inmiyor.',
+      comOpt.feasible,
+      comOpt.feasible ? comExtra : null
+    );
+    comInput.addEventListener('focus', () => {
+      if (!comRadio.disabled) comRadio.checked = true;
+    });
+
+    els.namingOptions.replaceChildren(...items);
+    const first = els.namingOptions.querySelector('input[type="radio"]:not(:disabled)');
+    if (first) first.checked = true;
+  }
+
+  els.namingForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const checked = els.namingOptions.querySelector('input[name="namingMode"]:checked');
+    if (!checked) return;
+    const choice = { mode: checked.value };
+    if (checked.value === SHORTENING_MODES.CASE_FOLDER || checked.value === SHORTENING_MODES.COMBINED) {
+      const input = document.getElementById(
+        checked.value === SHORTENING_MODES.CASE_FOLDER ? 'namingCaseFolderInput' : 'namingCombinedFolderInput'
+      );
+      choice.caseFolderName = input ? input.value.trim() : '';
+    }
+    sendToTab(MSG.RESOLVE_NAMING, { choice });
+  });
 
   let activeTabId = null;
   let activeTabUrl = '';
@@ -230,7 +452,8 @@
       maxConcurrency: Number.parseInt(els.concurrencySelect.value, 10),
       delayMs: Number.parseInt(els.delayInput.value, 10),
       skipCompleted: els.skipCompletedCheckbox.checked,
-      folderLayout: selectedLayout(),
+      folderStructure: selectedStructure(),
+      attachmentLayout: selectedAttachmentLayout(),
       deduplicateRecentFolder: els.dedupRecentCheckbox.checked,
       showInPageOverlay: els.showOverlayCheckbox.checked
     });
@@ -243,8 +466,10 @@
     els.concurrencySelect.value = String(settings.maxConcurrency || 1);
     els.delayInput.value = String(settings.delayMs || 600);
     els.skipCompletedCheckbox.checked = settings.skipCompleted !== false;
-    setSelectedLayout(settings.folderLayout);
+    setChecked(structureRadios, settings.folderStructure, defaults.folderStructure);
+    setChecked(attachmentRadios, settings.attachmentLayout, defaults.attachmentLayout);
     els.dedupRecentCheckbox.checked = settings.deduplicateRecentFolder !== false;
+    renderLayoutPreview();
     els.showOverlayCheckbox.checked = settings.showInPageOverlay !== false;
   }
 
@@ -260,6 +485,7 @@
     show(els.activeControlsRow, false);
     show(els.retryFailedBtn, false);
     show(els.folderSyncBtn, false);
+    renderNamingCard(null);
   }
 
   function renderState(state) {
@@ -277,7 +503,9 @@
       setNotice(els.modeNotice, '');
     }
 
+    const isAwaitingDecision = state.runStatus === RUN_STATUS.AWAITING_DECISION;
     const isWorking =
+      isAwaitingDecision ||
       state.runStatus === RUN_STATUS.RUNNING ||
       state.runStatus === RUN_STATUS.PAUSED ||
       state.runStatus === RUN_STATUS.STOPPING ||
@@ -310,6 +538,9 @@
         break;
       case RUN_STATUS.SCANNING:
         setStatus('Sayfalar taranıyor', 'busy');
+        break;
+      case RUN_STATUS.AWAITING_DECISION:
+        setStatus('Seçim bekleniyor', 'warn');
         break;
       case RUN_STATUS.STOPPING:
         setStatus('Durduruluyor', 'busy');
@@ -423,7 +654,7 @@
       show(els.stopBtn, true);
       els.resumeBtn.textContent = isSessionPause ? 'Giriş yaptım, devam et' : 'Devam et';
       show(els.retryFailedBtn, false);
-    } else if (state.runStatus === RUN_STATUS.SCANNING) {
+    } else if (state.runStatus === RUN_STATUS.SCANNING || isAwaitingDecision) {
       show(els.startBtn, false);
       show(els.activeControlsRow, true);
       show(els.pauseBtn, false);
@@ -449,8 +680,10 @@
       els.retryFailedBtn.textContent = `Başarısız ${fmt(failedCount)} evrakı yeniden dene`;
     }
     show(els.folderSyncBtn, !isWorking);
+    renderNamingCard(isAwaitingDecision ? state.namingDecision : null);
 
-    const disableInputs = state.runStatus === RUN_STATUS.RUNNING || state.runStatus === RUN_STATUS.SCANNING;
+    const disableInputs =
+      state.runStatus === RUN_STATUS.RUNNING || state.runStatus === RUN_STATUS.SCANNING || isAwaitingDecision;
     for (const input of [
       els.rootFolderInput,
       els.concurrencySelect,
@@ -501,7 +734,7 @@
     setStatus('Sözleşme onayı bekleniyor', 'warn');
     show(els.agreementCard, true);
     for (const el of [els.portalNoticeCard, els.caseCard, els.progressCard, els.startBtn,
-      els.activeControlsRow, els.retryFailedBtn, els.folderSyncBtn, els.settingsSection]) {
+      els.activeControlsRow, els.retryFailedBtn, els.folderSyncBtn, els.settingsSection, els.namingCard]) {
       show(el, false);
     }
   }
@@ -657,8 +890,8 @@
   ]) {
     input.addEventListener('change', onSettingChanged);
   }
-  for (const radio of layoutRadios) {
-    radio.addEventListener('change', () => renderLayoutPreview(selectedLayout()));
+  for (const input of [...layoutRadios, els.dedupRecentCheckbox]) {
+    input.addEventListener('change', () => renderLayoutPreview());
   }
 
   const openAgreementPage = () => {

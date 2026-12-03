@@ -4,6 +4,29 @@ Bu dosyada her sürümdeki önemli değişiklikler listelenir. Sürüm numaralar
 
 ## Yayımlanmamış
 
+## 1.1.0 – 2026-12-04
+
+### Eklenenler
+
+- Klasör yapısı seçeneklerinin iki grupta sunulması: UYAP klasör yapısını koruyan (UYAP’taki klasör yapısı) ve korumayan (tüm evraklar dava klasöründe, her esas için ayrı klasör)
+- Eklerin yerleşiminin klasör yapısından ayrı bir ayar olarak her yapıda geçerli olması: ana evrakın yanında, eki olan evraklar kendi klasöründe, her ana evrak kendi klasöründe
+- Ayarlarda, seçilen klasör yapısı ve ek yerleşimine göre örnek klasör ağacı gösterilmesi
+- Uzun dosya yollarının indirme başlamadan hesaplanması; yol sınırı aşıldığında dava klasörü adının ya da dosya adlarındaki evrak türlerinin nasıl kısaltılacağının kullanıcıya sorulması ve seçimin dava dosyası için saklanması
+- “Son 20 tekrarlarını atla” ayarı kapalıyken her klasör yapısında “Dosyaya Eklenen Son 20 Evrak” klasörünün ayrıca oluşturulması
+
+### Değişenler
+
+- Dosya ve klasör adlarında her bilginin yolda bir kez yer alması: üst klasörün taşıdığı esas ve evrak türü dosya adında tekrarlanmaz; evrak klasöründeki dosyalar yalnızca `anaevrak`, `ek-001` … adlarını alır
+- Esas numarasının dosya adlarında ayırıcısız yazılması (`2024/999` → `2024999`); esası belirlenemeyen evraklarda `dosyanoyok` yazılması
+- “Tüm Evraklar” klasörünün yalnızca yanında başka bir klasör (“Diğer Evraklar” ya da “Dosyaya Eklenen Son 20 Evrak”) oluştuğunda açılması
+- Dava klasörü adının hiçbir durumda kısaltılmaması
+- Ana klasör adı için 36 karakter sınırının her yerde aynı uygulanması
+- İndirmenin, bütün sayfalar okunup bütün yollar hesaplandıktan sonra başlaması
+
+### Uyumluluk
+
+- 1.0 ile indirilmiş klasörler yeni adlandırmayla eşleşmez; bu klasörlerle eşitleme yapılırken evraklar eksik görünür. Yeni adlandırmayla temiz bir klasöre indirme yapılması önerilir.
+
 ## 1.0.0 – 2026-12
 
 İlk genel sürüm.

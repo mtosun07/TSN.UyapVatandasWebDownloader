@@ -8,7 +8,8 @@
     delayMs: 600,
     skipCompleted: true,
     deduplicateRecentFolder: true,
-    folderLayout: 'sideBySide',
+    folderStructure: 'uyapTree',
+    attachmentLayout: 'sideBySide',
     rootFolderName: 'UYAP_Evraklar',
     itemStartTimeoutMs: 35000,
     earlyEventDetectMs: 12000,
@@ -19,38 +20,65 @@
   });
 
   /**
-   * How documents are arranged inside the case folder. The keys are stored in settings; titles and
-   * descriptions are shown in the settings panel.
+   * Folder structure of the case folder, offered in two groups: the one that keeps the UYAP tree and
+   * the ones that do not. Keys are stored in settings; titles/descriptions are shown in the settings.
    */
-  const FOLDER_LAYOUT_OPTIONS = Object.freeze([
+  const FOLDER_STRUCTURE_GROUPS = Object.freeze([
+    {
+      title: 'UYAP klasör yapısını koruyanlar',
+      options: [
+        {
+          value: 'uyapTree',
+          title: 'UYAP’taki klasör yapısı',
+          description: 'Klasörler UYAP’taki gibi açılır: esas › evrak türü. “Tüm Evraklar” klasörü yalnızca yanında başka bir klasör (“Diğer Evraklar” ya da “Dosyaya Eklenen Son 20 Evrak”) oluştuğunda açılır.'
+        }
+      ]
+    },
+    {
+      title: 'UYAP klasör yapısını korumayanlar',
+      options: [
+        {
+          value: 'flat',
+          title: 'Tüm evraklar dava klasöründe',
+          description: 'Evrak türü ve esas klasörü açılmaz; bütün evraklar doğrudan dava klasörüne kaydedilir.'
+        },
+        {
+          value: 'byEsas',
+          title: 'Her esas için ayrı klasör',
+          description: 'Dava klasöründe her esas için bir klasör açılır; evrak türü klasörü açılmaz.'
+        }
+      ]
+    }
+  ]);
+  const FOLDER_STRUCTURE_VALUES = FOLDER_STRUCTURE_GROUPS.flatMap((g) => g.options.map((o) => o.value));
+
+  /** Where attachments are placed; applies to every folder structure. */
+  const ATTACHMENT_LAYOUT_OPTIONS = Object.freeze([
     {
       value: 'sideBySide',
-      title: 'Ekler ana evrakın yanında',
+      title: 'Ana evrakın yanında',
       description: 'Ana evrak ve ekleri aynı klasöre yan yana kaydedilir; ekler, ad sırasında ait oldukları evrakın hemen arkasında yer alır.'
     },
     {
       value: 'withAttachments',
-      title: 'Ekli evraklar kendi klasöründe',
+      title: 'Eki olan evraklar kendi klasöründe',
       description: 'Eki olan her ana evrak, ekleriyle birlikte ayrı bir klasöre kaydedilir. Eki olmayan evraklar klasör açılmadan kaydedilir.'
     },
     {
       value: 'perDocument',
       title: 'Her ana evrak kendi klasöründe',
       description: 'Eki olsun olmasın her ana evrak için ayrı bir klasör açılır; ekler bu klasöre kaydedilir.'
-    },
-    {
-      value: 'singleFolder',
-      title: 'Tüm evraklar tek klasörde',
-      description: 'UYAP klasör yapısı uygulanmaz. Bütün evraklar dava klasörüne kaydedilir; esas numarası ve dosya türü dosya adına eklenir.'
     }
   ]);
-  const FOLDER_LAYOUT_VALUES = FOLDER_LAYOUT_OPTIONS.map((o) => o.value);
+  const ATTACHMENT_LAYOUT_VALUES = ATTACHMENT_LAYOUT_OPTIONS.map((o) => o.value);
 
   const STORAGE_KEYS = Object.freeze({
     SETTINGS: 'uyap_dl_settings_v1',
     COMPLETED_INDEX: 'uyap_dl_completed_hashes_v1',
     SESSION_CHECKPOINTS: 'uyap_dl_session_checkpoints_v1',
-    AGREEMENT: 'katip_sozlesme_onayi'
+    AGREEMENT: 'katip_sozlesme_onayi',
+    // Long-path decisions (shorter case folder name or shortened document types), per case
+    NAMING_DECISIONS: 'katip_ad_kisaltma_kararlari_v1'
   });
 
   const LIMITS = Object.freeze({
@@ -59,7 +87,8 @@
     MAX_RECENT_LOGS: 80,
     MAX_FAILED_REPORT_ITEMS: 2000,
     MAX_RELATIVE_PATH_LENGTH: 230,
-    MAX_FOLDER_SEGMENT_LENGTH: 60,
+    MAX_ROOT_FOLDER_LENGTH: 36,
+    MAX_STORED_NAMING_DECISIONS: 60,
     PORT_HEARTBEAT_MS: 18000,
     MAX_ERROR_HTML_BYTES: 1200
   });
@@ -86,6 +115,7 @@
     BUILD_SYNC_MANIFEST: 'BUILD_SYNC_MANIFEST',
     FOLDER_SYNC_APPLIED: 'FOLDER_SYNC_APPLIED',
     CANCEL_SCAN: 'CANCEL_SCAN',
+    RESOLVE_NAMING: 'RESOLVE_NAMING',
     STATE_PUSH: 'STATE_PUSH',
 
     // Content <-> Background Download Coordinator
@@ -118,6 +148,8 @@
     SCANNING: 'SCANNING',
     RUNNING: 'RUNNING',
     PAUSED: 'PAUSED',
+    // Paths too long: the run waits until the user chooses how names are shortened
+    AWAITING_DECISION: 'AWAITING_DECISION',
     STOPPING: 'STOPPING',
     COMPLETED: 'COMPLETED',
     COMPLETED_WITH_ERRORS: 'COMPLETED_WITH_ERRORS',
@@ -156,7 +188,8 @@
       delayMs,
       skipCompleted: src.skipCompleted !== false,
       deduplicateRecentFolder: src.deduplicateRecentFolder !== false,
-      folderLayout: FOLDER_LAYOUT_VALUES.includes(src.folderLayout) ? src.folderLayout : DEFAULT_SETTINGS.folderLayout,
+      folderStructure: FOLDER_STRUCTURE_VALUES.includes(src.folderStructure) ? src.folderStructure : DEFAULT_SETTINGS.folderStructure,
+      attachmentLayout: ATTACHMENT_LAYOUT_VALUES.includes(src.attachmentLayout) ? src.attachmentLayout : DEFAULT_SETTINGS.attachmentLayout,
       rootFolderName,
       itemStartTimeoutMs: Math.max(10000, Number.parseInt(src.itemStartTimeoutMs, 10) || DEFAULT_SETTINGS.itemStartTimeoutMs),
       earlyEventDetectMs: Math.max(2000, Number.parseInt(src.earlyEventDetectMs, 10) || DEFAULT_SETTINGS.earlyEventDetectMs),
@@ -216,7 +249,8 @@
 
   const exported = {
     DEFAULT_SETTINGS,
-    FOLDER_LAYOUT_OPTIONS,
+    FOLDER_STRUCTURE_GROUPS,
+    ATTACHMENT_LAYOUT_OPTIONS,
     STORAGE_KEYS,
     LIMITS,
     PORT_NAMES,

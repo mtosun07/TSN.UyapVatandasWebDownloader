@@ -66,21 +66,25 @@ function sampleTree() {
   ];
 }
 
-/** Mirrors content-main: real folders first, then recent-folder entries that are not found there. */
-function planTree(items, settings) {
-  const planner = naming.createPathPlanner(CASE, settings);
+/** Mirrors content-main: real folders first, then the kept recent-folder entries; one plan for all. */
+function planTree(items, settings, decision = null) {
   const index = naming.createRealFolderIndex();
   const recent = [];
-  const out = [];
+  const real = [];
   for (const it of items) {
     if (it.inRecentFolder) { recent.push(it); continue; }
     index.add(it);
-    out.push({ ref: it.ref, path: planner.plan(it) });
+    real.push(it);
   }
   const kept = settings.deduplicateRecentFolder === false ? recent : naming.selectRecentOnlyItems(recent, index).kept;
-  for (const it of kept) out.push({ ref: it.ref, path: planner.plan(it) });
-  return out;
+  const all = [...real, ...kept];
+  const result = naming.planItems(all, CASE, settings, decision);
+  if (result.needsDecision) return { result, out: [] };
+  return { result, out: all.map((it, i) => ({ ref: it.ref, path: result.stems[i] })) };
 }
+const byRefOf = (settings, items = sampleTree()) => Object.fromEntries(planTree(items, settings).out.map((o) => [o.ref, o.path]));
+const CF = 'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi';
+const fits = (stems) => stems.every((s) => naming.finalizeRelativeFilename(s, 'evrak.pdf', '').length <= naming.MAX_RELATIVE_PATH);
 
 test('slug, folder count and esas folder helpers follow the UYAP naming rules', () => {
   assert.equal(naming.slugifyTr('Reddiyat Fişi (Posta Reddiyat)'), 'reddiyatfisipostareddiyat');
@@ -89,91 +93,177 @@ test('slug, folder count and esas folder helpers follow the UYAP naming rules', 
   assert.equal(naming.stripFolderCount('Beyan Dilekçesi (10)'), 'Beyan Dilekçesi');
   assert.equal(naming.stripFolderCount('İhzar müzekkeresi (tanıklar için) (2)'), 'İhzar müzekkeresi (tanıklar için)');
   assert.equal(naming.stripFolderCount('2024/999 (Hukuk Dava Dosyası)'), '2024/999 (Hukuk Dava Dosyası)');
-  assert.deepEqual(naming.parseEsasFolderName('2024/1002 (Talimat Dosyası)'), { no: '2024-1002', type: 'Talimat Dosyası' });
+  assert.deepEqual(naming.parseEsasFolderName('2024/1002 (Talimat Dosyası) (4)'),
+    { no: '20241002', type: 'Talimat Dosyası', folderName: '2024/1002 (Talimat Dosyası)' });
   assert.equal(naming.parseEsasFolderName('Genel Müzekkere (20)'), null);
   assert.equal(naming.truncateReadable('İhzar müzekkeresi (tanıklar için)', 28), 'İhzar müzekkeresi');
 });
 
-test('default layout mirrors the UYAP tree, drops counts and keeps attachments next to their document', () => {
-  const out = planTree(sampleTree(), constants.sanitizeSettings({}));
+test('the case folder name is never shortened', () => {
+  const long = { title: '2024/12345 - İstanbul Anadolu 12. Asliye Ticaret Mahkemesi (Kapatılan) - Hukuk Dava Dosyası' };
+  assert.equal(naming.formatCaseFolderName(long), '2024-12345 - İstanbul Anadolu 12. Asliye Ticaret Mahkemesi (Kapatılan)');
+  assert.equal(naming.formatCaseFolderName(CASE), '2024-999 - Örnek 1. Asliye Hukuk Mahkemesi');
+  assert.equal(Array.from(naming.formatRootFolderName('x'.repeat(50))).length, 36);
+});
+
+test('UYAP tree: counts dropped; esas and type are carried by their folders, not repeated in names', () => {
+  const { out } = planTree(sampleTree(), constants.sanitizeSettings({}));
   const byRef = Object.fromEntries(out.map((o) => [o.ref, o.path]));
-  const base = 'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi/Tüm Evraklar/2024-999 (Hukuk Dava Dosyası)';
-  assert.equal(byRef.m1, `${base}/Genel Müzekkere/20240416-1101-genelmuzekkere-anaevrak`);
-  assert.equal(byRef.m1a, `${base}/Genel Müzekkere/20240416-1101-genelmuzekkere-ek-001`);
-  assert.equal(byRef.m1b, `${base}/Genel Müzekkere/20240416-1101-genelmuzekkere-ek-002`);
-  assert.equal(byRef.m2, `${base}/Genel Müzekkere/20240420-1102-genelmuzekkere`);
-  assert.equal(byRef.m3, `${base}/Reddiyat Fişi (Posta Reddiyat)/20240419-1103-reddiyatfisipostareddiyat`);
-  assert.equal(byRef.m4, `${base}/İhzar müzekkeresi (tanıklar için)/20250909-23492-ihzarmuzekkeresitaniklaricin-anaevrak`);
-  assert.equal(byRef.t1,
-    'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi/Tüm Evraklar/2024-1001 (Hukuk Tevzi Dosyası)/Tevzi Formu/20240415-4301-tevziformu');
-  assert.equal(byRef.n1, `${base}/Kapalı E-Tebligat Mazbatası/20240423-nosuz-kapalietebligatmazbatasi`);
-  // Recent folder: the copy of E1 is dropped, the document found only there goes to "Diğer Evraklar".
+  // A document found only in "Son 20 Evrak" creates "Diğer Evraklar", so "Tüm Evraklar" is kept.
+  const base = `${CF}/Tüm Evraklar/2024-999 (Hukuk Dava Dosyası)`;
+  assert.equal(byRef.m1, `${base}/Genel Müzekkere/20240416-1101-anaevrak`);
+  assert.equal(byRef.m1a, `${base}/Genel Müzekkere/20240416-1101-ek-001`);
+  assert.equal(byRef.m1b, `${base}/Genel Müzekkere/20240416-1101-ek-002`);
+  assert.equal(byRef.m2, `${base}/Genel Müzekkere/20240420-1102`);
+  assert.equal(byRef.m3, `${base}/Reddiyat Fişi (Posta Reddiyat)/20240419-1103`);
+  assert.equal(byRef.m4, `${base}/İhzar müzekkeresi (tanıklar için)/20250909-23492-anaevrak`);
+  assert.equal(byRef.t1, `${CF}/Tüm Evraklar/2024-1001 (Hukuk Tevzi Dosyası)/Tevzi Formu/20240415-4301`);
+  assert.equal(byRef.n1, `${base}/Kapalı E-Tebligat Mazbatası/20240423-nosuz`);
+  // Recent folder: the copy of E1 is dropped; "Diğer Evraklar" carries neither esas nor type.
   assert.equal(byRef.r1, undefined);
   assert.equal(byRef.r1a, undefined);
-  assert.equal(byRef.r2, 'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi/Diğer Evraklar/20261202-9001-arakarar');
+  assert.equal(byRef.r2, `${CF}/Diğer Evraklar/20261202-dosyanoyok-9001-arakarar`);
   for (const o of out) {
     assert.ok(!/\(\d+\)/.test(o.path), `UYAP count left in path: ${o.path}`);
-    assert.ok(!/\([^)]*\//.test(o.path), `Unbalanced parenthesis in folder: ${o.path}`);
   }
-  // Attachments sort right after their own main document.
   const names = out.filter((o) => o.path.includes('/Genel Müzekkere/')).map((o) => o.path.split('/').pop()).sort();
-  assert.deepEqual(names, [
-    '20240416-1101-genelmuzekkere-anaevrak',
-    '20240416-1101-genelmuzekkere-ek-001',
-    '20240416-1101-genelmuzekkere-ek-002',
-    '20240420-1102-genelmuzekkere'
-  ]);
+  assert.deepEqual(names, ['20240416-1101-anaevrak', '20240416-1101-ek-001', '20240416-1101-ek-002', '20240420-1102']);
 });
 
-test('per-document and with-attachments layouts open a folder named after the document', () => {
-  const per = Object.fromEntries(planTree(sampleTree(), { folderLayout: 'perDocument' }).map((o) => [o.ref, o.path]));
-  assert.ok(per.m1.endsWith('/Genel Müzekkere/20240416-1101-genelmuzekkere/20240416-1101-genelmuzekkere-anaevrak'));
-  assert.ok(per.m1a.endsWith('/Genel Müzekkere/20240416-1101-genelmuzekkere/20240416-1101-genelmuzekkere-ek-001'));
-  assert.ok(per.m2.endsWith('/Genel Müzekkere/20240420-1102-genelmuzekkere/20240420-1102-genelmuzekkere'));
-
-  const att = Object.fromEntries(planTree(sampleTree(), { folderLayout: 'withAttachments' }).map((o) => [o.ref, o.path]));
-  assert.ok(att.m1.endsWith('/Genel Müzekkere/20240416-1101-genelmuzekkere/20240416-1101-genelmuzekkere-anaevrak'));
-  assert.ok(att.m1b.endsWith('/Genel Müzekkere/20240416-1101-genelmuzekkere/20240416-1101-genelmuzekkere-ek-002'));
-  assert.ok(att.m2.endsWith('/Genel Müzekkere/20240420-1102-genelmuzekkere'), att.m2);
+test('UYAP tree: "Tüm Evraklar" is left out when no other folder is created next to it', () => {
+  const onlyReal = sampleTree().filter((it) => !it.inRecentFolder);
+  const byRef = byRefOf(constants.sanitizeSettings({}), onlyReal);
+  assert.equal(byRef.m2, `${CF}/2024-999 (Hukuk Dava Dosyası)/Genel Müzekkere/20240420-1102`);
+  assert.equal(byRef.t1, `${CF}/2024-1001 (Hukuk Tevzi Dosyası)/Tevzi Formu/20240415-4301`);
+  // Every recent entry exists under "Tüm Evraklar": nothing is created next to it either.
+  const recentDuplicatesOnly = sampleTree().filter((it) => it.ref !== 'r2');
+  assert.ok(byRefOf(constants.sanitizeSettings({}), recentDuplicatesOnly).m2.startsWith(`${CF}/2024-999 (Hukuk Dava Dosyası)/`));
 });
 
-test('single-folder layout puts everything in the case folder with esas information in the name', () => {
-  const out = Object.fromEntries(planTree(sampleTree(), { folderLayout: 'singleFolder' }).map((o) => [o.ref, o.path]));
-  const cf = 'UYAP_Evraklar/2024-999 - Örnek 1. Asliye Hukuk Mahkemesi';
-  assert.equal(out.m1, `${cf}/20240416-2024-999-hukukdavadosyasi-1101-genelmuzekkere-anaevrak`);
-  assert.equal(out.m1a, `${cf}/20240416-2024-999-hukukdavadosyasi-1101-genelmuzekkere-ek-001`);
-  assert.equal(out.t1, `${cf}/20240415-2024-1001-hukuktevzidosyasi-4301-tevziformu`);
-  assert.equal(out.r2, `${cf}/20261202-2024-999-hukukdavadosyasi-9001-arakarar`);
+test('duplicate check off: "Dosyaya Eklenen Son 20 Evrak" is created in every structure, with the esas of the matching document', () => {
+  for (const folderStructure of ['uyapTree', 'flat', 'byEsas']) {
+    const byRef = byRefOf({ folderStructure, deduplicateRecentFolder: false });
+    const recent = `${CF}/Dosyaya Eklenen Son 20 Evrak`;
+    assert.equal(byRef.r1, `${recent}/20240416-2024999-hukukdavadosyasi-1101-genelmuzekkere-anaevrak`, folderStructure);
+    assert.equal(byRef.r1a, `${recent}/20240416-2024999-hukukdavadosyasi-1101-genelmuzekkere-ek-001`, folderStructure);
+    assert.equal(byRef.r2, `${recent}/20261202-dosyanoyok-9001-arakarar`, folderStructure);
+  }
+  assert.ok(byRefOf({ folderStructure: 'uyapTree', deduplicateRecentFolder: false }).m2.startsWith(`${CF}/Tüm Evraklar/`));
+});
+
+test('structures without the UYAP tree: names keep what no folder carries', () => {
+  const flat = byRefOf({ folderStructure: 'flat' });
+  assert.equal(flat.m1, `${CF}/20240416-2024999-hukukdavadosyasi-1101-genelmuzekkere-anaevrak`);
+  assert.equal(flat.m1a, `${CF}/20240416-2024999-hukukdavadosyasi-1101-genelmuzekkere-ek-001`);
+  assert.equal(flat.t1, `${CF}/20240415-20241001-hukuktevzidosyasi-4301-tevziformu`);
+  assert.equal(flat.r2, `${CF}/20261202-dosyanoyok-9001-arakarar`);
+
+  const byEsas = byRefOf({ folderStructure: 'byEsas' });
+  assert.equal(byEsas.m1, `${CF}/2024-999 (Hukuk Dava Dosyası)/20240416-1101-genelmuzekkere-anaevrak`);
+  assert.equal(byEsas.t1, `${CF}/2024-1001 (Hukuk Tevzi Dosyası)/20240415-4301-tevziformu`);
+  assert.equal(byEsas.r2, `${CF}/Diğer Evraklar/20261202-dosyanoyok-9001-arakarar`);
+});
+
+test('a document folder carries the document name; the files in it carry only their role', () => {
+  const few = sampleTree().filter((it) => ['m1', 'm1a', 'm1b', 'm2'].includes(it.ref));
+
+  const flatPer = byRefOf({ folderStructure: 'flat', attachmentLayout: 'perDocument' }, few);
+  const d1 = '20240416-2024999-hukukdavadosyasi-1101-genelmuzekkere';
+  assert.equal(flatPer.m1, `${CF}/${d1}/anaevrak`);
+  assert.equal(flatPer.m1a, `${CF}/${d1}/ek-001`);
+  assert.equal(flatPer.m2, `${CF}/20240420-2024999-hukukdavadosyasi-1102-genelmuzekkere/evrak`);
+
+  const esasDir = `${CF}/2024-999 (Hukuk Dava Dosyası)`;
+  const byEsasAtt = byRefOf({ folderStructure: 'byEsas', attachmentLayout: 'withAttachments' }, few);
+  assert.equal(byEsasAtt.m1b, `${esasDir}/20240416-1101-genelmuzekkere/ek-002`);
+  assert.equal(byEsasAtt.m2, `${esasDir}/20240420-1102-genelmuzekkere`);
+
+  const treePer = byRefOf({ attachmentLayout: 'perDocument' }, few);
+  assert.equal(treePer.m1, `${esasDir}/Genel Müzekkere/20240416-1101/anaevrak`);
+  assert.equal(treePer.m2, `${esasDir}/Genel Müzekkere/20240420-1102/evrak`);
 });
 
 test('name collisions get "-2" before the suffix so each group stays together', () => {
-  const planner = naming.createPathPlanner(CASE, {});
   const seg = [ROOT_NODE, ...ESAS, 'Genel Müzekkere (2)'];
-  const a = planner.plan({ ref: 'a', label: 'Genel Müzekkere 14/05/2025', meta: tip('205', '14/05/2025'), folderSegments: seg, childCount: 1 });
-  const a1 = planner.plan({ parentRef: 'a', isAttachment: true, attachmentIndex: 1, label: 'Ek 1', folderSegments: seg });
-  const b = planner.plan({ ref: 'b', label: 'Genel Müzekkere 14/05/2025', meta: tip('205', '14/05/2025'), folderSegments: seg, childCount: 1 });
-  const b1 = planner.plan({ parentRef: 'b', isAttachment: true, attachmentIndex: 1, label: 'Ek 1', folderSegments: seg });
-  const c = planner.plan({ ref: 'c', label: 'Genel müzekkere 14/05/2025', meta: tip('205', '14/05/2025'), folderSegments: seg, childCount: 0 });
-  const leaf = (p) => p.split('/').pop();
-  assert.equal(leaf(a), '20250514-205-genelmuzekkere-anaevrak');
-  assert.equal(leaf(a1), '20250514-205-genelmuzekkere-ek-001');
-  assert.equal(leaf(b), '20250514-205-genelmuzekkere-2-anaevrak');
-  assert.equal(leaf(b1), '20250514-205-genelmuzekkere-2-ek-001');
-  assert.equal(leaf(c), '20250514-205-genelmuzekkere-3');
+  const items = [
+    { ref: 'a', label: 'Genel Müzekkere 14/05/2025', meta: tip('205', '14/05/2025'), folderSegments: seg, childCount: 1 },
+    { parentRef: 'a', isAttachment: true, attachmentIndex: 1, label: 'Ek 1', folderSegments: seg },
+    { ref: 'b', label: 'Genel Müzekkere 14/05/2025', meta: tip('205', '14/05/2025'), folderSegments: seg, childCount: 1 },
+    { parentRef: 'b', isAttachment: true, attachmentIndex: 1, label: 'Ek 1', folderSegments: seg },
+    { ref: 'c', label: 'Genel müzekkere 14/05/2025', meta: tip('205', '14/05/2025'), folderSegments: seg, childCount: 0 }
+  ];
+  const leaves = naming.planItems(items, CASE, {}).stems.map((p) => p.split('/').pop());
+  assert.deepEqual(leaves, ['20250514-205-anaevrak', '20250514-205-ek-001', '20250514-205-2-anaevrak', '20250514-205-2-ek-001', '20250514-205-3']);
+  const own = naming.planItems(items, CASE, { attachmentLayout: 'perDocument' }).stems.map((p) => p.split('/').slice(-2).join('/'));
+  assert.deepEqual(own, ['20250514-205/anaevrak', '20250514-205/ek-001', '20250514-205-2/anaevrak', '20250514-205-2/ek-001', '20250514-205-3/evrak']);
 });
 
-test('long paths are shortened in the type part of the name; folders are never dropped', () => {
-  const planner = naming.createPathPlanner(CASE, { folderLayout: 'perDocument' });
-  const longType = 'Temyiz Harç Masraf Tamamlatılması Hakkında Ara Karar Ve Muhtıra Evrakı Örneği';
-  const seg = [ROOT_NODE, ...ESAS, `${longType} (3)`];
-  const main = planner.plan({ ref: 'x', label: `${longType} 23/12/2024`, meta: tip('34781', '23/12/2024'), folderSegments: seg, childCount: 1 });
-  const att = planner.plan({ parentRef: 'x', isAttachment: true, attachmentIndex: 12, label: 'Ek 12', folderSegments: seg });
-  for (const stem of [main, att]) {
-    const full = naming.finalizeRelativeFilename(stem, 'evrak.udf', '');
-    assert.ok(full.length <= constants.LIMITS.MAX_RELATIVE_PATH_LENGTH, `Path too long (${full.length}): ${full}`);
-    assert.ok(full.includes('/Tüm Evraklar/2024-999 (Hukuk Dava Dosyası)/'), full);
+/** A case whose paths are too long: a very long court name, flat structure (full names). */
+const LONG_COURT = 'İstanbul Anadolu Bölgesi 12. Asliye Ticaret Mahkemesi (Deniz İhtisas Mahkemesi Sıfatıyla) Ek Görevli';
+const LONG_CASE = { title: `2024/12345 - ${LONG_COURT} - Hukuk Dava Dosyası`, caseNo: '2024/12345' };
+const FLAT = { folderStructure: 'flat' };
+function longItems() {
+  const root = `${LONG_COURT} 2024/12345`;
+  const esas = ['Tüm Evraklar', '2024/12345 (Hukuk Dava Dosyası)'];
+  const t1 = 'Bilirkişi Raporuna Karşı Beyan Dilekçesi Ek';
+  const t2 = 'Bilirkişi Raporuna Karşı Beyan Dilekçesi';
+  return [
+    { ref: 'a', label: `${t1} 01/02/2025`, meta: tip('2025/123456', '01/02/2025'), folderSegments: [root, ...esas, `${t1} (1)`], childCount: 1 },
+    { ref: 'a1', parentRef: 'a', isAttachment: true, attachmentIndex: 1, label: 'Ek 1', folderSegments: [root, ...esas, `${t1} (1)`] },
+    { ref: 'b', label: `${t2} 01/02/2025`, meta: tip('2025/123457', '01/02/2025'), folderSegments: [root, ...esas, `${t2} (1)`], childCount: 0 },
+    { ref: 'c', label: 'Genel Müzekkere 01/02/2025', meta: tip('5', '01/02/2025'), folderSegments: [root, ...esas, 'Genel Müzekkere (1)'], childCount: 0 }
+  ];
+}
+
+test('long paths: nothing is shortened silently; the choices are computed before downloading', () => {
+  const plain = naming.planItems(longItems(), LONG_CASE, FLAT);
+  assert.equal(plain.needsDecision, true);
+  const r = plain.report;
+  assert.equal(r.needed, true);
+  assert.ok(r.overflowCount >= 1);
+  assert.equal(r.options.caseFolder.feasible, true);
+  assert.equal(r.options.caseFolder.currentLength, `2024-12345 - ${LONG_COURT}`.length);
+  // equalize: the longest types are cut to one common length; distinct types stay distinct
+  const eqValues = r.options.equalize.changes.map((c) => c.to);
+  assert.ok(eqValues.length > 0);
+  assert.equal(new Set(eqValues).size, eqValues.length);
+  assert.ok(eqValues.every((v) => v.length <= r.options.equalize.maxTypeLength));
+  // uniform: every type cut by the same number of characters (at least 4 remain)
+  const un = Object.fromEntries(r.options.uniform.changes.map((c) => [c.from, c.to]));
+  assert.equal(un.genelmuzekkere, 'genelmuzekkere'.slice(0, Math.max(4, 'genelmuzekkere'.length - r.options.uniform.cutBy)));
+
+  for (const choice of [
+    { mode: 'equalize' },
+    { mode: 'uniform' },
+    { mode: 'caseFolder', caseFolderName: '2024-12345 İst. And. 12. ATM' },
+    { mode: 'combined', caseFolderName: '2024-12345 İstanbul Anadolu 12. Asliye Ticaret Mahkemesi' }
+  ]) {
+    let decision = naming.buildShorteningDecision(r, choice);
+    assert.ok(decision, choice.mode);
+    if (choice.mode === 'combined') decision = naming.completeCombinedDecision(longItems(), LONG_CASE, FLAT, decision);
+    const planned = naming.planItems(longItems(), LONG_CASE, FLAT, decision);
+    assert.equal(planned.decisionUsed, true, choice.mode);
+    assert.ok(fits(planned.stems), choice.mode);
+    // the same type has the same short form in every file of that type
+    const typeOf = (stem) => stem.split('/').pop().replace(/-(anaevrak|ek-\d{3})$/, '').split('-').pop();
+    assert.equal(typeOf(planned.stems[0]), typeOf(planned.stems[1]));
   }
-  assert.ok(/\/20241223-34781-[a-z0-9]+-ek-012$/.test(att), att);
+  // A case folder name longer than allowed is refused.
+  assert.equal(naming.buildShorteningDecision(r, { mode: 'caseFolder', caseFolderName: 'x'.repeat(r.options.caseFolder.maxLength + 1) }), null);
+  // Short paths: no question at all.
+  assert.equal(naming.planItems(sampleTree(), CASE, {}).needsDecision, undefined);
+});
+
+test('long paths: when the type lives only in a UYAP folder, shortening types is not offered', () => {
+  // UYAP tree: file names carry no type, so only the case folder can make the path shorter.
+  const r = naming.planItems(longItems(), LONG_CASE, { rootFolderName: 'x'.repeat(36) }).report;
+  assert.equal(r.needed, true);
+  assert.deepEqual(['caseFolder', 'equalize', 'uniform'].map((m) => r.options[m].feasible), [true, false, false]);
+  const decision = naming.buildShorteningDecision(r, { mode: 'caseFolder', caseFolderName: '2024-12345 Deniz İhtisas' });
+  const planned = naming.planItems(longItems(), LONG_CASE, { rootFolderName: 'x'.repeat(36) }, decision);
+  assert.ok(fits(planned.stems));
+  assert.equal(planned.stems[3].split('/').slice(1).join('/'),
+    '2024-12345 Deniz İhtisas/2024-12345 (Hukuk Dava Dosyası)/Genel Müzekkere/20250201-5');
 });
 
 test('recent-folder entries are matched by evrak_id or identity, never by evrak_id alone', () => {
@@ -209,11 +299,19 @@ test('resolveSafeExtension keeps UYAP extensions and leaves extensionless files 
   assert.equal(naming.finalizeRelativeFilename('UYAP_Evraklar/D/20240415-1-evrak', 'evrak', 'application/pdf'), 'UYAP_Evraklar/D/20240415-1-evrak');
 });
 
-test('settings keep only known folder layouts; the default places attachments next to their document', () => {
-  assert.equal(constants.sanitizeSettings({}).folderLayout, 'sideBySide');
-  assert.equal(constants.sanitizeSettings({ folderLayout: 'perDocument' }).folderLayout, 'perDocument');
-  assert.equal(constants.sanitizeSettings({ folderLayout: 'bilinmeyen' }).folderLayout, 'sideBySide');
-  assert.deepEqual(constants.FOLDER_LAYOUT_OPTIONS.map((o) => o.value), ['sideBySide', 'withAttachments', 'perDocument', 'singleFolder']);
+test('settings: folder structures in two groups, attachment layouts apart; defaults keep the UYAP tree', () => {
+  const d = constants.sanitizeSettings({});
+  assert.equal(d.folderStructure, 'uyapTree');
+  assert.equal(d.attachmentLayout, 'sideBySide');
+  assert.equal(constants.sanitizeSettings({ folderStructure: 'byEsas' }).folderStructure, 'byEsas');
+  assert.equal(constants.sanitizeSettings({ folderStructure: 'singleFolder' }).folderStructure, 'uyapTree');
+  assert.equal(constants.sanitizeSettings({ attachmentLayout: 'perDocument' }).attachmentLayout, 'perDocument');
+  assert.equal(constants.sanitizeSettings({ attachmentLayout: 'x' }).attachmentLayout, 'sideBySide');
+  assert.deepEqual(constants.FOLDER_STRUCTURE_GROUPS.map((g) => g.options.map((o) => o.value)), [['uyapTree'], ['flat', 'byEsas']]);
+  assert.deepEqual(constants.ATTACHMENT_LAYOUT_OPTIONS.map((o) => o.value), ['sideBySide', 'withAttachments', 'perDocument']);
+  assert.equal(constants.sanitizeSettings({ rootFolderName: 'x'.repeat(50) }).rootFolderName.length, 36);
+  const titles = JSON.stringify([constants.FOLDER_STRUCTURE_GROUPS, constants.ATTACHMENT_LAYOUT_OPTIONS]);
+  assert.ok(!/önerilen/i.test(titles));
 });
 
 test('agreement version in SOZLESME.md matches the version the extension asks consent for', async () => {

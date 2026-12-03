@@ -2,7 +2,7 @@
 
 **Ürün:** Kâtip – UYAP Vatandaş Toplu Evrak İndirici (Chrome eklentisi)
 **Geliştirici:** Mustafa Tosun · [www.mustafatosun.net](https://www.mustafatosun.net)
-**Yürürlük tarihi:** 3 Aralık 2026
+**Yürürlük tarihi:** 4 Aralık 2026
 
 ## Özet
 
@@ -16,7 +16,8 @@ Kâtip hiçbir kişisel veriyi toplamaz, dışarıya göndermez, satmaz veya ü�
 | Evrak dosyalarının kendisi | Chrome’un indirme işlemi; ayarlarda veya eşitlemede bir klasör seçildiyse eklentinin yazma belgesi | Kullanıcının istediği klasöre kaydetmek | Yalnızca kullanıcının bilgisayarında, kullanıcının seçtiği klasörde; eklenti kopya tutmaz |
 | İndirme yeri olarak seçilen klasöre erişim kaydı (klasör adı ve Chrome’un verdiği erişim anahtarı; tam yol değil) | Eklentinin tarayıcıdaki yerel veritabanı (IndexedDB) | Seçimi hatırlamak ve evrakları o klasöre yazmak | Kullanıcı “Chrome indirme klasörünü kullan” diyene veya eklentiyi kaldırana kadar |
 | Tamamlanan evrakların tek yönlü SHA-256 özetleri | `chrome.storage.local` (tarayıcının yerel deposu) | Yarım kalan indirmeye kaldığı yerden devam etmek | Kullanıcı “indirme geçmişini sıfırla” diyene veya eklentiyi kaldırana kadar |
-| Eklenti ayarları (klasör adı, klasör düzeni, hız vb.) | `chrome.storage.local` | Ayarları hatırlamak | Eklenti kaldırılana kadar |
+| Eklenti ayarları (klasör adı, klasör yapısı, ek yerleşimi, hız vb.) | `chrome.storage.local` | Ayarları hatırlamak | Eklenti kaldırılana kadar |
+| Uzun yollar için yapılan kısaltma seçimi (kullanıcının girdiği dava klasörü adı ya da evrak türlerinin kısa biçimleri), dava dosyasının tek yönlü özetiyle eşleştirilmiş olarak | `chrome.storage.local` | Sonraki indirmelerde ve eşitlemede aynı adları kullanmak | Kullanıcı “indirme geçmişini sıfırla” diyene veya eklentiyi kaldırana kadar |
 | Kullanıcı sözleşmesinin kabul kaydı (sözleşme sürümü ve kabul tarihi) | `chrome.storage.local` | Sözleşme kabul edilmeden işlem yapılmamasını sağlamak; sözleşme değiştiğinde yeniden onay istemek | Eklenti kaldırılana kadar |
 | Eşitleme için seçilen klasördeki dosyaların adları ve boyutları | Eşitleme sayfasında, bellekte | Klasörü dava dosyasıyla karşılaştırmak | Saklanmaz |
 
