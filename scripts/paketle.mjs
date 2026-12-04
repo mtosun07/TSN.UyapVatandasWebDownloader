@@ -1,5 +1,6 @@
 // Builds the installable package katip-<version>.zip from the runtime files only (no tests or documents).
-// The package is written outside the repository so that build output never ends up in version control.
+// The package must not be written into the project root or into a folder that is itself packaged; it is
+// kept out of version control (*.zip is ignored).
 // Usage: node scripts/paketle.mjs [target-folder]   (default: ../katip-paket next to the project folder)
 
 import fs from 'node:fs';
@@ -99,8 +100,9 @@ function buildZip(files) {
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 const files = INCLUDE.flatMap(listFiles).sort();
 const outDir = path.resolve(process.argv[2] || path.join(ROOT, '..', 'katip-paket'));
-if (outDir === ROOT || outDir.startsWith(ROOT + path.sep)) {
-  console.error('Paket proje klasörünün dışına yazılmalıdır.');
+const packagedDirs = INCLUDE.map((rel) => path.join(ROOT, rel));
+if (outDir === ROOT || packagedDirs.some((dir) => outDir === dir || outDir.startsWith(dir + path.sep))) {
+  console.error('Paket, proje kök klasörüne ya da pakete giren bir klasöre yazılamaz.');
   process.exit(1);
 }
 fs.mkdirSync(outDir, { recursive: true });
