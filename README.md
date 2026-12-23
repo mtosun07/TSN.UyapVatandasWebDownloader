@@ -40,7 +40,7 @@
 - [Oturum süresi dolduğunda](#oturum-süresi-dolduğunda)
 - [Önceki indirme klasörüyle eşitleme](#önceki-indirme-klasörüyle-eşitleme)
 - [Dava dosyası dizini ve bütünlük raporu](#dava-dosyası-dizini-ve-bütünlük-raporu)
-- [Daha önce indirilen davalar](#daha-önce-indirilen-davalar)
+- [İndirilen davalar](#i̇ndirilen-davalar)
 - [Dava klasörünü ZIP olarak kaydetme](#dava-klasörünü-zip-olarak-kaydetme)
 - [PDF’e çevirme ve birleşik PDF](#pdfe-çevirme-ve-birleşik-pdf)
 - [Klasör düzeni ve dosya adları](#klasör-düzeni-ve-dosya-adları)
@@ -95,7 +95,7 @@ Eklenti penceresi, Vatandaş Portal dışındaki bir sayfada açıldığında bu
 - **Sayfa yenileme (isteğe bağlı, varsayılan olarak kapalı).** Açılırsa uzun işlemlerde sayfa 10 dakikada bir yenilenir; dava dosyası, açıldığı sorguyla yeniden bulunup açılır ve işlem kaldığı yerden sürer. Amaç süren işlemin yarıda kesilmemesidir; oturumun sona ermesi kesin olarak önlenmez. Açılmadan önce ne anlama geldiği anlatılır ve onay istenir.
 - **Klasörle eşitleme.** Daha önce indirilmiş bir klasör dava dosyasıyla birebir karşılaştırılır; hatalı dosyalar ayıklanır, yalnızca eksikler indirilir.
 - **Dava dosyası dizini.** Her indirme ve eşitleme sonunda dava klasörüne, evrakları kronolojik sırayla listeleyen, sıralanıp süzülebilen ve dosyalara bağlantı veren `dizin.html` ile Excel’de açılan `dizin.csv` yazılır; internet bağlantısı gerekmez. Seçilen klasöre indirilen davanın dizini indirme bitince eklentinin **Dava dizini** sayfasında kendiliğinden açılır.
-- **Daha önce indirilen davalar.** İndirilen ve eşitlenen davalar, klasörleri ve dizinleri tek tabloda görünür; klasörü ya da dizini bulunamayan dava eşitlenebilir, indirme geçmişi silinebilir. Bu kayıt bilgisayarda şifreli tutulur.
+- **İndirilen davalar.** İndirilen ve eşitlenen davalar, klasörleri ve dizinleri tek tabloda görünür; klasörü ya da dizini bulunamayan dava eşitlenebilir, indirme geçmişi silinebilir. Bu kayıt bilgisayarda şifreli tutulur.
 - **İlk indirmeden önce klasör denetimi.** İndirme geçmişi olmayan bir dava, seçilen klasörde aynı adlı dava klasörü varsa indirmeden önce taranır; var olan dosyalar yeniden indirilmez, beklenmeyen dosya görülürse indirme başlamadan sorulur.
 - **Bütünlük raporu.** Evrakların SHA-256 özetleri, boyutları, kaydedilme zamanları ve UYAP’taki kaynak bilgileriyle `butunluk-raporu.txt` üretilir; dosyaların sonradan değişip değişmediği bu raporla denetlenebilir.
 - **İndirme özeti.** İndirme bitince ana evrak ve ek sayıları, indirilen toplam boyut, hatalar ve uzantısız gelen evraklar tek bakışta gösterilir; seçilen klasöre indirildiyse **Dizini aç** ile dava dizini açılır, Chrome indirme klasörüne indirildiyse **Klasörü göster** ile dava klasörü gösterilir, **Birleşik PDF oluştur…** ile dava dosyası tek PDF’te birleştirilir, **ZIP olarak kaydet…** ile dava klasörü tek ZIP dosyası olarak kaydedilir.
@@ -106,7 +106,7 @@ Eklenti penceresi, Vatandaş Portal dışındaki bir sayfada açıldığında bu
 - **Sessiz kayıp yok.** Özgün dosyaların kaydedilmemesi seçildiğinde bile, içeriği PDF’e tümüyle girmeyen hiçbir dosya atlanmaz; indirme yarıda kalırsa bekleyen dosyalar klasöre yazılır.
 - **Dava dosyası gizleme.** Dava dosyalarının portal üzerinden gizlenmesi ve gizliliğin kaldırılması için portalın Dosya Gizleme ve Dosya Gizliliği Kaldırma adımları, seçilen dava dosyaları için, kullanıcının tek onayıyla yürütülür (eklenti penceresindeki **Dosya gizliliği** sayfası ya da takip sayfası); hiçbir zaman kendiliğinden yapılmaz.
 - **Notlar ve hatırlatıcılar.** Davalara, evraklara ya da hiçbir şeye bağlı kişisel notlar ve tek seferlik, yinelenen ya da tarihsiz hatırlatıcılar; zamanı gelen hatırlatma simgede, eklenti penceresinde ve isteğe bağlı masaüstü bildirimiyle gösterilir. Hepsi bu bilgisayarda şifreli saklanır.
-- **Portalda Kâtip (isteğe bağlı).** Dava listelerine, dava dosyası penceresine ve Duruşma Sorgulama’ya Kâtip’in düğmeleri, işaretleri ve Notlar, Hatırlatıcılar sekmeleri eklenir; portalın hiçbir öğesi gizlenmez ya da değiştirilmez.
+- **Portalda Kâtip (isteğe bağlı).** Dava listelerine, dava dosyası penceresine ve Duruşma Sorgulama’ya Kâtip’in düğmeleri, işaretleri ve Notlar, Hatırlatıcılar sekmeleri eklenir; bu öğeler eklenirken portalın hiçbir öğesi gizlenmez ya da değiştirilmez.
 - **Yedekleme.** Kâtip’in bütün kayıtları parolayla şifrelenmiş tek bir dosyaya yedeklenir, birleştirilerek ya da değiştirilerek geri yüklenir; otomatik yedek alınabilir.
 - **Etkinlik kaydı (isteğe bağlı).** Kâtip’te yapılan işlemler kuantum sonrası şifrelemeyle (ML-KEM-768), yalnızca eklenerek ve özet zinciriyle kaydedilir; kayıt yalnızca Kâtip parolasıyla okunur.
 - **İki tasarım.** Sade ve Defter tasarımları, açık ve koyu kipte; sistemin kipine kendiliğinden uyar.
@@ -115,16 +115,19 @@ Eklenti penceresi, Vatandaş Portal dışındaki bir sayfada açıldığında bu
 
 ## Kurulum
 
-### Chrome Web Mağazası’ndan
+Kâtip, Chrome Web Mağazası’nda yayımlanmamaktadır; Chrome’un geliştirici moduyla kurulur. Chrome 110 veya üzeri gerekir (etkinlik kaydı için Chrome 155 veya üzeri).
 
-Mağaza sayfasındaki **Chrome’a ekle** düğmesiyle kurulur. Kurulumdan sonra araç çubuğundaki yapboz simgesinden Kâtip’in yanındaki iğneye basılarak simge sabitlenebilir.
+### Sürüm paketinden (geliştirici modu)
+
+1. [Sürümler](https://github.com/mtosun07/TSN.UyapVatandasWebDownloader/releases/latest) sayfasından `katip-<sürüm>.zip` dosyası indirilir ve kalıcı bir klasöre çıkarılır. Chrome eklentiyi bu klasörden çalıştırır; klasör silinirse ya da taşınırsa eklenti çalışmaz.
+2. Chrome adres çubuğuna `chrome://extensions` yazılır.
+3. Sağ üstteki **Geliştirici modu** açılır.
+4. **Paketlenmemiş öğe yükle** düğmesiyle paketin çıkarıldığı klasör (içinde `manifest.json` bulunan klasör) seçilir.
+5. Araç çubuğundaki yapboz simgesinden Kâtip’in yanındaki iğneye basılarak simge sabitlenebilir.
 
 ### Kaynak koddan (geliştirici modu)
 
-1. Bu depo indirilir ve bir klasöre çıkarılır.
-2. Chrome adres çubuğuna `chrome://extensions` yazılır.
-3. Sağ üstteki **Geliştirici modu** açılır.
-4. **Paketlenmemiş öğe yükle** düğmesiyle deponun kök klasörü (içinde `manifest.json` bulunan klasör) seçilir.
+Bu depo indirilip bir klasöre çıkarılır ve yukarıdaki 2–5. adımlar deponun kök klasörüyle (içinde `manifest.json` bulunan klasör) uygulanır.
 
 ### Önerilen Chrome ayarı
 
@@ -154,11 +157,11 @@ Yalnızca bazı evrakların indirilmesi ve son indirmeden bu yana eklenen evrakl
 
 ### Seçerek indirme
 
-1. Dava dosyası ve Evrak sekmesi açıkken eklenti penceresinde **Seçerek indir…** düğmesine basılır. Yeni sekmede seçim sayfası açılır ve dava dosyasının bütün sayfaları okunur; bu sırada hiçbir dosya indirilmez.
+1. Dava dosyası ve Evrak sekmesi açıkken eklenti penceresinde **Seçerek** düğmesine basılır. Yeni sekmede seçim sayfası açılır ve dava dosyasının bütün sayfaları okunur; bu sırada hiçbir dosya indirilmez.
 2. Evraklar UYAP’taki klasör düzeninde (klasör › ana evrak › ekler) listelenir. Her satırda tarih, evrak adı, tür ve evrak numaraları; son indirmeden bu yana eklenen evraklarda **Yeni**, daha önce indirilmiş evraklarda **İndirilmiş** (indirme yeri olarak bir klasör seçildiyse dosyası klasörde bulunanlarda **Klasörde**) işareti yer alır.
 3. Liste; evrak türü, tarih aralığı ve metinle süzülür; **Yalnızca yeni evraklar** ve **Yalnızca indirilmemiş olanlar** seçenekleri vardır. Süzgeçler ana evraka uygulanır, ekler ana evrakıyla birlikte görünür. Tarih aralığı seçiliyken tarihi bilinmeyen evraklar gösterilmez.
 4. Evraklar onay kutularıyla işaretlenir: ana evrak işaretlenince ekleri de işaretlenir, ekler tek tek kaldırılabilir; klasör kutusu ve **Görünenlerin tümünü seç** düğmesi o anda görünen evrakların hepsini seçer.
-5. **Seçilenleri indir** ile indirme UYAP sekmesinde, eklenti penceresindeki ayarlarla (indirme yeri, klasör düzeni, hız, “Daha önce indirilen evrakları atla”) başlar; ilerleme eklenti penceresinde ve UYAP sayfasındaki panelde izlenir.
+5. **Seçilenleri indir** ile indirme UYAP sekmesinde, **Ayarlar** sayfasındaki indirme ayarlarıyla (indirme yeri, klasör düzeni, hız, “Daha önce indirilen evrakları atla”) başlar; ilerleme eklenti penceresinde ve UYAP sayfasındaki panelde izlenir.
 
 Dosya adları her zaman dava dosyasının bütün evrak listesine göre belirlenir: bir evrak seçilerek de, bütün dosyayla birlikte de indirilse aynı adı alır. Bu sayede seçerek indirilmiş bir klasör, sonradan **Tümünü indir** ya da eşitlemeyle tamamlanabilir. Seçim yalnızca o indirme için kullanılır, saklanmaz; indirme sırasında sayfa [sayfa yenileme ayarı](#sayfa-yenileme-ayarı) gereği yenilenirse seçim korunur. Seçimden sonra dava dosyasına eklenen evraklar indirilmez; seçilen bir evrak indirme başladığında listede bulunamazsa işlem kaydında bildirilir.
 
@@ -173,18 +176,18 @@ Bir dava dosyasının indirmesi ya da klasörle eşitlemesi tamamlandığında, 
 - Yeni evraklar `dizin.html` içinde **Yeni** işaretiyle gösterilir ve **Yalnızca yeni evraklar** seçeneğiyle süzülebilir; `dizin.csv` dosyasında “Yeni evrak” sütununda “Evet” yazar. İşaretler, son indirmeden bu yana eklenen evraklar içindir ve bir sonraki tamamlanan indirmeyle güncellenir.
 - Seçerek indirmede seçilmeyen evraklar da listelenmiş sayılır; sonraki açılışta “yeni” gösterilmez. Eksik evraklar **Tümünü indir** (ya da **Kalanları indir**) ve eşitlemeyle tamamlanır.
 - Kayıt, ilk indirmeden önce bulunmaz: daha önce indirme geçmişi olan bir dosyada geçmişte kaydı olmayan evraklar yeni sayılır; hiç indirilmemiş bir dosyada yeni evrak gösterilmez.
-- Durdurulan ya da hatayla biten indirmeler ve eklenti penceresinin açılması kaydı değiştirmez. **Ayarlar › Bu dosyanın indirme geçmişini sıfırla** bu kaydı da siler. Bu düğme bir dava dosyası açıkken (hangi sekmesi açık olursa olsun) görünür ve silmeden önce neyin silineceğini, sonraki indirmenin bundan nasıl etkileneceğini yazarak onay ister; indirilmiş dosyalara dokunmaz.
+- Durdurulan ya da hatayla biten indirmeler ve eklenti penceresinin açılması kaydı değiştirmez. Eklenti penceresindeki **Bu davanın indirme geçmişi › Bu dava dosyasının indirme geçmişini sıfırla** bu kaydı da siler; takip edilen davada karşılaştırma listesi korunur. Bu düğme bir dava dosyası açıkken (hangi sekmesi açık olursa olsun) görünür ve silmeden önce neyin silineceğini, sonraki indirmenin bundan nasıl etkileneceğini yazarak onay ister; indirilmiş dosyalara dokunmaz.
 
 ## Birden çok davanın indirilmesi
 
-1. UYAP Vatandaş Portal’a giriş yapılmış bir sekme açıkken eklenti penceresindeki **Birden çok dava indir…** düğmesine basılır.
+1. UYAP Vatandaş Portal’a giriş yapılmış bir sekme açıkken eklenti penceresindeki **Birden çok dava indir…** düğmesine ya da **Birden çok dava** satırına basılır.
 2. Yeni sekmede açılan sayfada **Listesi alınacak yargı türleri** işaretlenir (varsayılan: hepsi) ve **Tüm davaları listele** düğmesine basılır. Kâtip, UYAP sekmesinde Dosya Sorgulama’da her yargı türü için bütün mahkemeleri, Danıştay Dosya Sorgulama’da davası bulunan her daireyi sorgular; takip sayfasındaki dava listesi de bununla güncellenir (bkz. [Dava listesi](#dava-listesi)). Bu Chrome oturumunda daha önce alınmış bir liste varsa sayfa açılınca alınış zamanıyla gösterilir.
 3. Davalar bir tabloda görünür: yargı türü, mahkeme ya da daire, esas no, dosya türü, açılış tarihi, durum, taraf rolü ve bu tarayıcıdaki son indirme. Tablo sütun başlıklarına tıklanarak sıralanır; metin, mahkeme, dosya türü, taraf rolü ve durumla süzülür; **Yalnızca bu tarayıcıda hiç indirilmemiş davalar** seçeneği vardır. Aynı dava birden çok taraf rolüyle listeleniyorsa tek satırda gösterilir. Davalar onay kutularıyla işaretlenir; liste başka yargı türleriyle yeniden alınırsa önceki seçimler korunur.
 4. **Seçilenleri sırayla indir** ile kuyruk başlar. Her dava, sayfadaki **İndirme ayarları** satırında özetlenen ayarlarla (indirme yeri, klasör düzeni, dönüştürme) bütün evraklarıyla kendi klasörüne indirilir; “Daha önce indirilen evrakları atla” açıksa inmiş evraklar atlanır.
 
 Her davadan sonra UYAP sayfası yenilenir ve sıradaki dava, seçildiği sorgu yeniden yapılarak listeden açılır. Bu nedenle kuyruk sürerken UYAP sekmesinde işlem yapılmamalı ve sekme kapatılmamalıdır; başka sekmelerde çalışılabilir. Kuyruk, dava birleşikleri dahil, başladığı ayarlarla biter; arada yapılan ayar değişiklikleri sonraki indirmelerde geçerli olur.
 
-**İndirme ayarları.** Satıra basıldığında ayarların tamamı aynı sayfada açılır ve değiştirilebilir. Bunlar eklenti penceresindeki ayarlarla aynıdır; birinde yapılan değişiklik diğerinde de geçerli olur. Kuyruk sürerken ayarlar yalnızca görüntülenir. Durdurulmuş bir kuyruğun kalan davaları, kuyruğun başladığı ayarlarla indirilir; yeni ayarların bu davalarda geçerli olması için davalar listeden yeniden seçilir.
+**İndirme ayarları.** Satıra basıldığında ayarların tamamı aynı sayfada açılır ve değiştirilebilir. Bunlar **Ayarlar** sayfasındaki indirme ayarlarıyla aynıdır; birinde yapılan değişiklik diğerinde de geçerli olur. Kuyruk sürerken ayarlar yalnızca görüntülenir. Durdurulmuş bir kuyruğun kalan davaları, kuyruğun başladığı ayarlarla indirilir; yeni ayarların bu davalarda geçerli olması için davalar listeden yeniden seçilir.
 
 **Kuyruğun yönetilmesi.** İlerleme kuyruk sayfasında dava dava görünür. İnmekte olan dava için evrak sayıları, yüzde, yapılan işlem ve işlem kaydının son satırları da aynı sayfada gösterilir; UYAP sekmesinin ekranda olması gerekmez. **İşlem kaydını aç (bütün davalar)** ile kuyruktaki bütün davaların kaydı, kuyruk bittikten sonra da açılabilir.
 
@@ -198,7 +201,7 @@ Bu işlemlerin hiçbirinde inmiş dosyalar silinmez.
 
 **Sorun çıktığında.**
 
-- Bir davada bazı evraklar indirilemezse dava “Eksikle tamamlandı” olarak işaretlenir ve kuyruk sürer. Açılamayan, listede bulunamayan ya da indirmesi hatayla yarıda kalan dava kuyruğun sonuna alınır ve sayfa yenilendikten sonra bir kez daha kendiliğinden denenir; ikinci denemede de olmazsa “İndirilemedi” olarak, nedeniyle birlikte gösterilir. Bu davalar sonda **yeniden dene** ile tekrar kuyruğa alınır.
+- Bir davada bazı evraklar indirilemezse dava “Eksikle tamamlandı” olarak işaretlenir ve kuyruk sürer. Açılamayan, listede bulunamayan ya da indirmesi hatayla yarıda kalan dava kuyruğun sonuna alınır ve sayfa yenilendikten sonra bir kez daha kendiliğinden denenir; ikinci denemede de olmazsa “İndirilemedi” olarak, nedeniyle birlikte gösterilir. Bu davalar sonda **Eksik kalan N davayı yeniden dene** ile tekrar kuyruğa alınır.
 - UYAP bazı davalarda Evrak sekmesini hiç göstermez. Böyle bir dava “Evraklar gösterilmiyor” olarak işaretlenir ve kuyruk sıradaki davayla sürer.
 - Art arda üç dava açılamazsa, portal yanıt vermiyor olabileceği için kuyruk duraklatılır. Bir davanın ikinci denemesi bu sayıya ayrıca eklenmez.
 - UYAP oturumu sona ererse ya da indirme klasörünün yazma izni kalkarsa kuyruk duraklatılır; yeniden giriş yapıldıktan ya da izin verildikten sonra **Devam et** ile yarım kalan davadan sürer.
@@ -234,11 +237,12 @@ Duruşmalar hiçbir yerde saklanmaz: yalnızca duruşmalar sayfasının belleği
 
 ## Dava takibi
 
-Dava takibi, seçilen davalarda son indirmeden bu yana yeni evrak eklenip eklenmediğini belirli aralıklarla denetlemeyi kolaylaştırır. Takip listesi bu bilgisayarda saklanır ve Chrome kapatılınca silinmez; bu nedenle **dava takibi yalnızca kişinin kendi kullanımındaki, başkalarıyla paylaşılmayan bir cihazda kullanılmalıdır** (bilgisayar, işletim sistemi kullanıcı hesabı ve tarayıcı profili kişiye özel olmak üzere). Kişinin kendi güvenliği için, portaldan “Güvenli Çıkış” yapılana kadar bilgisayarın başından ayrılmamak önerilir. Liste dava adı içermez ve hiçbir yere gönderilmez.
+Dava takibi, seçilen davalarda son indirmeden bu yana yeni evrak eklenip eklenmediğini belirli aralıklarla denetlemeyi kolaylaştırır. Takip listesi bu bilgisayarda saklanır ve Chrome kapatılınca silinmez; bu nedenle **dava takibi yalnızca kişinin kendi kullanımındaki, başkalarıyla paylaşılmayan bir cihazda kullanılmalıdır** (bilgisayar, işletim sistemi kullanıcı hesabı ve tarayıcı profili kişiye özel olmak üzere). Kişinin kendi güvenliği için, portaldan “Güvenli Çıkış” yapılana kadar bilgisayarın başından ayrılmamak önerilir. Liste davaların adlarını da içerir; şifreli saklanır ve hiçbir yere gönderilmez.
 
-**Takibe alma.** İki yol vardır:
+**Takibe alma.** Başlıca yollar:
 
 - UYAP sekmesinde dava dosyası açıkken eklenti penceresinde **Davayı takip et**. Düğme dava penceresi açılır açılmaz görünür; Evrak sekmesi açık değilse açılır ve davanın evrak listesi hemen okunur.
+- Takip sayfasındaki **Dava listesi** tablosunda davalar seçilip **Seçilenleri takip et**.
 - **Birden çok dava indir** sayfasında listelerden davalar seçilip **Seçilenleri takip et** (farklı sorgulardan seçilebilir). Bu davalar ilk kez, bir sonraki denetimde okunur.
 
 Takip edilebilecek dava sayısında sınır yoktur. Ancak her denetimde takip süresi dolan her dava portalda tek tek açıldığı için çok sayıda dava denetimi uzatır ve portala insan kullanımının üzerinde yük bindirebilir; takip edilen dava sayısı 20’yi aşınca takip sayfasında uyarı gösterilir ve bu sayının üzerine dava alınırken onay istenir. Takip edilen dava sayısının ve sıklığın seçimi ile bunun sonuçları kullanıcıya aittir ([kullanıcı sözleşmesi](SOZLESME.md) Madde 6.8). Davalar, açıldıkları sorguyla (yargı türü, birim, mahkeme vb.) yeniden bulunur; sorgu sonucunda artık görünmeyen dava (örneğin kapanmış dava) bir kez esas numarasıyla aranır.
@@ -256,14 +260,14 @@ Denetimde sayfa bir kez yenilenir, davalar sorgularıyla sırayla açılır ve e
 
 **Portal üzerinden görüntülenemeyen dava.** Takip edilen dava kendi sorgusunda ve esas numarasıyla açık ve kapalı davalarda yapılan aramada bulunamazsa (gizlendiği, başka bir birime gönderildiği ya da başka bir nedenle portalda görünmediği için) o denetimde takipten kendiliğinden çıkarılır ve “artık portal üzerinden görüntülenemediği için” takibinin durdurulduğu adıyla bildirilir. Davanın gizlenip gizlenmediğine bakılmaz ve bildirimde bu yazılmaz; Kâtip ile gizlenen dava da aynı biçimde bildirilir. Bildirim denetim sonucunda, takip sayfasındaki **Takipten çıkarılan davalar** bölümünde, eklenti penceresinde ve işlem kaydında yer alır. Dava listesinin tam okunan bir yargı türünde artık görünmeyen takipteki dava da aynı biçimde takipten çıkarılır. İndirilmiş dosyalara dokunulmaz; dava yeniden görünürse yeniden takibe alınabilir.
 
-**Durum değişiklikleri.** Takip edilen davanın portaldaki durumu (sorgu sonucundaki “Dosya Durumu”) her denetimde ve dava listesi alındığında okunur; her değişiklik bildirilir: “Açık” → “Açık (Durdurulmuş : …)” gibi parantez içindeki değişiklikler ve “Açık” → “Kapalı” dahil. Değişiklik takip sayfasında **Durum değişikliğini gördüm** denene kadar gösterilir ve işlem kaydına yazılır. Kapalı davalara da evrak eklenebildiği için hiçbir dava kapalı göründüğü için takipten çıkmaz; takipten yalnızca kullanıcı çıkarır.
+**Durum değişiklikleri.** Takip edilen davanın portaldaki durumu (sorgu sonucundaki “Dosya Durumu”) her denetimde ve dava listesi alındığında okunur; her değişiklik bildirilir: “Açık” → “Açık (Durdurulmuş : …)” gibi parantez içindeki değişiklikler ve “Açık” → “Kapalı” dahil. Değişiklik takip sayfasında **Durum değişikliğini gördüm** denene kadar gösterilir ve işlem kaydına yazılır. Kapalı davalara da evrak eklenebildiği için hiçbir dava kapalı göründüğü için takipten çıkmaz; dava takipten, kullanıcı çıkarırsa ya da yukarıda anlatıldığı gibi portal üzerinden artık görüntülenemezse çıkar.
 
 ### Dava listesi
 
 Takip sayfasındaki **Tüm davaların listesini al** (liste alındıktan sonra **Listeyi yenile**), Dosya Sorgulama’da seçilen her yargı türü için bütün mahkemeleri, Danıştay Dosya Sorgulama’da ise davası bulunan her daireyi (portal Danıştay’da yalnızca kullanıcının davası olan daireleri sunar ve “Tümü” seçeneği yoktur) sorgular ve kullanıcının dava listesini çıkarır. Anayasa Mahkemesi bireysel başvuruları kapsam dışıdır. Takip sayfasındaki **Listesi alınacak yargı türleri** kutularının hepsi varsayılan olarak işaretlidir; hepsi işaretliyken formun sunduğu bütün yargı türleri ve Danıştay sorgulanır, işareti kaldırılan yargı türleri sorgulanmaz.
 
-- Portal açık ve kapalı davaları birlikte listeler (formdaki Açık/Kapalı seçimi portalın sayfasında kullanılmıyor). Durumu “Kapalı” ile başlayan dava kapalı, diğerleri (“Açık”, “Açık (Durdurulmuş : …)”, “İstinafta” vb.) açık sayılır. Sayfalarda önce açık davalar gösterilir; kapalılar istenince görünür.
-- **Tablo.** Takip sayfasında listedeki davalar bir tabloda gösterilir: yargı türü, mahkeme ya da daire, esas no, dosya türü, açılış tarihi, durum, taraf rolü ve takip bilgisi. Tablo durum (varsayılan **Açık**), yargı türü ve metinle süzülür; sütun başlıklarına tıklanarak sıralanır.
+- Portal açık ve kapalı davaları birlikte listeler (formdaki Açık/Kapalı seçimi portalın sayfasında kullanılmıyor). Durumu “Kapalı” ile başlayan dava kapalı, diğerleri (“Açık”, “Açık (Durdurulmuş : …)”, “İstinafta” vb.) açık sayılır. Sayfalarda açık ve kapalı davalar birlikte gösterilir; durum süzgeciyle daraltılabilir.
+- **Tablo.** Takip sayfasında listedeki davalar bir tabloda gösterilir: yargı türü, mahkeme ya da daire, esas no, dosya türü, açılış tarihi, durum, taraf rolü ve takip bilgisi. Tablo durum (varsayılan **Tümü**), yargı türü ve metinle süzülür; sütun başlıklarına tıklanarak sıralanır.
 - **Saklama.** Liste satırları (mahkeme, esas no, dosya türü, açılış tarihi, durum, taraf rolü) dava başlığını oluşturduğu için yalnızca tarayıcının oturum belleğinde tutulur ve Chrome kapanınca silinir. Kalıcı olarak yalnızca satırların geri çözülemeyen özetleri, yargı türü başına açık ve kapalı dava sayıları, son alınış zamanı ve seçimler saklanır. Chrome yeniden açıldıktan sonra listeyi görmek için liste yeniden alınır.
 - **Değişiklikler.** Her alışta önceki listeyle karşılaştırılır: **yeni dava** (önceki listede olmayan; takip sayfasındaki **Yeni açılan davaları bildir** seçimine — Bildirme / Bütün yargı türlerinde / Yalnızca seçilen yargı türlerinde — giren yargı türlerinde), **kapanan dava** (önceki listede açık, şimdi kapalı) ve **listede artık görünmeyen dava** bildirilir; bir yargı türünün ilk listesi taban alınır. Takip edilen bir dava, yargı türünün listesi tam okunduğu hâlde (1.000 kayıt sınırında kalmadan ve sorgu hata vermeden) listede görünmüyorsa takipten kendiliğinden çıkarılır; adı işlem kaydında, UYAP sekmesindeki sonuç kartında ve takip sayfasındaki değişikliklerde bildirilir. Durumu “Kapalı” görünen dava takipten çıkmaz. Değişiklikler takip sayfasında **Değişiklikleri gördüm** denene kadar gösterilir; adlar bu Chrome oturumunda bilinir.
 - **1.000 kayıt sınırı.** Portal bir sorguda en çok 1.000 kayıt gönderir. Liste bu sayıya ulaşırsa bilinen sayfalayıcılar denenir (portalın kendi sayfa numaraları, sonra tablonun “Sonraki” bağlantısı) ve yalnızca yeni kayıt getirirlerse kullanılır. İlerlenemezse hata verilmez, “1.000 dava dosyası listelendi; dahası olabilir, eklenti devamını göremiyor” uyarısı gösterilir ve o yargı türünde listeden çıkan dava bildirilmez. Aynı yöntem **Birden çok dava indir** sayfasında okunan listelerde de uygulanır.
@@ -281,7 +285,7 @@ Hatırlatma takip sayfasından kapatılabilir; isteğe bağlı olarak (biten den
 
 **Sonuç ve indirme.** Denetim sonunda UYAP sekmesinde bulunanlar yazar; sonuç takip sayfasında ve eklenti penceresinde de gösterilir, masaüstü bildirimi açıksa UYAP sekmesi görünmezken bildirimle de iletilir; yeni evraklar simgede mavi “+N”, eklenti penceresinde ve takip sayfasında gösterilir. **Yenileri indir**, yeni evrakı olan davaları [dava kuyruğuyla](#birden-çok-davanın-indirilmesi), yalnızca son indirmeden bu yana eklenen evrakları ve o anki indirme ayarlarıyla indirir.
 
-**Takip sayfası** (eklenti penceresindeki **Dava takibi** satırı) davaları, sıklıklarını ve saatlerini, son denetimlerini, evrak ve yeni evrak sayılarını ve sonraki denetimin gününü ve saatini gösterir. Davalar bu tarayıcı oturumunun işlem kaydında adları bulunduğu sürece adlarıyla, bulunmadığında esas numaralarıyla gösterilir. **Takipten çıkar** ve **Takip listesini kaldır** ile liste silinir; indirilmiş dosyalara dokunulmaz.
+**Takip sayfası** (eklenti penceresindeki **Dava takibi** satırı) davaları, sıklıklarını ve saatlerini, son denetimlerini, evrak ve yeni evrak sayılarını ve sonraki denetimin gününü ve saatini gösterir. Davalar portaldaki tam başlıklarıyla gösterilir; adı henüz bilinmeyen davada eksik kısım açıkça yazılır. **Takipten çıkar** ve **Takip listesini kaldır** ile liste silinir; indirilmiş dosyalara dokunulmaz.
 
 ## Dava dosyası gizleme ve gizliliğin kaldırılması
 
@@ -314,7 +318,7 @@ UYAP oturumu, sayfa yenilenmeden geçen yaklaşık 30 dakikanın sonunda sona er
 - **Kapalı (varsayılan):** Kâtip sayfayı oturum süresini uzatmak için hiçbir zaman yenilemez. Oturum sona erince indirme, dava kuyruğu ya da takip denetimi duraklar (indirme başarısız sayılmaz; yarım kalan evrak yeniden denenir ve bu, otomatik yeniden deneme hakkından düşülmez). Eklenti simgesinde kırmızı **!** belirir, sayfada ve eklenti penceresinde yeniden giriş yapılması gerektiği yazar; masaüstü bildirimlerine izin verildiyse ayrıca bildirim gösterilir. Portala yeniden giriş yapıldıktan sonra işlem **Devam et** ile kaldığı yerden sürer (ayrıntılar aşağıda, [Hata sayfası geldiğinde](#hata-sayfası-geldiğinde)); duraklayan dava kuyruğu için yeniden girişte sayfada **Kuyruğu sürdür** sorusu da çıkar. Giriş işlemi hiçbir koşulda eklenti tarafından yapılmaz. Ayar kapalıyken uzun bir işlem (indirme, dava kuyruğu, takip denetimi) başlatılmadan önce bu durum hatırlatılır ve ayar, öneri yapılmadan gösterilir.
 - **Açık:** kullanıcı tarafından, ne anlama geldiğini anlatan metin okunup onay kutusu işaretlenerek açılır. Açıkken aşağıdaki biçimde çalışır; bu, süren işlem yarıda kesilmesin diye portalın oturum zaman aşımını işlem süresince ertelemeye çalışır. Oturumun sona ermesi yine de kesin olarak önlenmez; sona ererse işlem, ayar kapalıyken olduğu gibi duraklar. Kullanımın portalın kullanım koşulları ve mevzuat bakımından değerlendirilmesi ve sonuçları kullanıcıya aittir ([kullanıcı sözleşmesi](SOZLESME.md) Madde 6 ve 7).
 
-Kurulumdan ve güncellemeden sonra ilk açılışta iki durumun ne anlama geldiği bir kez anlatılır. Önceki sürümlerde bu seçeneğin karşılığı varsayılan olarak açıktı; güncellemeyle kapatılır ve kullanıcıya bildirilir. Ayar açık da kapalı da olsa, kişinin kendi güvenliği için portaldan “Güvenli Çıkış” yapılana kadar bilgisayarın başından ayrılmamak önerilir.
+Kurulumdan ve güncellemeden sonra ilk açılışta iki durumun ne anlama geldiği bir kez anlatılır. Ayar açık da kapalı da olsa, kişinin kendi güvenliği için portaldan “Güvenli Çıkış” yapılana kadar bilgisayarın başından ayrılmamak önerilir.
 
 Ayar açıkken:
 
@@ -343,12 +347,12 @@ Portal, evrak yerine `Hata.html` adlı bir hata sayfası gönderebilir. Bu sayfa
 - Yeniden giriş yapıldıktan sonra, sayfa yenilenmediyse **Devam et** düğmesine basılır; aynı evrak yeniden denenir. Sayfa yenilendiyse dava dosyası yeniden açılıp **Kalanları indir** düğmesine basılır.
 - Oturum açık olduğu hâlde hata yineleniyorsa **Sonraki evrakları dene** ile o evrak başarısız sayılıp indirme sürdürülür.
 
-**UYAP’ın belge deposu evrakı veremediyse** (iletide “Döküman saklama sistemine ulaşırken hata oluştu” geçer) ya da hata sayfası boş geldiyse: bu durumun birkaç dakika içinde geçtiği görülmüştür. Evrak başarısız sayılmadan önce 30 saniye, 1 dakika ve 2 dakika arayla kendiliğinden yeniden denenir; beklendiği eklenti penceresinde ve işlem kaydında yazar. Üç denemede de verilemezse aşağıdaki gibi başarısız sayılır.
+**UYAP’ın belge deposu evrakı veremediyse** (iletide “Döküman saklama sistemine ulaşırken hata oluştu” geçer) ya da hata sayfası boş geldiyse veya okunamadıysa: bu durumun birkaç dakika içinde geçtiği görülmüştür. Evrak başarısız sayılmadan önce 30 saniye, 1 dakika ve 2 dakika arayla kendiliğinden yeniden denenir; beklendiği eklenti penceresinde ve işlem kaydında yazar. Üç denemede de verilemezse aşağıdaki gibi başarısız sayılır.
 
 **Evrak verilemediyse** (başka herhangi bir ileti):
 
 - Yalnızca o evrak başarısız sayılır; UYAP’ın iletisi işlem kaydına ve başarısız evraklar listesine yazılır. Evrak kendiliğinden yeniden denenmez; indirme sonraki evrakla sürer ve sonunda **Başarısız evrakları yeniden dene** ile yeniden denenebilir.
-- Sayfanın içeriği okunamazsa ya da ileti tanınmazsa da evrak aynı biçimde başarısız sayılır.
+- İleti tanınmazsa da evrak aynı biçimde başarısız sayılır.
 - Art arda üç evrak için hata sayfası gelirse indirme duraklatılır; portal geçici bir sorun yaşıyor olabilir. İki seçenek eklenti penceresinde, dava kuyruğunda ayrıca kuyruk sayfasında sunulur:
   - **Devam et:** son evrak yeniden denenir; yine art arda üç hata gelirse indirme yeniden duraklatılır.
   - **Sonraki evrakları dene:** son evrak başarısız sayılır ve indirme, hata sayfası gelse de durmadan sonuna kadar sürer (oturum sonunda yine duraklatılır).
@@ -358,7 +362,7 @@ Portal, evrak yerine `Hata.html` adlı bir hata sayfası gönderebilir. Bu sayfa
 
 Daha önce (örneğin başka bir bilgisayarda ya da oturum düşmesi yaşanmış bir indirmede) oluşturulmuş klasörden devam etmek için kullanılır.
 
-1. Dava dosyası ve Evrak sekmesi açıkken eklenti penceresinde **Önceki indirme klasörüyle eşitle** satırına basılır. Yeni sekmede eşitleme sayfası açılır.
+1. Dava dosyası ve Evrak sekmesi açıkken eklenti penceresinde **Eşitle** düğmesine basılır. Yeni sekmede eşitleme sayfası açılır.
 2. **Listeyi oku** ile dava dosyasındaki tüm evraklar okunur. Bu adımda hiçbir dosya indirilmez.
 3. **Klasör seç** ile önceki indirme klasörü seçilir (örneğin `Masaüstü\UYAP_Evraklar\2024-999 - Örnek 1. Asliye Hukuk Mahkemesi`). Bir üst klasör olan `UYAP_Evraklar` da seçilebilir.
 4. Sonuç tablosunda klasörde doğrulanan, indirilecek ve hatalı dosya sayıları görünür.
@@ -380,7 +384,7 @@ Her indirmenin (yeniden denemeler dahil) ve her eşitlemenin sonunda dava klasö
 | Dosya | İçerik | Ne zaman |
 |---|---|---|
 | `dizin.html` | Evrakların kronolojik listesi (ekler ait oldukları evrakın hemen altında): tarih, evrak adı, tür, global evrak no, birim evrak no, esas, dosyaya bağlantı, boyut ve durum (klasörde, birleşik PDF’te, klasörde bulunamadı, indirilemedi, seçilmedi, türü anlaşılamadığı için uzantısız); son indirmeden bu yana eklenen evraklarda **Yeni** işareti. Dosyanın yanında varsa **PDF** kopyasına ve evrakın **Birleşik** PDF’ine, üstte dava dosyasının birleşik PDF’ine bağlantı verilir. Davada ayrıca ana evrak olarak bulunan ekte, o evrakın sırası yazar. Sütun başlıklarıyla sıralanır; metin, tür, esas ve tarih aralığıyla süzülür; “yalnızca ana evraklar”, “yalnızca klasörde olmayanlar” ve (yeni evrak varsa) “yalnızca yeni evraklar” seçenekleri vardır. Açık ve koyu tema desteklenir. Tarayıcıda internet bağlantısı olmadan açılır; bağlantılar dava klasörüne göredir. PDF ve görüntüler tarayıcıda açılır; tarayıcının açamadığı türlerde (UDF, TIFF, Office belgeleri, arşivler) bağlantıya tıklandığında dosyanın tam yolu panoya kopyalanır ve dosya Dosya Gezgini’nin adres çubuğuna yapıştırılarak kendi programıyla açılır. | Her indirme ve eşitleme sonunda |
-| `dizin.csv` | Aynı liste, tablo biçiminde (UYAP klasörü, dosya yolu ve “Yeni evrak” ve “Not” sütunları dahil). Türkçe karakterlerin Excel’de doğru görünmesi için UTF-8 (BOM’lu), sütunlar noktalı virgülle ayrılmıştır. | Her indirme ve eşitleme sonunda |
+| `dizin.csv` | Aynı liste, tablo biçiminde (UYAP klasörü, dosya yolu, “Yeni evrak” ve “Not” sütunları dahil). Türkçe karakterlerin Excel’de doğru görünmesi için UTF-8 (BOM’lu), sütunlar noktalı virgülle ayrılmıştır. | Her indirme ve eşitleme sonunda |
 | `taraflar.txt` | Dava dosyasının tarafları, UYAP’taki Taraf Bilgileri sekmesinde göründüğü gibi: rollerine göre gruplanmış ve numaralanmış olarak ad, tip (kişi/kurum) ve vekiller. Aynı liste `dizin.html` içinde, başlığın altındaki katlanabilir **Taraflar** bölümünde rol ve metinle süzülebilir biçimde yer alır (50’den fazla tarafta bölüm kapalı açılır). | Her indirme ve eşitleme sonunda, taraf bilgileri okunabildiyse |
 | `dosya_ayrinti_bilgileri.txt` | UYAP’taki Dosya Ayrıntı Bilgileri sekmesindeki alanlar (ör. dosya türü, dava konusu, karar tarihi, karar no, karar sonucu, dosya durumu), sekmedeki sırayla “Alan : Değer” satırları olarak. Aynı bilgiler `dizin.html` içinde, **Taraflar** bölümünün üstündeki **Dosya Ayrıntı Bilgileri** bölümünde yer alır. Bu sekme Danıştay dosyalarında gösterilir. | Her indirme ve eşitleme sonunda, sekme portalda gösteriliyor ve okunabildiyse |
 | `butunluk-raporu.txt` | Klasördeki her evrakın SHA-256 özeti, boyutu, kaydedilme zamanı ve kaynak bilgisi (UYAP Vatandaş Portal; evrak adı, tarihi, türü, global evrak no, birim evrak no, esas, UYAP klasörü, ana evrak ya da ek); özgünü kaydedilmeyip birleşik PDF’te bulunan evrakların ayrı listesi; klasörde bulunamayan evrakların listesi. | Evraklar bir klasöre yazıldığında (ayarlarda indirme yeri ya da eşitleme sayfasında klasör seçildiğinde) her indirme sonunda; ayrıca her eşitleme sonunda |
@@ -402,12 +406,12 @@ Rapordaki özetler, raporun oluşturulduğu anda klasördeki dosyalardan hesapla
 Seçilen klasöre indirilen bir davanın dizini, eklentinin **Dava dizini** sayfasında açılır: dizin klasörden okunur ve eklenti işlevlerine, klasöre ve internete erişemeyen yalıtılmış bir çerçevede gösterilir. Dizindeki bağlantılar dava klasöründeki dosyayı açar: PDF, görüntü ve metin dosyaları yeni sekmede, HTML evraklar bağlantıları kapalı olarak yine eklentinin sayfasında gösterilir; tarayıcının açamadığı türlerde (UDF, TIFF, Office belgeleri, arşivler) dosyanın klasördeki yolu gösterilir ve panoya kopyalanır. Yalnızca dava klasörünün içindeki dosyalar açılır; eklenti bu sayfada hiçbir dosyayı değiştirmez. Chrome seçilen klasörün tam yolunu eklentiye vermediği için yol, seçilen klasörün adından başlayarak yazılır.
 
 - **Ayarlar › İndirme bitince dava dizinini aç** (varsayılan: açık): tek bir dava indirmesi bittiğinde dizin kendiliğinden açılır. Birden çok dava indirilirken ve eşitlemede açılmaz.
-- Eklenti penceresinde indirme özetindeki ve dava kartındaki **Dizini aç**, sayfanın sağ altındaki kartta **Dizini aç**, ayrıca **Daha önce indirilen davalar** sayfası dizini istenince açar.
+- Eklenti penceresinde indirme özetindeki ve dava kartındaki **Dizini aç**, sayfanın sağ altındaki kartta **Dizini aç**, ayrıca **İndirilen davalar** sayfası dizini istenince açar.
 - Chrome indirme klasöründe eklenti dosyaları okuyamadığı için dizin eklentide açılamaz; bunun yerine **Klasörü göster** ile dava klasörü Dosya Gezgini’nde gösterilir ve `dizin.html` oradan açılır.
 
-## Daha önce indirilen davalar
+## İndirilen davalar
 
-Eklenti penceresindeki **Daha önce indirilen davalar** satırı, bu Chrome profilinde indirilen ya da eşitlenen davaları tablo olarak gösterir: dava adı, dava klasörü, son indirme zamanı, indirme yeri ve durum. Tablo aranabilir, durumuna göre süzülebilir ve sütunlarına göre sıralanabilir. Durum, klasör yalnızca okunarak belirlenir:
+Eklenti penceresindeki **İndirilen davalar** satırı, bu Chrome profilinde indirilen ya da eşitlenen davaları tablo olarak gösterir: dava adı, dava klasörü, son indirme zamanı, indirme yeri ve durum. Tablo aranabilir, durumuna göre süzülebilir ve sütunlarına göre sıralanabilir. Durum, klasör yalnızca okunarak belirlenir:
 
 | Durum | Anlamı ve yapılabilecekler |
 |---|---|
@@ -618,7 +622,7 @@ UDF, UYAP’ın kendi belge biçimidir ve UYAP Doküman Editörü ile açılır.
 - **Şablonla üretilen belgeler.** UYAP’ın şablondan ürettiği belgelerde (tevzi formu, takip talebi, tensip tutanağı gibi) alanlar, yinelenen tablo satırları ve imza bölümü belgenin içindeki veriden doldurulur; değeri olmayan alan boş bırakılır, verisi olmayan isteğe bağlı satır yazılmaz. Bir alanın değeri PDF’e yerleştirilemezse özgün UDF her ayarda saklanır.
 - **Aynı alanda farklı değerler.** Bazı UDF’lerde (posta reddiyat fişi, kesinleşme şerhi gibi) aynı alan için birbirinden farklı birden çok değer bulunur. PDF’e, UYAP’ın çıktısında olduğu gibi **ilk değer** yazılır. Alanın adı işlem kaydında; yazılan ve yazılmayan değerler, o evrakın satırında olmak üzere `dizin.html` ve `dizin.csv` (**Not** sütunu) dosyalarında belirtilir. Özgün dosyaların kaydedilmediği durumda bu belgelerin özgünü de varsayılan olarak kaydedilmez; **Aynı alan için farklı değerler taşıyan UDF’lerin özgününü kaydet** işaretlenirse yalnızca bunların özgünü saklanır.
 - **UYAP bilgileri.** Belgede bulunuyorsa UYAP’ın çıktılarında olduğu gibi her sayfanın altına “UYAP Bilişim Sistemindeki bu dokümana … ile erişebilirsiniz.” satırı ve UYAP doğrulama adresini (`https://evrakdogrula.uyap.gov.tr/…`) taşıyan karekod eklenir; karekod PDF’te bağlantı olarak da tıklanabilir.
-- **Kopya notu.** Son sayfanın altında, kopyanın Kâtip ile üretildiği, e-imzanın özgün UDF dosyasında olduğu ve varsa UYAP doğrulama kodu küçük bir satırla belirtilir. Sayfanın altında belgenin kendi alt bilgisi varsa not sayfanın üst kenarına yazılır.
+- **Kopya notu.** Son sayfanın altında, kopyanın Kâtip ile üretildiği, belge e-imzalıysa e-imzanın özgün UDF dosyasında olduğu ve varsa UYAP doğrulama kodu küçük bir satırla belirtilir. Sayfanın altında belgenin kendi alt bilgisi varsa not sayfanın üst kenarına yazılır; orası da doluysa not yazılmaz (kaynak dosyanın adı ve doğrulama kodu PDF’in özelliklerinde de bulunur).
 - **Yazı tipleri.** Times New Roman, Arial ve Courier New ile aynı karakter genişliklerine sahip Liberation yazı tipleri kullanılır; böylece satırlar UYAP’taki düzene yakın kırılır. PDF’e yalnızca kullanılan karakterler gömülür; metin aranabilir ve kopyalanabilir.
 - **Dönüştürülemeyen belge.** Bir UDF dönüştürülemezse UDF olarak kaydedilir; durum işlem kaydında ve indirme özetinde bildirilir. İndirme başarısız sayılmaz.
 
@@ -636,7 +640,7 @@ UDF, UYAP’ın kendi belge biçimidir ve UYAP Doküman Editörü ile açılır.
 
 - **Dava klasörü** `<esas no> - <mahkeme>` biçimindedir (örn. `2024-999 - Örnek 1. Asliye Hukuk Mahkemesi`) ve kısaltılmaz.
 - **“Tüm Evraklar” klasörü** yalnızca yanında başka bir klasör oluştuğunda açılır. Bu klasör “Diğer Evraklar” ya da “Dosyaya Eklenen Son 20 Evrak” olabilir. Aksi halde esas klasörleri doğrudan dava klasöründe yer alır. Sonradan böyle bir klasör oluşur ya da ortadan kalkarsa yeni evraklar yeni düzene göre kaydedilir; daha önce kaydedilen dosyalar taşınmaz, bulundukları yerde tanınır ve yeniden indirilmez.
-- **“Son 20 tekrarlarını atla” açıkken**, yalnızca “Dosyaya Eklenen Son 20 Evrak” klasöründe bulunan evraklar “Diğer Evraklar” klasörüne kaydedilir. “Tüm evraklar dava klasöründe” seçeneğinde bu evraklar da doğrudan dava klasörüne kaydedilir.
+- **“Son 20 evrak” tekrarlarını atla** açıkken, yalnızca “Dosyaya Eklenen Son 20 Evrak” klasöründe bulunan evraklar “Diğer Evraklar” klasörüne kaydedilir. “Tüm evraklar dava klasöründe” seçeneğinde bu evraklar da doğrudan dava klasörüne kaydedilir.
 - **Bu ayar kapalıyken** her klasör yapısında dava klasörü altında ayrıca “Dosyaya Eklenen Son 20 Evrak” klasörü açılır ve oradaki bütün evraklar bu klasöre kaydedilir.
 - UYAP’taki klasör adlarının sonundaki evrak sayısı (örneğin “Beyan Dilekçesi (10)”) yerel klasör adına aktarılmaz.
 
@@ -728,7 +732,7 @@ Windows, çok uzun dosya yollarını açamayabilir. Bu nedenle indirme klasörü
   - **Dosya adlarında bütün evrak türlerini eşit kısalt:** Her evrak türü aynı sayıda karakter kısaltılır.
   - **Dava klasörünün adını kısalt, gerekirse evrak türlerini de:** Dava klasörü kullanıcının girdiği adla açılır. Yollar yine sınırı aşarsa en uzun evrak türleri gereken ortak uzunluğa indirilir. Tek başına hiçbir yöntemin yetmediği durumlar içindir.
 
-Evrak türü kısaltması yalnızca türün dosya adında yer aldığı yapılarda sunulur; UYAP’taki klasör yapısında tür, kısaltılmayan UYAP klasöründen anlaşıldığı için bu seçenekler yer almaz. Evrak türü kısaltılırken aynı türdeki her dosyada aynı kısa biçim kullanılır. Farklı türler aynı kısa biçime düşmez; çakışanların sonuna numara eklenir. Dava klasörü dışındaki klasörler hiçbir seçenekte kısaltılmaz. Yapılan seçim dava dosyası için saklanır; sonraki indirmelerde ve klasör eşitlemede aynı adlar kullanılır. **Bu dosyanın indirme geçmişini sıfırla** ile seçim de silinir.
+Evrak türü kısaltması yalnızca türün dosya adında yer aldığı yapılarda sunulur; UYAP’taki klasör yapısında tür, kısaltılmayan UYAP klasöründen anlaşıldığı için bu seçenekler yer almaz. Evrak türü kısaltılırken aynı türdeki her dosyada aynı kısa biçim kullanılır. Farklı türler aynı kısa biçime düşmez; çakışanların sonuna numara eklenir. Dava klasörü dışındaki klasörler hiçbir seçenekte kısaltılmaz. Yapılan seçim dava dosyası için saklanır; sonraki indirmelerde ve klasör eşitlemede aynı adlar kullanılır. Eklenti penceresindeki **Bu dava dosyasının indirme geçmişini sıfırla** ile seçim de silinir.
 
 ## Görünüm ve ayarlar
 
@@ -771,7 +775,7 @@ Hatırlatıcılar ve işlem kayıtları yalnızca bu bilgisayarda, cihaz anahtar
 
 **Portala Kâtip özelliklerini ekle** seçilirse (varsayılan: **Hiçbiri**) Kâtip’in düğmeleri, işaretleri ve sekmeleri portalın sayfalarına eklenir. Seçim kurulumda, sözleşmeyle birlikte ve hiçbir seçenek seçili gelmeden sorulur; sonradan **Ayarlar › Portal** bölümünden değiştirilebilir ve ekran ekran kapatılabilir. “Hiçbiri” yalnızca portalın sayfalarına eklenen öğeleri kapatır; ilerleme kartı ve soru kartları yine gösterilir.
 
-Portalın sayfalarına yalnızca ekleme yapılır: portalın hiçbir öğesi gizlenmez, taşınmaz ya da değiştirilmez. Eklenen her öğe kendi yalıtılmış alanında durur ve Kâtip işaretini taşır; üzerine gelince “Kâtip eklentisi ekledi” yazar. Portalın düzeni değişmiş ve öğenin yeri bulunamamışsa öğe gösterilmez ve işlem kaydına yazılır; portal çalışmayı sürdürür.
+Kâtip öğeleri portalın sayfalarına yalnızca eklenir: bu sırada portalın hiçbir öğesi gizlenmez, taşınmaz ya da değiştirilmez. Eklenen her öğe kendi yalıtılmış alanında durur ve Kâtip işaretini taşır; üzerine gelince “Kâtip eklentisi ekledi” yazar. Portalın düzeni değişmiş ve öğenin yeri bulunamamışsa öğe gösterilmez ve işlem kaydına yazılır; portal çalışmayı sürdürür. Kullanıcının başlattığı işlemler sırasında ise Kâtip portalı kullanıcının yapacağı gibi kullanır: evrak klasörlerini açar, sorgu alanlarını doldurur, taraflar tablosunu sayfa başına 100 satıra çevirir ve okuduğu liste satırlarına görünmeyen bir işaret koyar; açılan klasörler ve tablonun satır sayısı işlemden sonra öyle kalır.
 
 - **Ana sayfa ve menü:** sol menünün altında Kâtip kutusu; ana sayfada süresi dolan takipler, yeni evrakı olan davalar ve zamanı gelen hatırlatmalarla Kâtip şeridi.
 - **Dosya Sorgulama ve Danıştay Dosya Sorgulama:** her satırda seçim kutusu, durum işaretleri (**Takipte**, **İndirildi** ve tarihi, yeni evrak, not ve hatırlatıcı sayısı) ve **Kâtip** menüsü (**İndir**, **Seçerek indir…**, **Yalnızca yenileri indir**, **Takip et** / **Takibi bırak**, **Not ekle…**, **Hatırlatıcı ekle…**, **Dizini aç**, **Eşitle…**); listenin üstünde **Seçilenleri indir**, **Seçilenleri takip et** ve **Seçilenleri gizle…**.
@@ -819,7 +823,7 @@ Etkinlik kaydı açıksa Kâtip’te yapılan işlemler bu bilgisayarda kaydedil
 
 ## Tüm verileri sıfırla
 
-**Ayarlar › Gelişmiş › Tüm verileri sıfırla…** Kâtip’in bu Chrome profilinde tuttuğu her şeyi siler ve Kâtip’i ilk kurulduğu hâline döndürür: ayarlar, onaylar, notlar, hatırlatıcılar, indirme geçmişi, takip listesi, klasör erişim kayıtları, otomatik yedeğin anahtarı ve oturum belleği; verilmiş isteğe bağlı izinler bırakılır. İki onay istenir (ikincisinde “sıfırla” yazılır); sürmekte olan işler önce durdurulur, ardından kullanıcı sözleşmesi yeniden sorulur. **Etkinlik kaydını da sil** kutusu varsayılan olarak işaretlidir; işaret kaldırılırsa etkinlik kaydı ve onu okumaya yarayan Kâtip parolası korunur. **İndirilen evraklara, klasörlere, yedek dosyalarına ve klasöre yazılmış kayıt dosyalarına dokunulmaz.** Sıfırlamadan önce son yedeğin durumu ve Yedekleme sayfasının bağlantısı gösterilir.
+**Ayarlar › Gelişmiş › Tüm verileri sıfırla…** Kâtip’in bu Chrome profilinde tuttuğu her şeyi siler ve Kâtip’i ilk kurulduğu hâline döndürür: ayarlar, onaylar, notlar, hatırlatıcılar, indirme geçmişi, takip listesi, klasör erişim kayıtları, otomatik yedeğin anahtarı ve oturum belleği; verilmiş isteğe bağlı izinler (bildirim, arka planda çalışma) geri alınır. İki onay istenir (ikincisinde “sıfırla” yazılır); sürmekte olan işler önce durdurulur (dosya gizleme işi sürüyorsa sıfırlama yapılmaz; iş bittikten sonra yapılabilir), ardından kullanıcı sözleşmesi yeniden sorulur. **Etkinlik kaydını da sil** kutusu varsayılan olarak işaretlidir; işaret kaldırılırsa etkinlik kaydı ve onu okumaya yarayan Kâtip parolası korunur. **İndirilen evraklara, klasörlere, yedek dosyalarına ve klasöre yazılmış kayıt dosyalarına dokunulmaz.** Birleşik PDF’i beklerken klasöre yazılamamış özgün dosyalar da silinmez; bunlar, indirme yeri yeniden seçildikten sonra eklenti penceresinden klasöre yazılabilir. Sıfırlamadan önce son yedeğin durumu ve Yedekleme sayfasının bağlantısı gösterilir.
 
 ## Hakkında ve güncellemeler
 
@@ -827,7 +831,7 @@ Eklenti penceresinin altındaki **Hakkında** satırı ayrı bir sayfa açar: s�
 
 **Güncelleme denetimi.** Kâtip, yeni bir sürüm olup olmadığını GitHub’daki herkese açık sürüm listesinden öğrenir; yalnızca tam sürümler sayılır. **Güncellemeleri kendiliğinden denetle** ayarı: **Açık (haftada bir)** (varsayılan), **Açık (ayda bir)**, **Kapalı**. Kendiliğinden denetim Chrome açıldığında ya da eklenti penceresi açıldığında, seçilen süre dolmuşsa yapılır; **Güncellemeleri denetle** düğmesi (eklenti penceresinde Hakkında satırının altında ve Hakkında sayfasında) denetimi hemen yapar. Ayar ilk kurulumda sözleşme sayfasında da gösterilir ve sözleşme kabul edilmeden değiştirilebilir; sözleşme kabul edilmeden hiçbir denetim yapılmaz. İstekte dava, evrak, ayar ya da kişisel bilgi gönderilmez; GitHub, her web isteğinde olduğu gibi isteğin geldiği IP adresini ve tarayıcı bilgisini görebilir.
 
-Yeni sürüm bulunduğunda eklenti penceresinde ve Hakkında sayfasında gösterilir (Chrome bildirim izni verildiyse bir kez masaüstü bildirimiyle de): sürüm sayfası, yeni sürümün lisansı ve kullanıcı sözleşmesi bağlantılarıyla. **Kâtip kendini güncellemez ve hiçbir şey indirmez.** Chrome Web Mağazası’ndan kurulduysa yeni sürümü Chrome kurar; kaynak koddan kurulduysa yeni sürümün paketi indirilip eklenti klasörü değiştirilir ve `chrome://extensions` sayfasında yeniden yüklenir. Yeni sürüm kurulduğunda, o sürümün kullanıcı sözleşmesi ve lisansı okunup kabul edilmeden Kâtip kullanılamaz.
+Yeni sürüm bulunduğunda eklenti penceresinde ve Hakkında sayfasında gösterilir (Chrome bildirim izni verildiyse bir kez masaüstü bildirimiyle de): sürüm sayfası, yeni sürümün lisansı ve kullanıcı sözleşmesi bağlantılarıyla. **Kâtip kendini güncellemez ve hiçbir şey indirmez.** Güncellemek için yeni sürümün paketi indirilir, eklentinin kurulu olduğu klasörün içeriği paketin içeriğiyle değiştirilir ve eklenti `chrome://extensions` sayfasında yeniden yüklenir. Klasörün yeri ve adı değişmemelidir: Chrome başka bir klasörden yüklenen eklentiyi ayrı bir eklenti sayar ve Kâtip’in kayıtları yeni kurulumda görünmez. Yeni sürüm kurulduğunda, o sürümün kullanıcı sözleşmesi ve lisansı okunup kabul edilmeden Kâtip kullanılamaz.
 
 ## Gizlilik
 
@@ -840,7 +844,7 @@ Yeni sürüm bulunduğunda eklenti penceresinde ve Hakkında sayfasında göster
 - Notlar, hatırlatıcılar ve hatırlatıcıların işlem kaydı yalnızca bu bilgisayarda, cihaz anahtarıyla **şifreli** tutulur; dava klasörüne yazılmaz. İstenirse seçilen klasöre yazılan hatırlatıcı işlem kaydı (`katip-hatirlatici-kaydi.csv`) şifresizdir ve açıklama ya da bağlantı içermez.
 - Etkinlik kaydı yalnızca kullanıcı açarsa tutulur ve kuantum sonrası açık anahtarlı şifrelemeyle yazılır; yalnızca Kâtip parolasıyla okunur. Kayda evrak ve taraf adları, not ve hatırlatıcı metinleri, yazılan metinler ve dosya yolları girmez ([Kâtip parolası ve etkinlik kaydı](#kâtip-parolası-ve-etkinlik-kaydı)).
 - Yedek dosyaları kullanıcının parolasıyla şifrelenir; Kâtip parolası ve yedek parolaları saklanmaz. Otomatik yedekte yalnızca Kâtip parolasından türetilen, dışarı aktarılamayan anahtar tutulur.
-- Tanılama dosyası kişisel bilgi çıkarılarak hazırlanır, kaydedilmeden önce tamamı gösterilir ve hiçbir zaman kendiliğinden gönderilmez. **Tüm verileri sıfırla** Kâtip’in bu Chrome profilindeki bütün kayıtlarını siler.
+- Tanılama dosyası kişisel bilgi çıkarılarak hazırlanır, kaydedilmeden önce tamamı gösterilir ve hiçbir zaman kendiliğinden gönderilmez. **Tüm verileri sıfırla** Kâtip’in bu Chrome profilindeki bütün kayıtlarını siler; klasöre yazılmayı bekleyen özgün dosyalar silinmez.
 - Duruşma Sorgulama’dan okunan duruşmalar saklanmaz; yalnızca kullanıcının kaydettiği dosyalarda yer alır.
 - Birleşik PDF seçeneklerinde özgün dosyalar kaydedilmiyorsa, indirilen dosyalar birleşik PDF yazılana kadar tarayıcının eklentiye ayrılmış özel dosya alanında bekler; ardından silinir ya da dava klasörüne yazılır.
 - Dava dosyası dizini, taraf bilgileri, bütünlük raporu ve PDF’ler yalnızca dava klasörüne yazılır; eklenti bu bilgileri ayrıca saklamaz.
@@ -864,13 +868,13 @@ Hayır. Kâtip yalnızca UYAP Vatandaş Portal (`vatandas.uyap.gov.tr`) için ge
 Geçilebilir. Chrome, birkaç dakikadan uzun süre arka planda kalan sekmelerin zamanlayıcılarını dakikada bire kadar yavaşlatır; Kâtip’in bekleme adımları bu nedenle eklentinin arka plan servisi tarafından yönetilir ve indirme arka planda da aynı hızla sürer. UYAP sekmesi kapatılmamalıdır. Sayfa yenileme ayarı açıksa sayfa Kâtip tarafından yenilenebilir; bu sırada sekmede başka bir işlem yapılmamalıdır.
 
 **İndirme sırasında sayfa neden yenileniyor?**
-Sayfa yenileme ayarı açıksa Kâtip, uzun işlemlerde sayfayı 10 dakikada bir yenileyip dava dosyasını yeniden açar ([Sayfa yenileme ayarı](#sayfa-yenileme-ayarı)). Ayar varsayılan olarak kapalıdır; **Ayarlar** bölümünden kapatılabilir. Dava kuyruğu ise ayardan bağımsız olarak her davadan sonra sayfayı bir kez yenileyip sıradaki davayı açar.
+Sayfa yenileme ayarı açıksa Kâtip, uzun işlemlerde sayfayı 10 dakikada bir yenileyip dava dosyasını yeniden açar ([Sayfa yenileme ayarı](#sayfa-yenileme-ayarı)). Ayar varsayılan olarak kapalıdır; açıldıysa **Ayarlar** sayfasından kapatılabilir. Dava kuyruğu ise ayardan bağımsız olarak her davadan sonra sayfayı bir kez yenileyip sıradaki davayı açar.
 
 **İndirme yarıda kaldı, baştan mı başlamalıyım?**
 Hayır. Aynı dava dosyasında **Kalanları indir** düğmesine basılması yeterlidir; tamamlanan evraklar atlanır. İndirme geçmişi silinmişse ya da başka bir bilgisayardan devam ediliyorsa [klasörle eşitleme](#önceki-indirme-klasörüyle-eşitleme) kullanılır.
 
 **“Daha önce indirilen evrakları atla” neye göre karar verir?**
-Ayarlarda bir indirme yeri seçildiyse, evrakın dosyasının o klasördeki dava klasöründe bulunup bulunmadığına göre: klasörden silinmiş evrak yeniden indirilir; klasörde bulunan evrak, indirme geçmişinde kaydı olmasa da yeniden indirilmez ve “ (1)” kopyası oluşmaz. İndirme geçmişi olmayan davada klasör indirmeden önce ayrıca denetlenir ([İndirme geçmişi olmayan dava](#i̇ndirme-geçmişi-olmayan-dava)); bu durumda ayar kapalı olsa da klasörde bulunan evraklar yeniden indirilmez. Klasör denetlenirken yalnızca dosya adları ve boyutları okunur. Chrome indirme klasörü eklenti tarafından okunamadığı için orada tek kural uygulanır: **Chrome indirme klasörüne indirilmiş olarak indirme geçmişinde kayıtlı evrak indirilmiş sayılır; Chrome dosyanın silindiğini bildirirse kayıt geçmişten düşer.** Chrome bunu indirme listesindeki kayıt için bildirir (listeye bakıldıktan birkaç saniye sonra); kayıt Chrome’un indirme listesinden de silinmişse bildirim gelmez ve evrak indirilmiş sayılmaya devam eder, böylece “ (1)” kopyası oluşmaz. Seçilen bir klasöre indirilmiş evraklar Chrome indirme klasöründe indirilmiş sayılmaz. Bilinmeyen durumlarda **Bu dosyanın indirme geçmişini sıfırla** ya da [klasörle eşitleme](#önceki-indirme-klasörüyle-eşitleme) kullanılır.
+Ayarlarda bir indirme yeri seçildiyse, evrakın dosyasının o klasördeki dava klasöründe bulunup bulunmadığına göre: klasörden silinmiş evrak yeniden indirilir; klasörde bulunan evrak, indirme geçmişinde kaydı olmasa da yeniden indirilmez ve “ (1)” kopyası oluşmaz. İndirme geçmişi olmayan davada klasör indirmeden önce ayrıca denetlenir ([İndirme geçmişi olmayan dava](#i̇ndirme-geçmişi-olmayan-dava)); bu durumda ayar kapalı olsa da klasörde bulunan evraklar yeniden indirilmez. Klasör denetlenirken yalnızca dosya adları ve boyutları okunur. Chrome indirme klasörü eklenti tarafından okunamadığı için orada tek kural uygulanır: **Chrome indirme klasörüne indirilmiş olarak indirme geçmişinde kayıtlı evrak indirilmiş sayılır; Chrome dosyanın silindiğini bildirirse kayıt geçmişten düşer.** Chrome bunu indirme listesindeki kayıt için bildirir (listeye bakıldıktan birkaç saniye sonra); kayıt Chrome’un indirme listesinden de silinmişse bildirim gelmez ve evrak indirilmiş sayılmaya devam eder, böylece “ (1)” kopyası oluşmaz. Seçilen bir klasöre indirilmiş evraklar Chrome indirme klasöründe indirilmiş sayılmaz. Bilinmeyen durumlarda eklenti penceresindeki **Bu dava dosyasının indirme geçmişini sıfırla** ya da [klasörle eşitleme](#önceki-indirme-klasörüyle-eşitleme) kullanılır.
 
 Eklenti penceresindeki **Kalanları indir** düğmesi ve “… daha önce indirilmiş” satırı da aynı ölçüye göre gösterilir: seçilen klasörde pencere açılınca klasördeki dosyalar sayılır (çok sayfalı dosyalarda **Tüm sayfaları say** ile bütün liste okunduktan sonra); indirme yapılacak yerde dava dosyasından hiçbir evrak yoksa düğme **Tümünü indir** olarak görünür.
 
@@ -950,7 +954,7 @@ Proje derleme adımı gerektirmez; Chrome Manifest V3 ve sade JavaScript ile yaz
 │   ├── merge/             Dava dosyasının birleşik PDF’ini oluşturma sayfası
 │   ├── log/               İşlem kaydının tamamını gösteren sayfa
 │   ├── index/             Dava dizini sayfası: dizin.html’i seçilen klasörden okuyup yalıtılmış çerçevede (frame.html), HTML evrakları betiksiz ve bağlantısız (document-view.js) gösterir
-│   ├── cases/             Daha önce indirilen davalar sayfası
+│   ├── cases/             İndirilen davalar sayfası
 │   ├── watch/             Dava takibi ve dava listesi sayfası
 │   ├── hidden/            Dosya gizliliği sayfası (dava dosyalarının portal üzerinden gizlenmesi ve gizliliğin kaldırılması)
 │   ├── about/             Hakkında sayfası, güncelleme denetimi ve paketteki belgelerin görüntüleyicisi
@@ -985,7 +989,7 @@ Proje derleme adımı gerektirmez; Chrome Manifest V3 ve sade JavaScript ile yaz
                            (LICENSE ve dört belge pakete de girer; Hakkında sayfasında gösterilir)
 ```
 
-Gereksinim: Node.js 20.12 veya üzeri, uçtan uca testler için Google Chrome.
+Gereksinim: Node.js 24.7 veya üzeri (testlerdeki ML-KEM için), uçtan uca testler için Google Chrome.
 
 ```bash
 # Birim testleri

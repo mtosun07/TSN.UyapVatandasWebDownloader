@@ -2,7 +2,7 @@
 name: Hata bildirimi
 about: Beklendiği gibi çalışmayan bir durumu bildirin
 title: ""
-labels: hata
+labels: bug
 ---
 
 <!--
@@ -10,7 +10,7 @@ Lütfen ad, T.C. kimlik numarası, dosya numarası, taraf bilgisi veya evrak iç
 Ekran görüntülerinde bu bilgileri karartın. Çerez, parola veya HAR dosyası asla paylaşmayın.
 -->
 
-**Kâtip sürümü:** (eklenti penceresinin üstünde yazar, örn. v1.0)
+**Kâtip sürümü:** (eklenti penceresinin üstünde yazar, örn. v2.0)
 **Chrome sürümü:** (chrome://version)
 **İşletim sistemi:**
 

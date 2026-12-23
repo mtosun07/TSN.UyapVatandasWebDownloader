@@ -2,7 +2,7 @@
 name: Öneri
 about: Yeni bir özellik veya iyileştirme önerin
 title: ""
-labels: öneri
+labels: enhancement
 ---
 
 ### Hangi sorunu çözüyor?
