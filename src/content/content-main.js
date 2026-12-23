@@ -9,6 +9,8 @@
 
   const {
     DEFAULT_SETTINGS,
+    SESSION_REFRESH,
+    STORAGE_RETRY,
     STORAGE_KEYS,
     LIMITS,
     PORT_NAMES,
@@ -16,6 +18,11 @@
     RUN_STATUS,
     PORTAL_STATUS,
     DOWNLOAD_MODE,
+    CASE_OUTPUT_STEPS,
+    mergeOptionsOf,
+    runSettingsText,
+    mergesDocuments,
+    convertsFiles,
     sanitizeSettings,
     AGREEMENT_REQUIRED_MESSAGE,
     isAgreementAccepted,
@@ -27,24 +34,180 @@
     SHORTENING_MODES,
     createRealFolderIndex,
     selectRecentOnlyItems,
+    attachmentGapOf,
+    attachmentsNotShown,
     buildEvrakIdentityKey,
+    stripFolderCount,
     finalizeRelativeFilename,
+    globalNoFromServerName,
+    GLOBAL_NO_PLACEHOLDER,
+    needsContentTypeCheck,
+    describeIndexDocuments,
     buildCaseSignature,
+    formatCaseFolderName,
     sha256Hex,
-    sleep,
-    isPortalBusy,
+    InPageOverlayPill
+  } = ns;
+  const { resolveContentExtension, mimeForExtension } = ns.fileType;
+  const { refreshRecord, selection: selectionLib, caseQueue, caseWatch } = ns;
+  // Everything about the portal's page goes through these modules (src/portal/); this file only
+  // decides what is done and in which order.
+  const { bridge, caseList, caseTabs, caseWindow, compat, documentTree, navigation, pageState, query: portalQuery, hearings: portalHearings, hiding } = ns.portal;
+  // Times the list of hidden cases is tried at the end of a check (the page may reload on the way)
+  const { sleep } = ns.portal.dom;
+  const { isPortalBusy } = ns.portal.loading;
+  const { selectItemAndClickSave } = ns.portal.saveDocument;
+  const { classifyErrorPage, documentErrorText, ERROR_PAGE_KIND } = ns.portal.errorPage;
+  const {
     inspectPortalState,
+    inspectPortalStateSettled,
     activateEvrakTab,
     expandAllFoldersOnCurrentPage,
     navigateToPage,
-    collectPageItems,
-    findCaseContainer,
-    findEvrakTabState,
-    findDocumentTreeRoot,
-    cleanupSecondaryOverlays,
-    selectItemAndClickSave,
-    InPageOverlayPill
-  } = ns;
+    openAttachmentsOf,
+    mainDocumentCount
+  } = documentTree;
+
+  /** Error pages in a row (not a session end) after which the download is paused. */
+  const ERROR_PAGE_STREAK_LIMIT = 3;
+  // Hiding: the background decides when the answer to the portal's question is too late (5 min);
+  // this is only the longest the UYAP tab waits should the background not answer.
+  const HIDE_CONSENT_MS = 6 * 60 * 1000;
+  // How long a document being written into the chosen folder may take before the run pauses
+  const WRITER_WAIT_MS = 10 * 60 * 1000;
+
+  /** Text of a data: URL (UTF-8); null if it cannot be read. */
+  function dataUrlText(dataUrl) {
+    try {
+      const str = String(dataUrl || '');
+      const comma = str.indexOf(',');
+      if (comma < 0) return null;
+      const meta = str.slice(0, comma);
+      const payload = str.slice(comma + 1);
+      if (/;base64/i.test(meta)) {
+        const bin = atob(payload);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder('utf-8').decode(bytes);
+      }
+      return decodeURIComponent(payload);
+    } catch {
+      return null;
+    }
+  }
+
+  const isDataUrl = (u) => typeof u === 'string' && u.startsWith('data:');
+
+  /** Where a document may come from: the portal, what its page made (blob:), or the bytes themselves (data:). */
+  function isPortalDocumentUrl(u) {
+    if (isDataUrl(u)) return true;
+    try {
+      return typeof u === 'string' && u !== '' && new URL(u, location.href).origin === location.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The portal's click menu answered an entry with a document whose global evrak no is already saved
+   * (the menu can stay attached to another row with the same name and date): no copy is written, the
+   * entry fails and is tried again. With the double-click download, which names the entry itself,
+   * the same answer means the entry's own file is already there (see _downloadSingleItemOnce).
+   */
+  function wrongDocumentError(existingName, { existingDownloadId = null, globalNo = '' } = {}) {
+    const err = new Error(
+      `UYAP bu satır için başka bir satırın evrakını gönderdi (klasörde zaten bulunan “${existingName}”); kopya yazılmadı, evrak yeniden denenecek.`
+    );
+    err.code = 'WRONG_DOCUMENT';
+    err.existingName = existingName;
+    err.existingDownloadId = existingDownloadId;
+    err.globalNo = globalNo;
+    return err;
+  }
+
+  /**
+   * The portal's click menu answered an attachment with the document another attachment of the same
+   * name ("Ek 1" of another main document) already brought in this run: nothing is written, the
+   * entry fails and is tried again; it is never saved as this attachment.
+   */
+  /** FNV-1a digest of a text (8 hex digits); used only to compare two values in memory. */
+  function shortDigest(text) {
+    let h = 0x811c9dc5;
+    const s = String(text || '');
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16).padStart(8, '0');
+  }
+
+  function wrongAttachmentError(globalNo) {
+    const err = new Error(
+      `UYAP bu ek için başka bir evrakın aynı adlı ekini (evrak no ${globalNo || '?'}) gönderdi; dosya yazılmadı, ek yeniden denenecek. Portal çift tıklama indirmesine izin vermediğinde “Kaydet” menüsü aynı adlı başka bir satırda kalabiliyor.`
+    );
+    err.code = 'WRONG_DOCUMENT';
+    err.attachment = true;
+    err.globalNo = globalNo;
+    return err;
+  }
+
+  // Outcome of a document UYAP sent without an extension (see _resolveTypedRelPath).
+  const TYPE_CHECK = Object.freeze({ FOUND: 'found', NOT_FOUND: 'notFound', FAILED: 'failed' });
+
+  /**
+   * Where an entry stands in the tree: its evrak id, whether it is a main document or an attachment
+   * (and of which main document, at which position) and its folder. UYAP lists the same evrak in
+   * several places (a main document in one folder, an attachment of other documents, an entry of
+   * "Son 20 Evrak"); each place is a document of its own. Only the same place seen twice (the same
+   * entry repeated, e.g. on another page) is a duplicate. The order of entries with the same date
+   * changes each time the case is opened, so "the first one seen" must never decide what is kept.
+   */
+  function treePositionKey(item) {
+    const folders = (Array.isArray(item.folderSegments) ? item.folderSegments : [])
+      .map((seg) => stripFolderCount(seg))
+      .join('/');
+    const place = item.isAttachment
+      ? `A:${item.parentEvrakId || item.parentRef || ''}:${Number(item.attachmentIndex) || 0}`
+      : 'M';
+    return `${item.inMemoryEvrakId}|${place}|${folders}`;
+  }
+
+  /** Global evrak no the tree tells for an entry: its own (main document) or its main document's. */
+  function knownGlobalNo(item) {
+    return String((item && (item.isAttachment ? item.parentGlobalNo : item.globalNo)) || '');
+  }
+
+  // Name of the file the details are written to (generated-files.js → GENERATED_NAMES.CASE_DETAILS).
+  const CASE_DETAILS_FILE = 'dosya_ayrinti_bilgileri.txt';
+
+  // What happened to each document of the last full run (item.runOutcome); kept in memory only.
+  // NOT_SELECTED: left out by a selective download or "only new documents" (never downloaded).
+  const RUN_OUTCOME = Object.freeze({
+    DOWNLOADED: 'downloaded',
+    SKIPPED: 'skipped',
+    FAILED: 'failed',
+    NOT_SELECTED: 'notSelected'
+  });
+  // What a run downloads: every document, the ones chosen on the selection page, or the new ones.
+  const RUN_MODE = Object.freeze({ ALL: 'all', SELECTION: 'selection', NEW: 'new' });
+  // Toolbar badge colour for "new documents since the last download".
+  const NEW_BADGE_COLOR = '#2563eb';
+
+  /** Documents in a row whose attachments the portal does not open, after which no more are tried. */
+  const ATTACHMENT_FAILURE_STREAK_LIMIT = 3;
+
+  /** "A, B, C ve 4 evrak daha" */
+  function listLabels(items, max = 12) {
+    const labels = items.slice(0, max).map((it) => it.label);
+    return labels.join(', ') + (items.length > max ? ` ve ${items.length - max} evrak daha` : '');
+  }
+
+  /** Thrown out of the download loop at a safe point when the page is to be reloaded. */
+  function refreshSignal() {
+    const err = new Error('Sayfa yenileme ayarı gereği sayfa yenilenecek.');
+    err.code = 'SESSION_REFRESH';
+    return err;
+  }
 
   class AsyncMutex {
     constructor() {
@@ -72,6 +235,30 @@
       }
     }
   }
+
+  /** Settings a running (or paused) download takes over at once; the others wait for the next run. */
+  // The list of cases: the yargı türü read first (the form then tells which ones it offers),
+  // and those of the portal known when the form cannot be read. Names as the form shows them.
+  const { QUERY } = ns.portal.definitions;
+  const { LIST_LIMIT_WARNING } = ns;
+  const DEFAULT_LIST_KEYS = Object.freeze([...Object.keys(QUERY.TYPE_NAMES).filter((k) => /^\d+$/.test(k)), 'danistay']);
+  const FIRST_LIST_KEY = DEFAULT_LIST_KEYS[0];
+  const typeNameOf = (key) => QUERY.TYPE_NAMES[key] || `Yargı türü ${key}`;
+
+  const LIVE_SETTING_KEYS = Object.freeze(['maxConcurrency', 'delayMs', 'showInPageOverlay', 'pageRefresh']);
+
+  /** A document whose saving takes longer than this has its phases written to the log. */
+  const SLOW_ITEM_MS = 20000;
+
+  /** Kâtip's additions to the portal are told of a changed state at most this often. */
+  const ADDITIONS_SHOW_MS = 3000;
+
+  /**
+   * So many downloads begun since the user pressed a button show that Chrome lets the portal start
+   * several (the first one after a press needs no permission).
+   */
+  const MULTI_DOWNLOAD_KNOWN = 2;
+  const MULTI_DOWNLOAD_TEXT = 'Evrakın indirilmesi başlamadı. Chrome, adres çubuğunun yanında bu sitenin birden çok dosya indirmesi için izin soruyor olabilir. Soruda “İzin ver” seçildikten sonra “Devam et” düğmesine basılmalıdır; bekleyen evrak yeniden denenir.';
 
   class UyapContentController {
     constructor() {
@@ -106,18 +293,65 @@
       };
 
       this.currentActionText = '';
-      this.pauseReason = ''; // '' | 'USER' | 'SESSION_EXPIRED' | 'PORTAL'
+      this.downloadsSincePress = 0;
+      this.pauseReason = ''; // '' | 'USER' | 'SESSION_EXPIRED' | 'SESSION_MAYBE' | 'PORTAL' | 'ERROR_STREAK'
+      this.errorPageStreak = 0; // error pages (not a session end) in a row
+      this.errorStreakGuardOff = false; // “Sonraki evrakları dene” chosen in this run
+      this.deniedGuardOff = false; // the same, chosen when UYAP refused access
+      this.streakDecision = ''; // answer to the error-streak (or refused access) pause: 'retry' | 'skip'
       this.sessionCheckpoint = null; // { pausedAt, completedCount, totalCount, reason } (no PII)
       this.warningBanner = '';
       this.lastError = '';
       this.recentLogs = [];
+      this.fullLog = []; // every line since the page opened, oldest first (memory only)
+      this.fullLogDropped = 0;
+      // Lines not yet handed to the log of the browser session (session-log.js)
+      this.unsentLog = [];
+      this.logSentAt = 0;
+      this.logTimer = null;
+      // Parts of the portal's page told as not found, with the time of the last line about each
+      this.mismatchAt = new Map();
       this.failedItems = []; // In-memory descriptors for retry (never persisted to disk)
+      // Documents UYAP sent without an extension in this run: { label, outcome, ext, typeLabel, error }
+      this.typeChecks = [];
+      this.pdfCopies = [];
+      // SHA-256 of the files saved for each document in this run (for archives that repeat them)
+      this.docHashes = new Map();
+      this.archiveApprovals = [];
+      // Every planned document of the last full run (in memory; used again by "retry failed") and the
+      // summary shown when it has finished (counts, size, case index and integrity report).
+      this.lastRunItems = null;
+      // Parties read from Taraf Bilgileri and details read from Dosya Ayrıntı Bilgileri for the case
+      // outputs; memory only, never stored.
+      this.lastParties = null;
+      this.lastCaseDetails = null;
+      this.runBytes = 0;
+      this.runDownloadVia = '';
+      this.finishSummary = null;
+
+      // Keeping the session alive (SESSION_REFRESH): the query the case was opened from (seen when
+      // the user pressed the query button; memory only), how many times this run reloaded the page,
+      // and how many document entries each page of the tree held when it was read.
+      this.lastQuery = null;
+      this.refreshCount = 0;
+      this.refreshEnabled = false;
+      this.refreshRequested = false;
+      this.pageFileCounts = new Map();
+      // Documents settled since this page was loaded: a reloaded page downloads at least one before
+      // it may be reloaded again (no reload loop when finding the case takes long).
+      this.settledSinceLoad = 0;
 
       this.abortController = null;
       this.pauseResolvers = [];
       // Long paths: what the user is asked while the run waits, and the callback for the answer
       this.namingDecision = null;
       this.namingChoiceResolver = null;
+      // A case without a download history whose folder needs a look before the download:
+      // what the user is asked, the callback for the answer, and whether the files found in the
+      // chosen folder are skipped even with "Daha önce indirilen evrakları atla" off
+      this.preCheck = null;
+      this.preCheckResolver = null;
+      this.forceSkipExisting = false;
       this.uiMutex = new AsyncMutex();
 
       // Active download waiters keyed by triggerToken
@@ -128,11 +362,56 @@
       this.writeTarget = null; // null: Chrome download folder | 'root' | 'sync'
       this.sessionSeenEvrakIds = new Set();
       this.sessionCompletedHashes = new Set();
+      // Documents of the current run found in the chosen folder (see _folderPresenceSet).
+      this.folderPresence = null;
 
-      // MAIN-world bridge communication
-      this.bridgeNonce = '';
-      this.bridgePendingReplies = new Map();
-      this.bridgeMarkerCounter = 0;
+      // Selective download and new documents: what this run downloads (RUN_MODE; with a
+      // selection, the identities chosen — memory only, and in the session refresh record), the new
+      // documents of the open case ({ baseline, at, count, exact }), the identities of the last
+      // folder-sync listing (kept as "known" when the sync is applied) and the last automatic check.
+      this.runMode = RUN_MODE.ALL;
+      this.runSelection = null;
+      this.newInfo = null;
+      this.lastManifestHashes = null;
+      this.autoCheckSignature = '';
+      this.autoCheckTimer = null;
+      this.badgeText = '';
+
+      // Queue of cases: its record as last answered by the background and whether this tab
+      // runs it; the case of it this page works on ({ h, action, decision, merge, opened } —
+      // action: how the case was left early); work between cases; waiting for the case's merge page
+      // (and whether that page has taken what it needs); the result list on screen; why the last
+      // run failed.
+      this.queue = null;
+      this.queueIsMine = false;
+      this.queueRun = null;
+      this.queueWaiting = false;
+      this.queueMergeWait = false;
+      this.mergeJobTaken = false;
+      this.caseList = null;
+      this.lastErrorCode = '';
+
+      // Hearings: the step of a hearings run under way, and how long other work is refused (see
+      // hearingStep). Nothing found is kept here: the hearings page holds it.
+      this.hearingLeaseUntil = 0;
+      this.hearingStepController = null;
+
+      // Watching cases: the check running in this page ({ controller, id, lists: queries
+      // whose list was read in it }); the question of the session start being shown; the notices.
+      this.watchRun = null;
+      this.watchAsking = false;
+      this.watchNotice = ns.createWatchNotice();
+      // Identities read by the last full scan of the open case (scanAllPagesPreStart), and the
+      // attachments of its main documents (selection.attachmentsOf)
+      this.lastScanHashes = null;
+      this.lastScanAttachments = null;
+      // The count of all pages (“Tüm sayfaları say”): { caseHash, totalPages, pages: page → signature,
+      // items, summary }. Memory only; let go when it no longer holds (selection.fullScanHolds)
+      this.fullScan = null;
+      // What the last full reading of the open case's tree found, row by row (the Evrak tab's
+      // additions): { caseHash, totalPages, mains (main documents per page), byRef: page|place →
+      // { base, h } } — base: the identity made from the row alone, h: the one the whole list gave it
+      this.treeKnown = null;
 
       // Background keepalive port
       this.bgPort = null;
@@ -149,10 +428,21 @@
           }
           this.resumeBatch();
         },
-        onStop: () => this.stopBatch()
+        onStop: () => this.stopBatch(),
+        onOpenIndex: () => {
+          const fs = this.finishSummary;
+          const id = fs && fs.outputs ? fs.outputs.indexDownloadId : null;
+          this._sendBgMessage(MSG.OPEN_INDEX_PAGE, fs && fs.target === 'downloads'
+            ? { caseHash: this.caseHash, showDownload: Number.isInteger(id) ? id : 0 }
+            : { caseHash: this.caseHash, active: true }).catch(() => null);
+        }
       });
 
-      this._setupMainBridgeListener();
+      bridge.init({
+        requestNonce: () => this._sendBgMessage(MSG.PREPARE_MAIN_BRIDGE),
+        warn: (text) => this._log('warn', text)
+      });
+      compat.onMismatch((entry) => this._logMismatch(entry));
       this.settingsReady = this._loadInitialSettings();
       // Every wait of the extension in this tab goes through the background wake service.
       this.wakeCallbacks = new Map();
@@ -162,11 +452,35 @@
       chrome.storage.onChanged.addListener((changes, area) => {
         const change = area === 'local' ? changes[STORAGE_KEYS.SETTINGS] : null;
         if (change && change.newValue) {
-          this.settings = sanitizeSettings(change.newValue);
+          this.settings = this._settingsForRun(sanitizeSettings(change.newValue));
           this._emitStateUpdate();
         }
       });
       this._setupRuntimeListeners();
+      pageState.watchFailedRequests();
+      window.addEventListener('pagehide', () => this._sendLog());
+      document.addEventListener('visibilitychange', () => { if (document.hidden) this._sendLog(); });
+      // The query the user makes last (button and form values); memory only.
+      portalQuery.watchQueries((query) => { this.lastQuery = query; });
+      // New documents are looked for when a case window opens (no clicks; see _scheduleAutoCheck).
+      this._setupAutoCheck();
+      // Kâtip's additions to the portal's pages, when the user chose them
+      this._setupPortalAdditions();
+      // A page reloaded by Kâtip to keep the session alive finds its way back to the case and goes on.
+      // A page reloaded for the next case of a queue opens that case.
+      this.settingsReady
+        .then(() => this._resumeIfRefreshed())
+        .catch(() => {})
+        .then(() => this._continueQueue())
+        .catch((err) => this._log('error', `Dava kuyruğu sürdürülemedi: ${(err && err.message) || err}`))
+        // A case being opened for a folder sync (the portal's menu reloaded the page on the way)
+        .then(() => this._continueSyncOpen())
+        .catch(() => false)
+        // Hiding cases asked for on the extension's pages (the portal's menu reloaded the page on the way)
+        .then((opening) => (opening ? true : this._continueHideJob()))
+        .catch(() => false)
+        .then((busy) => (busy ? null : this._continueWatch()))
+        .catch((err) => this._log('error', `Dava takibi sürdürülemedi: ${(err && err.message) || err}`, { general: true }));
     }
 
     async _loadInitialSettings() {
@@ -177,63 +491,6 @@
         }
       } catch {
         // Keep defaults
-      }
-    }
-
-    _setupMainBridgeListener() {
-      window.addEventListener('message', (event) => {
-        if (event.source !== window || !event.data || event.data.__uyapBridgeDir !== 'FROM_MAIN') {
-          return;
-        }
-        if (!this.bridgeNonce || event.data.nonce !== this.bridgeNonce) {
-          return;
-        }
-        const resolver = this.bridgePendingReplies.get(event.data.reqId);
-        if (resolver) {
-          this.bridgePendingReplies.delete(event.data.reqId);
-          resolver(event.data.result);
-        }
-      });
-    }
-
-    _callMainBridge(action, payload = {}, timeoutMs = 4000) {
-      if (!this.bridgeNonce) {
-        return Promise.resolve({ ok: false, error: 'Bridge not initialized' });
-      }
-      const reqId = `${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-      return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          this.bridgePendingReplies.delete(reqId);
-          resolve({ ok: false, error: 'Bridge timeout' });
-        }, timeoutMs);
-
-        this.bridgePendingReplies.set(reqId, (res) => {
-          clearTimeout(timer);
-          resolve(res || { ok: false });
-        });
-
-        window.postMessage(
-          {
-            __uyapBridgeDir: 'TO_MAIN',
-            nonce: this.bridgeNonce,
-            reqId,
-            action,
-            payload
-          },
-          window.location.origin === 'null' ? '*' : window.location.origin
-        );
-      });
-    }
-
-    async _triggerMainWorldClick(el) {
-      if (!el || !this.bridgeNonce) return;
-      const markerAttr = 'data-uyap-dl-click-target';
-      const markerVal = `t_${(this.bridgeMarkerCounter += 1)}`;
-      el.setAttribute(markerAttr, markerVal);
-      try {
-        await this._callMainBridge('JQUERY_CLICK', { markerAttr, markerVal }, 2000);
-      } finally {
-        el.removeAttribute(markerAttr);
       }
     }
 
@@ -259,7 +516,7 @@
             this.heartbeatTimer = null;
           }
           // Reconnect automatically if batch is still active
-          if (this._isRunActive()) {
+          if (this._isRunActive() || this._hearingsRunning()) {
             setTimeout(() => this._ensureBackgroundPort(), 500);
           }
         });
@@ -355,7 +612,8 @@
       }
     }
 
-    _log(level, text) {
+    /** @param {{ general?: boolean }} [opts] general: a line of the queue, not of the case open now */
+    _log(level, text, { general = false } = {}) {
       const entry = {
         ts: Date.now(),
         level,
@@ -365,9 +623,457 @@
       if (this.recentLogs.length > LIMITS.MAX_RECENT_LOGS) {
         this.recentLogs.length = LIMITS.MAX_RECENT_LOGS;
       }
+      this.fullLog.push(entry);
+      if (this.fullLog.length > LIMITS.MAX_FULL_LOG) {
+        const drop = this.fullLog.length - LIMITS.MAX_FULL_LOG + 1000;
+        this.fullLog.splice(0, drop);
+        this.fullLogDropped += drop;
+      }
+      this.unsentLog.push({ ...entry, c: general ? '' : (this.caseInfo && this.caseInfo.title) || '' });
+      // Told at once when it matters (the page may go away), otherwise at most once a second. In a
+      // hidden tab at once as well: Chrome may hold its timers back for a minute.
+      if (level === 'error' || level === 'warn' || document.hidden || Date.now() - this.logSentAt > 1000) this._sendLog();
+      else if (!this.logTimer) this.logTimer = setTimeout(() => this._sendLog(), 1000);
+      if (!general) this._scheduleCaseLogSave(level);
+    }
+
+    /**
+     * While a run writes into the chosen folder, the case's log.txt is brought up to date every 30
+     * seconds, and a few seconds after a warning or an error: the log of the browser session is in
+     * memory only and is gone if the extension goes down. (In Chrome's download folder every writing
+     * is a file of its own: written at the end and at a pause, as before.)
+     */
+    _scheduleCaseLogSave(level) {
+      if (!this.caseLogTitle || !this.writeTarget || !this._isRunActive()) return;
+      const urgent = level === 'warn' || level === 'error';
+      if (this.caseLogTimer && (!urgent || this.caseLogTimerUrgent)) return;
+      clearTimeout(this.caseLogTimer);
+      this.caseLogTimerUrgent = urgent;
+      this.caseLogTimer = setTimeout(() => {
+        this.caseLogTimer = null;
+        this._saveCaseLog();
+      }, urgent ? 2000 : 30000);
+    }
+
+    /** The page is reloaded for every case of a queue: the background keeps the log of them all. */
+    _sendLog() {
+      clearTimeout(this.logTimer);
+      this.logTimer = null;
+      if (!this.unsentLog.length) return;
+      const entries = this.unsentLog.splice(0);
+      this.logSentAt = Date.now();
+      try {
+        chrome.runtime.sendMessage({ type: MSG.APPEND_LOG, entries }).catch(() => {});
+      } catch {
+        // The extension was reloaded: this page is no longer its own
+      }
+    }
+
+    /**
+     * The case's log goes into its folder from now on (or no longer, by the settings): log.txt in the
+     * chosen folder, a file of its own for this run in Chrome's download folder. Nothing waits for
+     * the writing: the background does it, one after another, also when this page is gone.
+     * @param {object[]} items planned entries: they tell the case folder
+     */
+    _beginCaseLog(items, { resumed = false } = {}) {
+      const title = (this.caseInfo && this.caseInfo.title) || '';
+      const names = this._caseFolderNamesOf(items || []);
+      const on = this.settings.saveCaseLog && names;
+      this.caseLogTitle = on ? title : '';
+      this.caseLogFailed = false;
+      this.caseLogOthersTold = false;
+      if (!title) return;
+      if (!on) {
+        this._sendBgMessage(MSG.SAVE_CASE_LOG, { file: { title, stop: true } }).catch(() => {});
+        return;
+      }
+      const where = this.writeTarget
+        ? { key: this.writeTarget }
+        // Every writing is a download of its own there: the first one is at the end (or at a pause).
+        : { downloads: true, rootFolderName: names.rootFolderName, later: true };
+      this._saveCaseLog({ ...where, caseFolderName: names.caseFolderName, since: this.runLogSince || 0, resumed });
+    }
+
+    /** The lines since the last time are written; what cannot be written now waits. */
+    async _saveCaseLog(where = {}) {
+      if (!this.caseLogTitle) return;
+      this._sendLog();
+      const resp = await this._sendBgMessage(MSG.SAVE_CASE_LOG, { file: { ...where, title: this.caseLogTitle, until: Date.now() } })
+        .catch((err) => ({ ok: false, error: (err && err.message) || String(err) }));
+      if (resp && Array.isArray(resp.others) && resp.others.length && !this.caseLogOthersTold) {
+        this.caseLogOthersTold = true;
+        const list = resp.others.map((o) => `${o.name} (${o.owner ? `“${o.owner}” davasının kaydı` : 'Kâtip’in oluşturmadığı bir dosya'})`).join(', ');
+        this._log('warn', `Dava klasöründe bu davaya ait olmayan işlem kaydı dosyası var: ${list}. Dosyaya dokunulmadı; bu davanın kaydı ${resp.name} dosyasına yazılıyor.`);
+      }
+      if ((!resp || !resp.ok) && !this.caseLogFailed) {
+        this.caseLogFailed = true;
+        this._log('warn', `İşlem kaydı dava klasörüne yazılamadı: ${(resp && resp.error) || 'bilinmeyen hata'} Yazılamayan satırlar bir sonraki yazmada eklenir; işlem kaydı sayfasında da durur.`);
+      }
+    }
+
+    _logRunSettings() {
+      this._log('info', `Bu indirmede uygulanan ayarlar${this.queueRun ? ' (kuyruğun başladığı ayarlar)' : ''}: ${runSettingsText(this.settings, Boolean(this.writeTarget))}.`);
+    }
+
+    /**
+     * Writes down what the portal shows when something went wrong: the kinds of error the portal
+     * gives are learned from it. At most once in 20 seconds.
+     */
+    _logPageState(why) {
+      const now = Date.now();
+      if (now - (this.pageStateAt || 0) < 20000) return;
+      this.pageStateAt = now;
+      let page = '';
+      try {
+        page = pageState.describePage();
+      } catch (err) {
+        page = `okunamadı (${(err && err.message) || err})`;
+      }
+      const failed = pageState.recentFailedRequests(120000).slice(-6).map((f) => `${f.path} → ${f.status}`);
+      this._log('warn', `Portalın o andaki durumu (${why}): ${page}${failed.length ? `; hata veren istekler: ${failed.join(', ')}` : ''}.`);
+      this._checkPortalParts();
+    }
+
+    /** Writes down what the screens on view do not hold although Kâtip needs it. */
+    _checkPortalParts() {
+      try {
+        compat.check().forEach((entry) => this._logMismatch(entry));
+      } catch (err) {
+        this._log('warn', `UYAP sayfasının yapısı denetlenemedi: ${(err && err.message) || err}`, { general: true });
+      }
+    }
+
+    /**
+     * A part of the portal's page that was not found. The line names the screen and the part only,
+     * without the case; the same part is told once in ten minutes.
+     */
+    _logMismatch(entry) {
+      const key = `${entry.screen}|${entry.part}`;
+      const now = Date.now();
+      if (now - (this.mismatchAt.get(key) || -Infinity) < 600000) return;
+      this.mismatchAt.set(key, now);
+      this._log('warn', compat.mismatchText(entry), { general: true });
+    }
+
+    /*
+     * Kâtip's additions to the portal (src/portal/additions.js, content/portal-items.js): made only
+     * after the agreement was accepted and while the user's choice has them on for the screen
+     * (shared/portal-additions.js); taken away at once when the choice is turned off. A place not found
+     * is told once in the log; the portal goes on working.
+     */
+    _setupPortalAdditions() {
+      const pa = ns.portalAdditions;
+      if (!pa || !ns.portal.additions || !ns.portalItems) return;
+      let prefs = pa.normalize(null);
+      let accepted = false;
+      this.portalItems = ns.portalItems.create(this._portalItemsEnv());
+      const keeper = ns.portal.additions.keepOnPage({
+        // The Evrak tab's additions stay away while a work of Kâtip runs in this tab (it walks the
+        // tree); they come back when it ends (_emitStateUpdate)
+        isOn: (screen) => accepted && pa.isOn(prefs, screen) && !(screen === 'evrak' && this._katipBusy()),
+        build: this.portalItems.build,
+        onMissing: (entry) => this._log('warn', ns.portal.additions.missingText(entry, null), { general: true })
+      });
+      this.portalKeeper = keeper;
+      const apply = () => {
+        if (accepted && pa.anyOn(prefs)) {
+          if (keeper.running) keeper.reconcile();
+          else keeper.start();
+        } else {
+          keeper.stop();
+          keeper.clear();
+        }
+      };
+      const load = async () => {
+        const got = await chrome.storage.local.get(STORAGE_KEYS.PORTAL_ADDITIONS).catch(() => ({}));
+        prefs = pa.normalize(got && got[STORAGE_KEYS.PORTAL_ADDITIONS]);
+        accepted = isAgreementAccepted(await readAgreementRecord());
+        apply();
+      };
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local' && (changes[STORAGE_KEYS.PORTAL_ADDITIONS] || changes[STORAGE_KEYS.AGREEMENT])) load().catch(() => {});
+      });
+      load().catch(() => {});
+    }
+
+    /** What Kâtip's additions may ask and do (content/portal-items.js): only what Kâtip already does. */
+    _portalItemsEnv() {
+      let countsAt = 0;
+      let countsCache = null;
+      const counts = async (hs = []) => {
+        if (!hs.length && countsCache && Date.now() - countsAt < 15000) return countsCache;
+        const resp = await this._sendBgMessage(MSG.PORTAL_COUNTS, { hs, docs: [] });
+        if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'Kâtip’ten yanıt alınamadı.');
+        if (!hs.length) { countsCache = resp; countsAt = Date.now(); }
+        return resp;
+      };
+      const openPage = (page, { caseHash = '', hash = '', draft = null } = {}) =>
+        this._sendBgMessage(MSG.PORTAL_OPEN_PAGE, draft ? { page, caseHash, hash, draft } : { page, caseHash, hash }).catch(() => null);
+
+      // The states of the rows of the result list: asked together (one message for the rows drawn),
+      // kept a few seconds
+      const rowCache = new Map();
+      const waiting = new Map();
+      let flushTimer = null;
+      const flush = async () => {
+        flushTimer = null;
+        const batch = new Map(waiting);
+        waiting.clear();
+        const resp = await counts([...batch.keys()]).catch(() => null);
+        for (const [h, done] of batch) {
+          const c = resp && resp.cases ? resp.cases[h] || null : null;
+          if (c) rowCache.set(h, { at: Date.now(), c });
+          for (const fn of done) fn(c);
+        }
+      };
+      const rowCounts = (h) => {
+        const hit = rowCache.get(h);
+        if (hit && Date.now() - hit.at < 5000) return Promise.resolve(hit.c);
+        return new Promise((resolve) => {
+          waiting.set(h, [...(waiting.get(h) || []), resolve]);
+          if (!flushTimer) flushTimer = setTimeout(flush, 60);
+        });
+      };
+      const busyNow = () => this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || Boolean(this.watchRun) ||
+        this._hearingsRunning() || Boolean(this.queueRun || this.queueWaiting || this.queueMergeWait);
+      const listMenu = () => (portalQuery.isDanistayQueryPage() ? 'danistay' : 'dosya');
+      // The query the list on screen was made with (the queue and the watch open its cases with it)
+      const listQuery = () => {
+        const menu = listMenu();
+        const q = this.lastQuery && this.lastQuery.menu === menu ? this.lastQuery : portalQuery.readVisibleQueryForm();
+        if (!portalQuery.isValidQuery(q)) throw new Error('Dava listesinin hangi sorguyla açıldığı anlaşılamadı. Sorgu yeniden yapılmalıdır.');
+        return q;
+      };
+      // A row's case window is opened by the portal's own “Dosya Görüntüle” (as the queue opens a case)
+      const openRowCase = async (row, anchor) => {
+        if (!caseList.openListRow(anchor)) throw new Error('Satırın “Dosya Görüntüle” düğmesi bulunamadı.');
+        const until = Date.now() + 20000;
+        while (Date.now() < until) {
+          await sleep(300);
+          const info = caseWindow.openCaseInfo();
+          if (info && info.title && (await sha256Hex(buildCaseSignature(info.title))) === row.h) return;
+        }
+        throw new Error('Dava dosyası penceresi açılamadı; dava portalda açıldıktan sonra yeniden denenebilir.');
+      };
+
+      const env = {
+        gone: () => {
+          try {
+            return !(chrome.runtime && chrome.runtime.id);
+          } catch {
+            return true;
+          }
+        },
+        openPage,
+        rowCounts,
+        forget: (hs) => { for (const h of hs || []) rowCache.delete(h); },
+        listInfo: () => ({ menu: listMenu(), busy: busyNow() }),
+        rowCase: async (anchor) => {
+          const r = caseList.caseOfListRow(anchor);
+          if (!r || !r.title) return null;
+          return { ...r, h: await sha256Hex(buildCaseSignature(r.title)) };
+        },
+        listAct: (name, rows, anchor) => this._portalListAct(env, { name, rows, anchor, listQuery, openRowCase, busyNow }),
+        // The Evrak tab: its rows as Kâtip knows them, what is done with the chosen documents
+        evrakRows: () => this._evrakRowsNow(),
+        evrakDocOf: async (anchor) => {
+          const rows = await this._evrakRowsNow();
+          return rows ? rows.byEl.get(anchor) || null : null;
+        },
+        evrakInfo: () => ({ busy: busyNow() }),
+        evrakAct: (name, docs, caseHash) => this._portalEvrakAct(name, docs, caseHash),
+        onPortalTab: (fn) => ns.portal.additions.onCaseTabClick(fn),
+        // A row of Duruşma Sorgulama: the calendar file is saved by the Duruşmalar page (its way of
+        // saving), the reminder is made on the Hatırlatıcılar page; the hearing goes there in memory
+        hearingAct: async (name, anchor) => {
+          if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
+          const r = portalHearings.hearingOfRow(anchor);
+          if (!r) throw new Error('Duruşma satırı okunamadı.');
+          const pad = (n) => String(n).padStart(2, '0');
+          const hearing = { day: `${r.date.y}-${pad(r.date.mo)}-${pad(r.date.d)}`, time: `${pad(r.date.h)}:${pad(r.date.mi)}`, unit: r.unit, no: r.no, type: r.type };
+          if (name === 'ics') {
+            await openPage('hearings', { draft: { hearing } });
+            return 'Takvim dosyası Duruşmalar sayfasında kaydedilir; sonuç orada yazar.';
+          }
+          // The case as the result list names it (the same digest as its notes and reminders)
+          const title = [r.no, r.unit, r.type].filter(Boolean).join(' - ');
+          await openPage('reminders', { draft: { h: await sha256Hex(buildCaseSignature(title)), title, hearing } });
+          return '';
+        },
+        counts: () => counts(),
+        frameUrl: (kind) => chrome.runtime.getURL(`src/case-tab/case-tab.html?k=${kind === 'hatirlaticilar' ? 'hatirlaticilar' : 'notlar'}`),
+        caseNow: async () => {
+          const info = caseWindow.openCaseInfo();
+          if (!info || !info.title) return null;
+          const h = await sha256Hex(buildCaseSignature(info.title));
+          const c = ((await counts([h]).catch(() => null)) || { cases: {} }).cases[h] || {};
+          const same = h === this.caseHash;
+          return {
+            caseHash: h,
+            watched: Boolean(c.watched),
+            downloadedAt: c.downloadedAt || 0,
+            canIndex: Boolean(c.downloadedAt),
+            newCount: same && this.newInfo ? Number(this.newInfo.count) || 0 : 0,
+            busy: this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || Boolean(this.watchRun) || this._hearingsRunning()
+          };
+        },
+        act: async (name) => {
+          if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
+          if (this._isRunActive() || this.watchRun || this._hearingsRunning()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
+          if (name === 'index' || name === 'sync' || name === 'select') {
+            // The case on screen, not the one last read in this tab (another case after a queue)
+            const info = caseWindow.openCaseInfo();
+            if (!info || !info.title) throw new Error('Açık dava dosyası okunamadı.');
+            const h = await sha256Hex(buildCaseSignature(info.title));
+            // With the case in its address: a page left open on another case reads this one
+            if (name === 'select') return openPage('case', { caseHash: h }).then(() => '');
+            await this._sendBgMessage(MSG.OPEN_INDEX_PAGE, name === 'sync' ? { caseHash: h, sync: true } : { caseHash: h, active: true });
+            return '';
+          }
+          if (name === 'watch') {
+            await this.refreshCurrentPageScan(false);
+            await this.watchOpenCase();
+            this.portalKeeper.update();
+            return 'Dava takibe alındı; evrak listesi okunuyor.';
+          }
+          if (name === 'download' || name === 'onlyNew') {
+            if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return '';
+            await this.refreshCurrentPageScan(false);
+            this.writeTarget = await this._writeTargetOrFolderPage();
+            this.startBatch(null, { onlyNew: name === 'onlyNew' });
+            return 'İndirme başladı; ilerleme sayfadaki Kâtip kartında ve eklenti penceresinde görünür.';
+          }
+          return '';
+        }
+      };
+      return env;
+    }
+
+    /**
+     * What the Evrak tab's additions do, with the documents chosen there (identities only):
+     * download them (as the Açık dava page's “Seçilenleri indir”), a note of one of them (in Kâtip's
+     * Notlar tab of this window), or read the whole list (its rows' marks need it on a tree of more
+     * pages). Only from the case open now.
+     */
+    async _portalEvrakAct(name, docs, caseHash) {
+      if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
+      if (this._katipBusy()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
+      const rows = await this._evrakRowsNow();
+      if (!rows || rows.caseHash !== caseHash) throw new Error('Açık dava dosyası değişti; seçim yeniden yapılmalıdır.');
+      const list = (Array.isArray(docs) ? docs : []).filter((d) => d && /^[0-9a-f]{64}$/.test(String(d.h || '')));
+      if (name === 'read') {
+        if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return '';
+        await this.scanAllPagesPreStart();
+        this._evrakCache = null;
+        return this.treeKnown && this.treeKnown.caseHash === caseHash ? 'Evrak listesi okundu.' : 'Evrak listesi okunamadı.';
+      }
+      if (name === 'download') {
+        if (!list.length) throw new Error('Evrak seçilmedi.');
+        if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return '';
+        await this.refreshCurrentPageScan(false);
+        if (this.caseHash !== caseHash) throw new Error('Açık dava dosyası değişti; seçim yeniden yapılmalıdır.');
+        this.writeTarget = await this._writeTargetOrFolderPage();
+        this.startBatch(null, { selection: [...new Set(list.map((d) => d.h))] });
+        return 'İndirme başladı; ilerleme sayfadaki Kâtip kartında ve eklenti penceresinde görünür.';
+      }
+      if (name === 'note' && list.length === 1) {
+        const d = list[0];
+        const doc = { h: d.h, label: String(d.label || ''), date: String(d.date || ''), type: String(d.type || ''), evrakNo: String(d.evrakNo || ''), globalNo: String(d.globalNo || ''), att: d.isAttachment === true };
+        // The Notlar tab of this window opens a note of the document (it answers once it is ready)
+        const until = Date.now() + 10000;
+        while (Date.now() < until) {
+          const resp = await chrome.runtime.sendMessage({ type: MSG.CASE_TAB_ACTION, k: 'notes', doc }).catch(() => null);
+          if (resp && resp.ok) return '';
+          await sleep(300);
+        }
+        throw new Error('Kâtip’in Notlar sekmesi yanıt vermedi; sekme açıldıktan sonra yeniden denenebilir.');
+      }
+      throw new Error('Geçersiz istek.');
+    }
+
+    /**
+     * What the additions of the result list do, with the cases of their rows: only what Kâtip
+     * already does — the queue (“İndir”, “Seçilenleri indir”), the watch, a note or reminder on Kâtip's
+     * page, the index, the folder sync, the hiding page (which asks as always).
+     */
+    async _portalListAct(env, { name, rows, anchor, listQuery, openRowCase, busyNow }) {
+      if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
+      const list = (Array.isArray(rows) ? rows : []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.h || '')) && r.title);
+      if (!list.length) throw new Error('Seçili dava yok.');
+      const one = list[0];
+      if (name === 'note' || name === 'reminder') {
+        await env.openPage(name === 'note' ? 'notes' : 'reminders', { draft: { h: one.h, title: one.title } });
+        return '';
+      }
+      if (name === 'index') {
+        await this._sendBgMessage(MSG.OPEN_INDEX_PAGE, { caseHash: one.h, active: true });
+        return '';
+      }
+      if (busyNow()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
+      if (name === 'hide') {
+        const q = listQuery();
+        const key = String((q.fields && q.fields[QUERY.ESAS_FIELDS.TYPE]) || '');
+        if (q.menu !== 'dosya' || !/^\d{1,4}$/.test(key)) throw new Error('Danıştay dava dosyaları portal üzerinden gizlenemez.');
+        await env.openPage('hidden', { draft: { rows: list.map((r) => ({ h: r.h, key, no: r.no, court: r.court, type: r.type, opened: r.opened || '', status: r.status })) } });
+        return 'Seçilen davalar “Dosya gizliliği” sayfasında işaretli olarak açıldı; gizleme orada onaylanır.';
+      }
+      if (name === 'select' || name === 'sync') {
+        await openRowCase(one, anchor);
+        if (name === 'select') {
+          await env.openPage('case', { caseHash: one.h });
+          return '';
+        }
+        return env.act('sync');
+      }
+      if (name === 'watch' || name === 'unwatch') {
+        const before = await this._sendBgMessage(MSG.GET_WATCH).catch(() => null);
+        if (name === 'unwatch') {
+          for (const r of list) await this._watchAction({ type: 'remove', h: r.h });
+          return list.length > 1 ? `${list.length} dava takipten çıkarıldı.` : 'Dava takipten çıkarıldı.';
+        }
+        const query = listQuery();
+        const prefs = await readWatchPrefs();
+        const had = new Set(before && before.watch ? before.watch.cases.map((c) => c.h) : []);
+        const total = had.size + list.filter((r) => !had.has(r.h)).length;
+        if (total > caseWatch.MANY_CASES) {
+          const choice = await this.watchNotice.show({ title: 'Kâtip: çok sayıda dava', text: caseWatch.manyCasesText(total), buttons: [{ id: 'no', label: 'Vazgeç' }, { id: 'yes', label: 'Takibe al', primary: true }] }).catch(() => 'no');
+          if (choice !== 'yes') return '';
+        }
+        const resp = await this._watchAction({ type: 'add', cases: list.map((r) => ({ h: r.h, q: 0, no: r.no || '', title: r.title || '' })), queries: [query], every: prefs.every, time: prefs.time });
+        if (!resp || !resp.ok) throw new Error(list.length > 1 ? 'Seçilen davalar zaten takip ediliyor.' : 'Dava zaten takip ediliyor.');
+        const added = list.filter((r) => !had.has(r.h));
+        // The title the digest was made from: the watch page finds the case's name by it
+        for (const r of added) this.unsentLog.push({ ts: Date.now(), level: 'info', text: 'Dava takibe alındı; takip süresi dolduğu için UYAP Vatandaş Portal’a girişte denetlenmesi sorulur.', c: r.title });
+        this._sendLog();
+        const left = list.length - added.length;
+        return `${added.length > 1 ? `${added.length} dava` : 'Dava'} takibe alındı${left ? ` (${left} dava zaten takip ediliyordu)` : ''}; ilk denetim UYAP oturumunun başında sorulur.`;
+      }
+      if (name === 'download' || name === 'onlyNew') {
+        const query = listQuery();
+        const clashes = caseQueue.folderClashes(list.map((r) => ({ h: r.h, folder: formatCaseFolderName({ title: r.title }) })));
+        if (clashes.length) {
+          throw new Error(`Şu klasör adları birden çok seçili davada aynı: ${clashes.map((c) => `“${c.folder}”`).join(', ')}. Her klasör adı için yalnızca bir dava seçilmeli.`);
+        }
+        if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return '';
+        await this._writeTargetOrFolderPage();
+        await this.startQueue(list.map((r) => ({ h: r.h, q: 0 })), [query], { onlyNew: name === 'onlyNew' });
+        return `${list.length > 1 ? `${list.length} dava` : 'Dava'} indirme sırasına alındı; ilerleme sayfadaki Kâtip kartında ve “Birden çok dava” sayfasında görünür.`;
+      }
+      return '';
     }
 
     _emitStateUpdate() {
+      // A work began or ended: the Evrak tab's additions go or come back at once
+      if (this.portalKeeper && this.portalKeeper.running) {
+        const busy = this._katipBusy();
+        if (busy !== Boolean(this._busyShown)) {
+          this._busyShown = busy;
+          this._evrakCache = null;
+          this.portalKeeper.reconcile();
+          this.additionsShownAt = 0;
+        }
+      }
+      this._showStateOnAdditions();
       const snapshot = this.getPublicState();
       this.overlay.update(snapshot);
       try {
@@ -375,6 +1081,27 @@
       } catch {
         // Ignore when popup is closed
       }
+    }
+
+    /**
+     * Kâtip's additions show the state too: told at once when a work begins or ends, otherwise at most
+     * every few seconds. A state that comes sooner is told when the time is up: the last one is never
+     * dropped (buttons closed for a short reading would stay closed after it).
+     */
+    _showStateOnAdditions() {
+      if (!this.portalKeeper || !this.portalKeeper.running) return;
+      const wait = (this.additionsShownAt || 0) + ADDITIONS_SHOW_MS - Date.now();
+      if (wait > 0) {
+        if (!this.additionsTimer) {
+          this.additionsTimer = setTimeout(() => {
+            this.additionsTimer = null;
+            this._showStateOnAdditions();
+          }, wait);
+        }
+        return;
+      }
+      this.additionsShownAt = Date.now();
+      this.portalKeeper.update();
     }
 
     getPublicState() {
@@ -391,9 +1118,11 @@
         settings: { ...this.settings },
         currentActionText: this.currentActionText,
         warningBanner: this.warningBanner,
+        notShownAttachments: this.notShownAttachments || null,
         pauseReason: this.pauseReason,
         sessionCheckpoint: this.sessionCheckpoint,
         namingDecision: this.namingDecision,
+        preCheck: this.preCheck,
         lastError: this.lastError,
         failedCount: this.failedItems.length,
         failedPreview: this.failedItems.slice(0, 100).map((f) => ({
@@ -401,12 +1130,683 @@
           pageNumber: f.pageNumber,
           error: f.error || 'İndirme başarısız'
         })),
-        recentLogs: this.recentLogs.slice(0, 40)
+        typeCheckSummary: this._typeCheckSummary(),
+        finishSummary: this.finishSummary,
+        sessionRefresh: { enabled: this.refreshEnabled, count: this.refreshCount },
+        newInfo: this.newInfo,
+        runMode: this.runMode,
+        caseList: this.caseList,
+        queue: this._queueState(),
+        recentLogs: this.recentLogs.slice(0, 40),
+        logCount: this.fullLog.length + this.fullLogDropped
       };
+    }
+
+    /** Counts (and a preview) of the documents UYAP sent without an extension in this run. */
+    _typeCheckSummary() {
+      const count = (o) => this.typeChecks.filter((t) => t.outcome === o).length;
+      return {
+        total: this.typeChecks.length,
+        found: count(TYPE_CHECK.FOUND),
+        notFound: count(TYPE_CHECK.NOT_FOUND),
+        failed: count(TYPE_CHECK.FAILED),
+        preview: this.typeChecks.slice(0, 100).map((t) => ({ ...t }))
+      };
+    }
+
+    _recordTypeCheck(item, outcome, info = {}) {
+      const label = item.isAttachment && item.parentLabel ? `${item.parentLabel} › ${item.label}` : item.label;
+      const entry = {
+        label,
+        outcome,
+        ext: info.ext || '',
+        typeLabel: info.typeLabel || '',
+        error: info.error || ''
+      };
+      this.typeChecks.push(entry);
+      if (outcome === TYPE_CHECK.FOUND) {
+        this._log('ok', `Uzantısız gelen evrak: ${label}. İçeriğinden türü anlaşıldı (${entry.typeLabel}); “.${entry.ext}” uzantısıyla kaydedildi.`);
+      } else if (outcome === TYPE_CHECK.NOT_FOUND) {
+        this._log('warn', `Uzantısız gelen evrak: ${label}. Türü içeriğinden anlaşılamadı; dosya olduğu gibi, uzantısız kaydedildi.`);
+      } else {
+        this._log('error', `Uzantısız gelen evrak: ${label}. Kaydedilemedi. Neden: ${entry.error || 'bilinmiyor'}`);
+      }
+    }
+
+    /**
+     * PDF copy of a UDF saved into the chosen folder (writer.js): made next to the UDF, made in its
+     * place (only the PDF kept), or not made (the UDF is saved as usual).
+     */
+    /** The document a file belongs to (a main document and its attachments), for this run. */
+    _documentKeyOf(item) {
+      if (!item) return '';
+      const folders = (Array.isArray(item.folderSegments) ? item.folderSegments : []).map((seg) => stripFolderCount(seg)).join('/');
+      const id = item.isAttachment ? (item.parentEvrakId || item.parentRef || '') : item.inMemoryEvrakId;
+      return id ? `${id}|${folders}` : '';
+    }
+
+    /**
+     * What the writer does with a file as it is saved (settings): a PDF copy ("Her dosyayı PDF’e
+     * çevir"), archive contents written out, an archive that repeats the document's own files left
+     * out. null when none of these is on.
+     */
+    _convertFor(item, rel) {
+      const s = this.settings;
+      const hold = this._holdsOriginal(item);
+      // "Her dosyayı PDF’e çevir ve eki olan evrakları ekleriyle birleştir": a document that has no
+      // attachments is converted as in "pdf"; one with attachments is merged as in "document".
+      const asPdf = s.convertMode === 'pdf' || (s.convertMode === 'pdfDocument' && !this._hasAttachments(item));
+      if (!asPdf && !s.skipRepeatingArchives && !hold) return null;
+      const key = this._documentKeyOf(item);
+      return {
+        mode: asPdf ? 'pdf' : 'none',
+        hold,
+        // Of which case of the queue: kept waiting when the case is interrupted and gone on with later
+        holdCase: hold && this.queueRun ? this.queueRun.h : '',
+        renumberUnmerged: Boolean(s.renumberUnmerged),
+        includeDataFiles: Boolean(s.includeDataFiles),
+        keepOriginals: Boolean(s.keepOriginals),
+        keepVariantOriginals: Boolean(s.keepVariantOriginals),
+        tableMode: s.tableMode,
+        skipPdfKinds: s.skipPdfKinds || [],
+        extractArchives: asPdf ? s.extractArchives : 'off',
+        skipRepeatingArchives: Boolean(s.skipRepeatingArchives) && Boolean(key),
+        known: (key && this.docHashes.get(key)) || [],
+        prefixLength: String(rel || '').split('/')[0].length + 1
+      };
+    }
+
+    /**
+     * Merged modes with "Özgün dosyaları da kaydet" off, into a chosen folder: the original waits in
+     * the extension's own storage until its merged PDF is made (held-originals.js). In the
+     * "document" mode only documents that have attachments are merged; the others go to the folder.
+     */
+    _holdingOn() {
+      const s = this.settings;
+      return Boolean(this.writeTarget) && !s.keepOriginals && (mergesDocuments(s.convertMode) || s.convertMode === 'case');
+    }
+
+    /**
+     * After the case outputs: in the "case" mode the merge page opens (it settles the waiting
+     * originals); otherwise whatever still waits is written into the folder.
+     */
+    async _afterCaseOutputs(outputs) {
+      if (this.settings.convertMode === 'case' && this.writeTarget && outputs) {
+        this.mergeJobTaken = false;
+        const resp = await this._sendBgMessage(MSG.OPEN_MERGE_PAGE, this.queueRun ? { queueCase: this.queueRun.h } : {}).catch(() => null);
+        if (resp && resp.ok !== false) {
+          if (this.queueRun) this.queueRun.merge = true;
+          return;
+        }
+      }
+      await this._flushHeld();
+    }
+
+    /** The current setting keeps the originals: as UYAP sends them, or next to their PDFs. */
+    _wantsOriginals() {
+      const s = this.settings;
+      return s.convertMode === 'none' || Boolean(s.keepOriginals);
+    }
+
+    _holdsOriginal(item) {
+      if (!this._holdingOn()) return false;
+      if (this.settings.convertMode === 'case') return true;
+      return this._hasAttachments(item);
+    }
+
+    /** The document of the entry has attachments in the run's list (it gets a merged PDF). */
+    _hasAttachments(item) {
+      const key = this._documentKeyOf(item);
+      if (!key) return false;
+      const items = this.lastRunItems || [];
+      if (this._withAttachments && this._withAttachments.items === items) return this._withAttachments.keys.has(key);
+      const keys = new Set(items.filter((it) => it.isAttachment).map((it) => this._documentKeyOf(it)).filter(Boolean));
+      this._withAttachments = { items, keys };
+      return keys.has(key);
+    }
+
+    /**
+     * Originals still waiting (the run stopped or failed, or nothing will merge them): written into
+     * the folder now.
+     */
+    async _flushHeld() {
+      if (!this.writeTarget || !this._holdingOn()) return;
+      const names = this._caseFolderNamesOf(this.lastRunItems || []);
+      if (!names) return;
+      const resp = await this._askWriter({ target: 'katip-writer', action: 'heldFlush', filter: { key: this.writeTarget, caseFolderName: names.caseFolderName } }).catch(() => null);
+      if (resp && resp.ok && resp.count) {
+        const failed = (resp.failed || []).length;
+        this._log(failed ? 'warn' : 'info', failed
+          ? `Birleşik PDF beklenen ${resp.count} özgün dosyadan ${resp.count - failed} tanesi klasöre yazıldı; ${failed} tanesi yazılamadı (eklenti açıldığında yeniden önerilir).`
+          : `Birleşik PDF beklenen ${resp.count} özgün dosya klasöre yazıldı.`);
+      }
+    }
+
+    /** Records what the writer did with a file beyond saving it (PDF copy, extraction, repeat note). */
+    _recordConvert(item, resp, relPath) {
+      const label = item ? (item.isAttachment && item.parentLabel ? `${item.parentLabel} › ${item.label}` : item.label) : '';
+      const key = this._documentKeyOf(item);
+      if (key && Array.isArray(resp.hashes) && resp.hashes.length) {
+        this.docHashes.set(key, [...(this.docHashes.get(key) || []), ...resp.hashes]);
+      }
+      if (resp.repeatNote) {
+        this.pdfCopies.push({ label, outcome: 'repeat', path: resp.path });
+        this._log('ok', `${label}: arşivdeki ${resp.repeatNote.files} dosyanın tamamı evrakın kaydedilen dosyalarıyla aynı olduğu için arşiv kaydedilmedi; yerine not yazıldı (${resp.path.split('/').pop()}).`);
+        return;
+      }
+      if (resp.converted) {
+        this.pdfCopies.push({ label, outcome: resp.pdfOnly ? 'pdfOnly' : 'made', path: resp.converted.path });
+        const note = (resp.converted.warnings || []).length ? ` (${resp.converted.warnings.join(' ')})` : '';
+        this._log('ok', resp.placeholderOnly
+          ? `${label}: arşivdeki dosyaların hiçbiri PDF’e eklenemedi; dosyalar arşivin yanına çıkarıldı, adları ve özetleri PDF’e yazıldı (${resp.converted.pages} sayfa).`
+          : resp.pdfOnly
+          ? `${label}: PDF olarak kaydedildi (${resp.converted.pages} sayfa)${note}.`
+          : `${label}: PDF kopyası oluşturuldu (${resp.converted.pages} sayfa)${note}.`);
+        this._logVariants([{ document: label, variants: resp.converted.variants }]);
+      }
+      if (resp.pdfError) {
+        this.pdfCopies.push({ label, outcome: 'failed', error: resp.pdfError });
+        this._log('warn', `${label}: PDF kopyası oluşturulamadı; dosya özgün haliyle kaydedildi. Neden: ${resp.pdfError}`);
+      }
+      if (Array.isArray(resp.extracted) && resp.extracted.length) {
+        this.pdfCopies.push({ label, outcome: 'extracted', count: resp.extracted.length });
+        this._log('ok', `${label}: arşivden ${resp.extracted.length} dosya çıkarıldı.`);
+      }
+      if (resp.leftOut) this._log('ok', `${label}: içeriğinin tamamı PDF’te ve yanına çıkarılan dosyalarda bulunduğu için arşivin kendisi kaydedilmedi.`);
+      if (resp.extractError) {
+        this.pdfCopies.push({ label, outcome: 'extractFailed', error: resp.extractError });
+        this._log('warn', `${label}: ${resp.extractError}`);
+      }
+      if (Array.isArray(resp.approval)) {
+        // Path in the case folder (as the folder steps name it)
+        const caseRel = String(relPath || '').split('/').slice(1, -1).concat(String(resp.path || '').split('/').pop()).join('/');
+        this._addApprovals([{ path: caseRel, title: label, reasons: resp.approval }]);
+        this._log('warn', `${label}: arşiv otomatik işleme sınırlarını aşıyor (${resp.approval.join('; ')}); PDF’e çevrilmedi, özgün haliyle kaydedildi. Özetteki “Yine de işle” ile işlenebilir.`);
+      }
+    }
+
+    /**
+     * UDFs that hold different values for one field: the PDF shows the first one (as UYAP does).
+     * Only the names of the fields are logged; the values are in the index, in the case folder.
+     */
+    _logVariants(list) {
+      for (const x of list || []) {
+        const fields = [...new Set((x.variants || []).map((v) => `“${v.field}”`))];
+        if (!fields.length) continue;
+        this._log('warn', `${x.document}: UDF’de ${fields.join(', ')} ${fields.length > 1 ? 'alanları' : 'alanı'} için birbirinden farklı değerler var; PDF’e ilk değer yazıldı. Diğer değerler dizin.html ve dizin.csv’dedir.`);
+      }
+    }
+
+    /** Archives waiting for the user's approval (past the automatic limits), listed once each. */
+    _addApprovals(list) {
+      for (const a of list || []) {
+        if (!a || !a.path) continue;
+        if (this.archiveApprovals.some((x) => x.path === a.path)) continue;
+        this.archiveApprovals.push({ path: a.path, title: a.title || a.path.split('/').pop(), reasons: Array.isArray(a.reasons) ? a.reasons.map(String) : [] });
+      }
+    }
+
+    _pdfCopySummary() {
+      const list = this.pdfCopies || [];
+      const n = (o) => list.filter((x) => x.outcome === o).length;
+      return {
+        mode: this.settings.convertMode,
+        enabled: convertsFiles(this.settings.convertMode),
+        keepOriginal: Boolean(this.settings.keepOriginals),
+        made: n('made'),
+        pdfOnly: n('pdfOnly'),
+        failed: n('failed'),
+        repeat: n('repeat'),
+        extracted: list.filter((x) => x.outcome === 'extracted').reduce((s, x) => s + x.count, 0),
+        extractFailed: n('extractFailed'),
+        failedList: list.filter((x) => x.outcome === 'failed').slice(0, 50).map((x) => ({ label: x.label, error: x.error })),
+        afterwards: 0,
+        afterwardsFailed: 0,
+        afterwardsMessage: ''
+      };
+    }
+
+    /**
+     * Separate notice at the end of a run when a document sent without an extension could not be
+     * typed or could not be saved.
+     */
+    _typeCheckEndNotice() {
+      const s = this._typeCheckSummary();
+      if (s.notFound + s.failed === 0) return '';
+      const parts = [];
+      if (s.notFound > 0) parts.push(`${s.notFound} evrakın türü içeriğinden anlaşılamadı; bu dosyalar uzantısız kaydedildi`);
+      if (s.failed > 0) parts.push(`${s.failed} evrak kaydedilemedi`);
+      return `Uzantısız gelen ${s.total} evraktan ${parts.join(', ')}. Ayrıntılar “Uzantısız gelen evraklar” listesindedir.`;
     }
 
     async _sendBgMessage(type, payload = {}) {
       return chrome.runtime.sendMessage({ type, ...payload });
+    }
+
+    /** A line of the activity log (written by the background only when the log is on): the case by its title, counts only. */
+    _activity(entry) {
+      const dava = (this.caseInfo && this.caseInfo.title) || '';
+      this._sendBgMessage(MSG.ACTIVITY_EVENT, { entry: { y: 'katip', yer: 'portal', dava, ...entry } }).catch(() => {});
+    }
+
+    /** Records what happened to a document; a retried copy updates the document of the full run. */
+    _markRunOutcome(item, outcome) {
+      item.runOutcome = outcome;
+      this.settledSinceLoad += 1;
+      const i = item.runIndex;
+      if (this.lastRunItems && Number.isInteger(i) && this.lastRunItems[i] && this.lastRunItems[i] !== item) {
+        this.lastRunItems[i].runOutcome = outcome;
+      }
+    }
+
+    /**
+     * Writes the case index (dizin.html, dizin.csv) and, where the files can be read back, the
+     * integrity report (butunluk-raporu.txt) into the case folder; both are replaced on every run.
+     * A failure never fails the download: it is reported in the finish summary and the log.
+     * @returns {Promise<{ index, report, indexDownloadId, message }|null>}
+     */
+    /** Root and case folder names of a run, exactly as on disk (same sanitation as the saved documents). */
+    _caseFolderNamesOf(items) {
+      const planned = (items || []).find((it) => it && it.plannedStem);
+      if (!planned) return null;
+      const parts = finalizeRelativeFilename(planned.plannedStem, 'x.pdf', '').split('/');
+      if (parts.length < 3) return null;
+      return { rootFolderName: parts[0], caseFolderName: parts[1] };
+    }
+
+    _appVersion() {
+      try {
+        return chrome.runtime.getManifest().version || '';
+      } catch {
+        return '';
+      }
+    }
+
+    /**
+     * What the case merge page needs to merge the case of the last run (?tabId=): the folder, the
+     * documents in UYAP order (as for the case index), parties and details for the cover.
+     */
+    getMergeJob() {
+      const items = this.lastRunItems;
+      if (!items || !items.length) return { ok: false, error: 'Bu sekmede bitmiş bir indirme yok. Önce dava dosyası indirilmeli ya da klasör eşitleme sayfasından dava klasörü seçilmelidir.' };
+      if (this._isRunActive() && !this.queueMergeWait) return { ok: false, error: 'İndirme sürerken birleşik PDF oluşturulamaz.' };
+      const names = this._caseFolderNamesOf(items);
+      if (!names) return { ok: false, error: 'Dava klasörünün adı bulunamadı.' };
+      this.mergeJobTaken = true;
+      const documents = describeIndexDocuments(items, this.caseInfo, this.settings).map((d, i) => ({
+        ...d,
+        runOutcome: items[i].runOutcome || '',
+        isNew: Boolean(items[i].isNew)
+      }));
+      return {
+        ok: true,
+        target: this.writeTarget ? 'folder' : 'downloads',
+        folderKey: this.writeTarget || '',
+        caseFolderName: names.caseFolderName,
+        rootFolderName: names.rootFolderName,
+        data: {
+          caseTitle: (this.caseInfo && this.caseInfo.title) || names.caseFolderName,
+          rootFolderName: names.rootFolderName,
+          appVersion: this._appVersion(),
+          generatedAt: Date.now(),
+          documents,
+          parties: this.lastParties && this.lastParties.ok ? { total: this.lastParties.total, rows: this.lastParties.rows } : null,
+          details: this._caseDetailsData()
+        }
+      };
+    }
+
+    /**
+     * "Yine de işle": archives past the automatic limits are processed with the user's approval
+     * (PDF copy or the documents' merged PDFs, by the setting); the summary follows.
+     */
+    async approveArchives(paths) {
+      if (this._isRunActive()) throw new Error('İndirme sürerken bu işlem yapılamaz.');
+      if (!this.lastRunItems) throw new Error('Bu sekmede bitmiş bir indirme yok.');
+      const wanted = new Set((Array.isArray(paths) ? paths : []).map(String));
+      const list = this.archiveApprovals.filter((a) => wanted.has(a.path)).map((a) => a.path);
+      if (!list.length) throw new Error('Onay bekleyen arşiv bulunamadı.');
+      const outputs = await this._writeCaseOutputs(this.lastRunItems, { approvedArchives: list });
+      this.currentActionText = '';
+      this.finishSummary = this._buildFinishSummary(outputs);
+      this._emitStateUpdate();
+      // Answered like the other requests of the popup: the state (an error is thrown).
+      return this.getPublicState();
+    }
+
+    /** Steps of the end of a run, by the conversion setting (the case merge runs on its own page). */
+    _caseOutputSteps() {
+      const mode = this.settings.convertMode;
+      const first = [
+        ...(convertsFiles(mode) ? [CASE_OUTPUT_STEPS.PDF_COPY] : []),
+        ...(mergesDocuments(mode) ? [CASE_OUTPUT_STEPS.DOCUMENT_MERGED] : [])
+      ];
+      return [...first, CASE_OUTPUT_STEPS.INDEX, CASE_OUTPUT_STEPS.REPORT];
+    }
+
+    /**
+     * @param {object} [extra] { approvedArchives: paths in the case folder the user approved past
+     *   the automatic limits ("Yine de işle") }
+     */
+    async _writeCaseOutputs(items, extra = {}) {
+      const names = this._caseFolderNamesOf(items);
+      if (!names) return null;
+      const { rootFolderName, caseFolderName } = names;
+      const documents = describeIndexDocuments(items, this.caseInfo, this.settings).map((d, i) => ({
+        ...d,
+        runOutcome: items[i].runOutcome || '',
+        isNew: Boolean(items[i].isNew)
+      }));
+      const version = this._appVersion();
+      const mode = this.settings.convertMode;
+      const pdfWork = mode === 'pdf' ? 'PDF kopyaları, ' : mode === 'document' ? 'Evrakların birleşik PDF’leri, ' : mode === 'pdfDocument' ? 'PDF kopyaları, evrakların birleşik PDF’leri, ' : '';
+      this.currentActionText = this.writeTarget
+        ? `${pdfWork}dava dosyası dizini ve bütünlük raporu hazırlanıyor…`.replace(/^./, (c) => c.toLocaleUpperCase('tr-TR'))
+        : 'Dava dosyası dizini hazırlanıyor…';
+      this._emitStateUpdate();
+
+      const outcome = {
+        index: 'failed',
+        report: 'skipped',
+        indexDownloadId: null,
+        message: '',
+        parties: this._partiesOutcomeBase(),
+        details: this._caseDetailsOutcomeBase()
+      };
+      let resp = null;
+      try {
+        resp = await this._sendBgMessage(MSG.RUN_POSTPROCESS, {
+          job: {
+            caseFolderName,
+            rootFolderName,
+            processors: this._caseOutputSteps(),
+            target: this.writeTarget ? { kind: 'folder', key: this.writeTarget } : { kind: 'downloads' },
+            data: {
+              caseTitle: (this.caseInfo && this.caseInfo.title) || caseFolderName,
+              rootFolderName,
+              appVersion: version,
+              generatedAt: Date.now(),
+              documents,
+              parties: this.lastParties && this.lastParties.ok ? { total: this.lastParties.total, rows: this.lastParties.rows } : null,
+              details: this._caseDetailsData(),
+              lookupSavedFiles: !this.writeTarget,
+              mergeOptions: mergeOptionsOf(this.settings),
+              settleHeld: mergesDocuments(mode) && this._holdingOn() ? 'document' : '',
+              // The documents that are merged get no PDF copies of their files
+              pdfCopyUnattachedOnly: mode === 'pdfDocument',
+              approvedArchives: Array.isArray(extra.approvedArchives) ? extra.approvedArchives : []
+            }
+          }
+        });
+      } catch (err) {
+        resp = { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+
+      const produced = (resp && Array.isArray(resp.produced)) ? resp.produced : [];
+      const errors = (resp && Array.isArray(resp.errors)) ? resp.errors : [];
+      const skipped = (resp && Array.isArray(resp.skipped)) ? resp.skipped : [];
+      const html = produced.find((p) => p.path === 'dizin.html');
+      if (html && produced.some((p) => p.path === 'dizin.csv')) {
+        outcome.index = 'written';
+        outcome.indexDownloadId = typeof html.downloadId === 'number' ? html.downloadId : null;
+        this._log('ok', 'Dava dosyası dizini yazıldı: dizin.html, dizin.csv.');
+      }
+      if (outcome.parties.status === 'read' || outcome.parties.status === 'partial') {
+        if (produced.some((p) => p.path === 'taraflar.txt')) {
+          this._log(outcome.parties.status === 'partial' ? 'warn' : 'ok',
+            outcome.parties.status === 'partial'
+              ? `Taraf bilgileri yazıldı (taraflar.txt); liste eksik olabilir: ${outcome.parties.read} / ${outcome.parties.total} taraf okunabildi.`
+              : 'Taraf bilgileri yazıldı: taraflar.txt.');
+        } else {
+          outcome.parties = { ...outcome.parties, status: 'failed' };
+        }
+      }
+      if (outcome.details.status === 'read') {
+        if (produced.some((p) => p.path === CASE_DETAILS_FILE)) {
+          this._log('ok', `Dosya ayrıntı bilgileri yazıldı: ${CASE_DETAILS_FILE}.`);
+        } else {
+          outcome.details = { ...outcome.details, status: 'failed' };
+        }
+      }
+      if (produced.some((p) => p.path === 'butunluk-raporu.txt')) {
+        outcome.report = 'written';
+        this._log('ok', 'Bütünlük raporu yazıldı: butunluk-raporu.txt.');
+      } else if (errors.some((e) => e.processor === CASE_OUTPUT_STEPS.REPORT)) {
+        outcome.report = 'failed';
+      } else if (skipped.some((x) => x.processor === CASE_OUTPUT_STEPS.REPORT)) {
+        outcome.report = 'skipped';
+      }
+      // PDF copies made at the end for files already in the folder; merged PDFs of the documents
+      const stepOf = (p) => p.processor;
+      const isPdfStep = (x) => stepOf(x) === CASE_OUTPUT_STEPS.PDF_COPY;
+      const isMergeStep = (x) => stepOf(x) === CASE_OUTPUT_STEPS.DOCUMENT_MERGED;
+      const results = (resp && resp.results) || {};
+      const pc = results.pdfCopy || null;
+      outcome.pdfCopies = {
+        made: pc ? pc.made.length : 0,
+        extracted: pc ? pc.extracted.length : 0,
+        failed: 0,
+        message: ''
+      };
+      for (const e of errors.filter(isPdfStep)) {
+        outcome.pdfCopies.failed += 1;
+        outcome.pdfCopies.message = e.message || '';
+        this._log('warn', e.message || 'Bazı dosyaların PDF kopyası oluşturulamadı.');
+      }
+      if (outcome.pdfCopies.made > 0) this._log('ok', `Klasörde bulunan ${outcome.pdfCopies.made} dosyanın PDF kopyası oluşturuldu.`);
+      if (pc) this._logVariants(pc.made.map((m) => ({ document: m.source, variants: m.variants })));
+      if (outcome.pdfCopies.extracted > 0) this._log('ok', `Arşivlerden ${outcome.pdfCopies.extracted} dosya çıkarıldı.`);
+      const pdfSkip = skipped.find(isPdfStep);
+      if (pdfSkip) outcome.pdfCopies.message = pdfSkip.message;
+      const dm = results.documentMerged || null;
+      outcome.documentMerged = {
+        ran: this._caseOutputSteps().includes(CASE_OUTPUT_STEPS.DOCUMENT_MERGED),
+        made: dm ? dm.made.length : 0,
+        parts: dm ? dm.made.reduce((n, m) => n + m.parts.length, 0) : 0,
+        upToDate: dm ? dm.upToDate : 0,
+        notOurs: dm ? dm.notOurs.length : 0,
+        unmerged: dm ? dm.unmerged.length : 0,
+        extracted: dm ? dm.extracted.length : 0,
+        failed: errors.some(isMergeStep),
+        message: (errors.find(isMergeStep) || skipped.find(isMergeStep) || {}).message || ''
+      };
+      if (outcome.documentMerged.made > 0) this._log('ok', `${outcome.documentMerged.made} evrakın birleşik PDF’i oluşturuldu.`);
+      if (outcome.documentMerged.extracted > 0) this._log('ok', `Arşivlerden ${outcome.documentMerged.extracted} dosya klasöre çıkarıldı: ${dm.extracted.slice(0, 10).map((x) => x.path).join(', ')}${dm.extracted.length > 10 ? ' …' : ''}`);
+      if (dm && Array.isArray(dm.variants)) {
+        const byDocument = new Map();
+        for (const v of dm.variants) {
+          const name = [v.document, v.title, v.inner].filter(Boolean).join(' › ');
+          if (!byDocument.has(name)) byDocument.set(name, { document: name, variants: [] });
+          byDocument.get(name).variants.push(v);
+        }
+        this._logVariants([...byDocument.values()]);
+      }
+      outcome.variants = (results.caseIndex && Number(results.caseIndex.variants)) || 0;
+      if (outcome.documentMerged.notOurs > 0) this._log('warn', `${outcome.documentMerged.notOurs} evrakın birleşik PDF’i, aynı adda Kâtip’in üretmediği bir dosya bulunduğu için yazılmadı: ${dm.notOurs.join(', ')}`);
+      if (outcome.documentMerged.failed) this._log('warn', outcome.documentMerged.message);
+      const heldOut = resp && resp.held;
+      if (heldOut) {
+        outcome.documentMerged.held = heldOut;
+        if (heldOut.dropped) this._log('ok', `${heldOut.dropped} özgün dosya birleşik PDF’lerde yer aldığı için klasöre ayrıca yazılmadı (birleşik PDF’in dosya listesinde kayıtlı).`);
+        if (heldOut.written) this._log('info', `Birleşik PDF’e girmeyen ya da eksik giren ${heldOut.written} özgün dosya klasöre yazıldı.`);
+        if (heldOut.failed && heldOut.failed.length) this._log('warn', `${heldOut.failed.length} özgün dosya klasöre yazılamadı; eklenti penceresinden yeniden yazılabilir.`);
+      }
+      this._addApprovals([...((pc && pc.approvals) || []), ...((dm && dm.approvals) || [])]);
+      // Approved archives that went through are no longer waiting.
+      const approvedNow = new Set(Array.isArray(extra.approvedArchives) ? extra.approvedArchives : []);
+      if (approvedNow.size) {
+        const still = new Set([...((pc && pc.approvals) || []), ...((dm && dm.approvals) || [])].map((x) => x.path));
+        this.archiveApprovals = this.archiveApprovals.filter((x) => !approvedNow.has(x.path) || still.has(x.path));
+      }
+      const problems = [];
+      if (!resp || (resp.ok === false && errors.length === 0)) {
+        problems.push((resp && resp.error) || 'İşlem sonrası adımlar çalıştırılamadı.');
+      }
+      for (const e of errors) if (!isPdfStep(e) && !isMergeStep(e)) problems.push(e.message || 'İşlem tamamlanamadı.');
+      if (outcome.index !== 'written' && problems.length > 0) {
+        this._log('error', `Dava dosyası dizini yazılamadı: ${problems.join(' ')} Dizin, klasör eşitleme sayfasında ya da davanın sonraki indirmesinde yeniden oluşturulur.`);
+      } else if (outcome.report === 'failed') {
+        this._log('error', `Bütünlük raporu yazılamadı: ${problems.join(' ')}`);
+      }
+      outcome.message = problems.join(' ');
+      return outcome;
+    }
+
+    /**
+     * What the finish summary tells about the details of the case: 'read' (with the number of
+     * fields), 'notRead' (the tab is shown but could not be read) or 'absent' (no such tab).
+     */
+    _caseDetailsOutcomeBase() {
+      const d = this.lastCaseDetails;
+      if (!d || !d.shown) return { status: 'absent', fields: 0, message: '' };
+      if (!d.ok) return { status: 'notRead', fields: 0, message: d.message || '' };
+      return { status: 'read', fields: d.fields.length, message: '' };
+    }
+
+    /** The details handed to the case outputs; null when there are none. */
+    _caseDetailsData() {
+      const d = this.lastCaseDetails;
+      return d && d.ok && d.fields.length > 0 ? { fields: d.fields } : null;
+    }
+
+    /** Back to the Evrak tab after another tab of the case window was opened. */
+    async _returnToEvrakTab(signal) {
+      this.currentActionText = '"Evrak" sekmesine dönülüyor...';
+      this._emitStateUpdate();
+      await activateEvrakTab(signal);
+      const back = await inspectPortalStateSettled(signal);
+      if (back.portalStatus === PORTAL_STATUS.EVRAK_TAB_INACTIVE) {
+        await activateEvrakTab(signal);
+      }
+    }
+
+    /** What reading another tab of the case window tells and asks while it runs. */
+    _tabReadHooks(signal, text) {
+      const show = (t) => {
+        this.currentActionText = t;
+        this._emitStateUpdate();
+      };
+      return {
+        signal,
+        pause: (s) => this._waitIfPausedOrAborted(s),
+        onOpen: () => show(`${text}…`),
+        onProgress: (read, total) => show(`${text}… (${read} / ${total})`)
+      };
+    }
+
+    /**
+     * Reads the Dosya Ayrıntı Bilgileri tab (shown for Danıştay cases), then returns to the Evrak
+     * tab when another one was opened. A tab with another layout is left alone (no file is written).
+     * Nothing is stored; a failure never stops the download (it is reported).
+     * @returns {Promise<{ shown, ok, fields, message }>}
+     */
+    async _readCaseDetails(signal) {
+      const absent = { shown: false, ok: false, fields: [], message: '' };
+      const { shown, loaded, fields, opened } = await caseTabs.readCaseDetails(this._tabReadHooks(signal, 'Dosya ayrıntı bilgileri okunuyor'));
+      if (!shown) return absent;
+      if (opened) await this._returnToEvrakTab(signal);
+      if (fields.length > 0) {
+        this._log('info', `Dosya ayrıntı bilgileri okundu: ${fields.length} alan.`);
+        return { shown: true, ok: true, fields, message: '' };
+      }
+      if (loaded) return absent;
+      const message = 'Dosya Ayrıntı Bilgileri sekmesi zamanında yüklenmedi.';
+      this._log('warn', `Dosya ayrıntı bilgileri okunamadı: ${message} İndirme sürüyor; ${CASE_DETAILS_FILE} yazılmayacak.`);
+      return { shown: true, ok: false, fields: [], message };
+    }
+
+    /** What the finish summary tells about the parties of the case (no names). */
+    _partiesOutcomeBase() {
+      const p = this.lastParties;
+      if (!p) return { status: 'notRead', total: 0, read: 0, message: '' };
+      if (!p.ok) return { status: 'notRead', total: 0, read: 0, message: p.message || '' };
+      return { status: p.complete ? 'read' : 'partial', total: p.total, read: p.rows.length, message: '' };
+    }
+
+    /**
+     * Reads the parties of the case (Taraf Bilgileri tab), then returns to the Evrak tab. Nothing is
+     * stored; a failure never stops the download (it is reported).
+     * @returns {Promise<{ ok, total, rows, complete, message }>}
+     */
+    async _readParties(signal) {
+      const result = await caseTabs.readParties(this._tabReadHooks(signal, 'Taraf bilgileri okunuyor'));
+      if (!result.opened) return result;
+      await this._returnToEvrakTab(signal);
+      if (result.ok) {
+        const note = result.complete ? '' : ` (UYAP ${result.total} taraf gösteriyor; liste eksik olabilir)`;
+        this._log(result.complete ? 'info' : 'warn', `Taraf bilgileri okundu: ${result.rows.length} taraf${note}.`);
+      } else {
+        this._log('warn', `Taraf bilgileri okunamadı: ${result.message} İndirme sürüyor; taraflar.txt yazılmayacak.`);
+      }
+      return result;
+    }
+
+    /** Counts of the last full run (retries included), its size and what was written at the end. */
+    _buildFinishSummary(outputs) {
+      const items = this.lastRunItems || [];
+      const tally = (att) => {
+        const list = items.filter((it) => Boolean(it.isAttachment) === att);
+        const n = (o) => list.filter((it) => it.runOutcome === o).length;
+        return { total: list.length, downloaded: n(RUN_OUTCOME.DOWNLOADED), skipped: n(RUN_OUTCOME.SKIPPED), failed: n(RUN_OUTCOME.FAILED) };
+      };
+      const t = this._typeCheckSummary();
+      return {
+        finishedAt: Date.now(),
+        target: this.writeTarget ? 'folder' : 'downloads',
+        // Single ZIP of the case folder: what the ZIP page needs to find the folder.
+        zip: (() => {
+          const names = this._caseFolderNamesOf(items);
+          return names ? { caseFolderName: names.caseFolderName, folderKey: this.writeTarget || '' } : null;
+        })(),
+        main: tally(false),
+        attachments: tally(true),
+        bytes: this.runBytes,
+        // How the portal handed the documents over ('dblclick' | 'menu' | ''); the log line that says it
+        // scrolls out of the popup's last 30 lines on a long run.
+        via: this.runDownloadVia || '',
+        typeCheck: { total: t.total, found: t.found, notFound: t.notFound, failed: t.failed },
+        attachmentGaps: (() => {
+          const g = this._attachmentGaps(items);
+          const missing = attachmentsNotShown([...g.notShown, ...g.fewer]);
+          return {
+            notRead: g.notRead.length,
+            notShown: g.notShown.length,
+            fewer: g.fewer.length,
+            missing: missing.attachments,
+            // What UYAP announces for the whole case; 0 when only a part of it was downloaded.
+            announced: this.runMode === RUN_MODE.ALL ? items.length + missing.attachments : 0,
+            listed: items.length
+          };
+        })(),
+        pdfCopy: (() => {
+          const pc = this._pdfCopySummary();
+          const after = outputs && outputs.pdfCopies;
+          if (after) {
+            pc.afterwards = after.made;
+            pc.afterwardsFailed = after.failed;
+            pc.afterwardsMessage = after.message;
+            pc.extracted += after.extracted || 0;
+          }
+          return pc;
+        })(),
+        documentMerged: (outputs && outputs.documentMerged) || null,
+        // Archives past the automatic limits, waiting for "Yine de işle"
+        approvals: (this.archiveApprovals || []).slice(0, 50),
+        selection: {
+          mode: this.runMode,
+          chosen: items.filter((it) => it.runOutcome !== RUN_OUTCOME.NOT_SELECTED).length,
+          total: items.length,
+          newCount: items.filter((it) => it.isNew).length
+        },
+        outputs: outputs || {
+          index: 'failed',
+          report: 'skipped',
+          indexDownloadId: null,
+          message: '',
+          parties: this._partiesOutcomeBase(),
+          details: this._caseDetailsOutcomeBase()
+        }
+      };
     }
 
     async refreshCurrentPageScan(expandFolders = false) {
@@ -415,15 +1815,25 @@
       }
 
       if (expandFolders) {
-        await expandAllFoldersOnCurrentPage(document, null);
+        // “Listeyi yenile”: the count of all pages is not relied on any more
+        this.fullScan = null;
+        await expandAllFoldersOnCurrentPage();
       }
 
-      const inspected = await inspectPortalState(document, this.settings);
+      // The reading waits several times. A work begun or a case opened meanwhile has its own numbers:
+      // what was read before it is let go, never written over them (the next reading brings it anew).
+      const working = () => this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING;
+      const inspected = await inspectPortalState();
+      const nextCaseHash = inspected.caseInfo ? await sha256Hex(buildCaseSignature(inspected.caseInfo.title)) : '';
+      if (working()) return this.getPublicState();
+      if (inspected.caseInfo) {
+        const open = caseWindow.openCaseInfo();
+        if (!open || open.title !== inspected.caseInfo.title) return this.getPublicState();
+      }
       this.portalStatus = inspected.portalStatus;
       this.portalMessage = inspected.message || '';
 
       if (inspected.caseInfo) {
-        const nextCaseHash = await sha256Hex(buildCaseSignature(inspected.caseInfo.title));
         if (this.caseHash && this.caseHash !== nextCaseHash) {
           // Different case opened: reset session state cleanly
           this._resetSessionStateForNewCase();
@@ -436,13 +1846,33 @@
         this.pagination = inspected.pagination;
       }
 
-      if (this.caseHash) {
+      const caseHash = this.caseHash;
+      const outdated = () => this.caseHash !== caseHash || working();
+      if (caseHash) {
         try {
-          const cpResp = await this._sendBgMessage(MSG.GET_SESSION_CHECKPOINT, { caseHash: this.caseHash });
+          const cpResp = await this._sendBgMessage(MSG.GET_SESSION_CHECKPOINT, { caseHash });
+          if (outdated()) return this.getPublicState();
           this.sessionCheckpoint = cpResp && cpResp.checkpoint ? cpResp.checkpoint : null;
         } catch {
           // keep previous value
         }
+        if (outdated()) return this.getPublicState();
+      }
+
+      // The open window asks for the state every two seconds: reading the open page again must not
+      // put its count in the place of the count of all pages.
+      if (this.fullScan && (inspected.portalStatus === PORTAL_STATUS.READY || inspected.portalStatus === PORTAL_STATUS.EMPTY_CASE)) {
+        if (inspected.portalStatus === PORTAL_STATUS.READY && selectionLib.fullScanHolds(this.fullScan, {
+          caseHash: this.caseHash,
+          totalPages: this.pagination.totalPages,
+          page: this.pagination.currentPage,
+          items: inspected.items
+        })) {
+          await this._showFullScan(outdated);
+          this._emitStateUpdate();
+          return this.getPublicState();
+        }
+        this.fullScan = null;
       }
 
       if (inspected.portalStatus === PORTAL_STATUS.READY || inspected.portalStatus === PORTAL_STATUS.EMPTY_CASE) {
@@ -459,42 +1889,194 @@
             recentSkipped = plan.recentSkipped;
           }
         }
-        let alreadyCompletedCount = 0;
-
-        if (items.length > 0 && this.caseHash) {
-          try {
-            const resp = await this._sendBgMessage(MSG.QUERY_COMPLETED_HASHES, {
-              caseHash: this.caseHash,
-              docHashes: items.map((it) => it.docHash)
-            });
-            if (resp && Array.isArray(resp.completedHashes)) {
-              const doneSet = new Set(resp.completedHashes);
-              for (const it of items) {
-                if (doneSet.has(it.docHash) || this.sessionCompletedHashes.has(it.docHash)) {
-                  alreadyCompletedCount += 1;
-                }
-              }
-            }
-          } catch {
-            // Ignore storage lookup error
-          }
-        }
-
         const isSinglePage = !this.pagination.hasPagination || this.pagination.totalPages <= 1;
+        const already = await this._countAlreadyDownloaded(items, isSinglePage);
+        if (outdated()) return this.getPublicState();
+        const alreadyCompletedCount = already.count;
+
+        // Attachments behind unopened "Ekleri Göster" links are counted as UYAP announces them; the
+        // links are opened only when a download, a folder sync or a selection list is started.
+        const waiting = items.filter((it) => !it.isAttachment && it.pendingAttachments > 0);
+        const pending = waiting.reduce((n, it) => n + it.pendingAttachments, 0);
+        // The opened links' numbers are no longer in the tree: the last scan's count is used.
+        const notShown = attachmentsNotShown(items);
+        if (waiting.length > 0 || !this.notShownAttachments || notShown.attachments > this.notShownAttachments.attachments) {
+          this.notShownAttachments = notShown;
+        }
         const attachmentTotal = items.filter((it) => it.isAttachment).length;
         this.scanSummary = {
           mainDocCount: items.length - attachmentTotal,
-          attachmentCount: attachmentTotal,
-          uniqueCount: items.length,
+          attachmentCount: attachmentTotal + pending,
+          uniqueCount: items.length + pending,
+          pendingAttachmentDocs: waiting.length,
+          pendingAttachments: pending,
           duplicateRecentSkipped: recentSkipped,
           alreadyCompletedCount,
+          completedSource: already.source,
           isAllPagesScanned: isSinglePage,
           scannedPagesCount: 1
         };
+        // With several pages only the open page is read here: the count is a lower bound until
+        // every page is counted ("Tüm sayfaları say") or a download reads the whole list.
+        const r = await this._updateNewInfo(items.filter((it) => !it.identityUnsure).map((it) => it.docHash), isSinglePage);
+        if (r && this.newInfo && this.newInfo.count > 0) {
+          this.newInfo.count += waiting.filter((it) => r.newHashes.has(it.docHash)).reduce((n, it) => n + it.pendingAttachments, 0);
+          this._updateNewBadge();
+        }
       }
 
       this._emitStateUpdate();
       return this.getPublicState();
+    }
+
+    /** The count of all pages, with what was downloaded and what is new worked out anew. */
+    async _showFullScan(outdated) {
+      const full = this.fullScan;
+      const already = await this._countAlreadyDownloaded(full.items, true);
+      const r = await this._updateNewInfo(full.items.filter((it) => !it.identityUnsure).map((it) => it.docHash), true);
+      if (r && this.newInfo) {
+        // Attachments not opened yet come with their new main document, as in the count of one page
+        this.newInfo.count += full.items.filter((it) => !it.isAttachment && it.pendingAttachments > 0 && r.newHashes.has(it.docHash)).reduce((n, it) => n + it.pendingAttachments, 0);
+        this._updateNewBadge();
+      }
+      if (outdated() || this.fullScan !== full) return;
+      this.scanSummary = { ...full.summary, alreadyCompletedCount: already.count, completedSource: already.source };
+    }
+
+    /* ------------------------------------------------------------------------------------------
+     * New documents since the last download
+     *
+     * When a case's download or folder sync is completed, the identities (docHash) of its list are
+     * kept with the time of that listing (MSG.SAVE_KNOWN_DOCS). A document is new when it is in
+     * the list now but was not then (selection.computeNewHashes; the download history serves as
+     * the baseline until such a record exists). Opening the extension window does not change it.
+     * ---------------------------------------------------------------------------------------- */
+
+    /**
+     * New documents among the given identities of a case: the one last read in this tab, unless told
+     * otherwise (the Evrak tab shows a case before anything of Kâtip has read it).
+     */
+    async _newHashesFor(hashes, caseHash = this.caseHash) {
+      const list = Array.isArray(hashes) ? hashes : [];
+      let known = null;
+      let history = null;
+      if (caseHash) {
+        try {
+          const resp = await this._sendBgMessage(MSG.GET_KNOWN_DOCS, { caseHash });
+          known = resp && resp.known ? resp.known : null;
+        } catch {
+          known = null;
+        }
+        if (!known && list.length > 0) {
+          try {
+            const resp = await this._sendBgMessage(MSG.QUERY_COMPLETED_HASHES, { caseHash, docHashes: list });
+            history = resp && Array.isArray(resp.completedHashes) ? resp.completedHashes : null;
+          } catch {
+            history = null;
+          }
+        }
+      }
+      return { ...selectionLib.computeNewHashes(list, known, history), known };
+    }
+
+    /** Updates the new-document count of the open case (exact: the whole list was read). */
+    async _updateNewInfo(hashes, exact) {
+      if (!this.caseHash) {
+        this.newInfo = null;
+        return null;
+      }
+      const caseHash = this.caseHash;
+      const r = await this._newHashesFor(hashes, caseHash);
+      // Another case was opened meanwhile: its number is not this one
+      if (this.caseHash !== caseHash) return null;
+      this.newInfo = { baseline: r.baseline, at: r.at, count: r.newHashes.size, exact: Boolean(exact) };
+      this._updateNewBadge();
+      return r;
+    }
+
+    /** "+N" on the toolbar icon for this tab while no download or scan runs. */
+    _updateNewBadge() {
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) return;
+      const n = this.newInfo ? this.newInfo.count : 0;
+      const text = n > 0 ? `+${n > 99 ? 99 : n}` : '';
+      this.badgeText = text;
+      this._sendBgMessage(MSG.SET_BADGE_STATE, { text, color: NEW_BADGE_COLOR }).catch(() => {});
+    }
+
+    /**
+     * Keeps the list of a completed download or sync as the case's known documents, with the number
+     * of attachments of each main document (from the entries, or as already counted). A watched case
+     * has no new documents after it.
+     */
+    async _saveKnownDocs(hashes, items = null, attachments = null) {
+      if (!this.caseHash || !Array.isArray(hashes)) return;
+      const per = attachments || (Array.isArray(items) ? selectionLib.attachmentsOf(items) : null);
+      const att = per ? selectionLib.attachmentTotals(per) : undefined;
+      const resp = await this._sendBgMessage(MSG.SAVE_KNOWN_DOCS, { caseHash: this.caseHash, hashes, att }).catch(() => null);
+      if (resp && resp.ok) {
+        this.newInfo = { baseline: selectionLib.BASELINE.KNOWN, at: Number(resp.at) || Date.now(), count: 0, exact: true };
+        this._watchAction({ type: 'seen', h: this.caseHash }).catch(() => {});
+      }
+    }
+
+    /** Watches the page for a case window being opened or its list changing (debounced). */
+    _setupAutoCheck() {
+      if (pageState.watchChanges(() => this._scheduleAutoCheck())) this._scheduleAutoCheck();
+    }
+
+    _scheduleAutoCheck() {
+      if (this.autoCheckTimer) return;
+      this.autoCheckTimer = setTimeout(() => {
+        this.autoCheckTimer = null;
+        this._autoCheckNew().catch(() => {});
+      }, 1500);
+    }
+
+    /**
+     * When a case window is open and its list differs from the last check, the open page is read
+     * as the extension window reads it (no clicks) and the toolbar badge shows the new documents.
+     */
+    async _autoCheckNew() {
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) return;
+      if (!caseWindow.isCaseOpen()) {
+        this.autoCheckSignature = '';
+        if (await this._followCaseWindow()) this._emitStateUpdate();
+        return;
+      }
+      const signature = documentTree.listFingerprint();
+      if (!signature) return;
+      if (signature === this.autoCheckSignature) return;
+      if (!isAgreementAccepted(await readAgreementRecord())) return;
+      await this.settingsReady;
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) return;
+      this.autoCheckSignature = signature;
+      await this.refreshCurrentPageScan(false);
+    }
+
+    /**
+     * After a run the state is not read from the page again, so that its summary stays. When the case
+     * window was closed meanwhile, no case is shown as open; opened again, the case comes back with
+     * its summary (another case starts anew).
+     * @returns {Promise<boolean>} true when what is open has changed
+     */
+    async _followCaseWindow() {
+      const ended = [RUN_STATUS.COMPLETED, RUN_STATUS.COMPLETED_WITH_ERRORS, RUN_STATUS.STOPPED, RUN_STATUS.ERROR];
+      if (!ended.includes(this.runStatus) || this.queueRun) return false;
+      const before = this.portalStatus;
+      const info = caseWindow.openCaseInfo();
+      if (info) {
+        // Opened again: read until its Evrak tab is shown, then left as it is. Another case may have
+        // been opened before the closing of the last one was noticed.
+        if (before === PORTAL_STATUS.READY || before === PORTAL_STATUS.EMPTY_CASE) {
+          if (!info.caseNo || !this.caseHash || (await sha256Hex(buildCaseSignature(info.title))) === this.caseHash) return false;
+        }
+        await this.refreshCurrentPageScan(false);
+        return true;
+      }
+      if (before === PORTAL_STATUS.NO_CASE_OPEN) return false;
+      this.portalStatus = PORTAL_STATUS.NO_CASE_OPEN;
+      this.portalMessage = 'Açık bir dava dosyası penceresi bulunamadı. Lütfen UYAP Vatandaş Portal\'da dava dosyasını açın.';
+      return true;
     }
 
     /**
@@ -509,22 +2091,20 @@
       // Tree walks run while the user may be on another tab (sync page): waits use the wake service.
       this._ensureBackgroundPort();
       this.lastError = '';
+      this.fullScan = null;
       this.abortController = new AbortController();
       const signal = this.abortController.signal;
       this._emitStateUpdate();
 
       try {
-        const bridgeResp = await this._sendBgMessage(MSG.PREPARE_MAIN_BRIDGE);
-        if (bridgeResp && bridgeResp.nonce) {
-          this.bridgeNonce = bridgeResp.nonce;
-        }
+        await bridge.prepare();
 
-        const initial = await inspectPortalState(document, this.settings);
+        const initial = await inspectPortalStateSettled(signal);
         if (initial.portalStatus === PORTAL_STATUS.EVRAK_TAB_INACTIVE) {
-          await activateEvrakTab(document, signal);
+          await activateEvrakTab(signal);
         }
 
-        const readyState = await inspectPortalState(document, this.settings);
+        const readyState = await inspectPortalStateSettled(signal);
         if (readyState.portalStatus !== PORTAL_STATUS.READY) {
           this.portalStatus = readyState.portalStatus;
           this.portalMessage = readyState.message;
@@ -538,34 +2118,43 @@
         const totalPages = readyState.pagination.totalPages || 1;
         const startPage = readyState.pagination.currentPage || 1;
 
+        this._checkPortalParts();
         const scanPlan = this._createRunPlan();
-        const allDocHashes = [];
+        const allItems = [];
+        const pages = new Map();
         let mainCount = 0;
         let attCount = 0;
         let dupSkipped = 0;
+        let pendingDocs = 0;
+        let pending = 0;
+        const countPending = (item) => {
+          if (item.isAttachment || !(item.pendingAttachments > 0)) return;
+          pendingDocs += 1;
+          pending += item.pendingAttachments;
+        };
 
         for (let p = 1; p <= totalPages; p += 1) {
           this.currentActionText = `Sayfalar taranıyor (${p} / ${totalPages})...`;
           this._emitStateUpdate();
 
-          await navigateToPage(p, document, signal, (el) => this._triggerMainWorldClick(el));
-          await expandAllFoldersOnCurrentPage(document, signal);
+          await navigateToPage(p, signal);
+          await expandAllFoldersOnCurrentPage(signal);
 
-          const caseContainer = findCaseContainer(document);
-          const evrakTab = findEvrakTabState(caseContainer, document);
-          const treeRoot = findDocumentTreeRoot(evrakTab.pane);
-          const pageResult = await collectPageItems(treeRoot, this.caseInfo, p, this.settings);
+          const pageResult = await documentTree.readPage(this.caseInfo, p);
+          pages.set(p, selectionLib.pageSignature(pageResult.items));
 
           const plannedItems = await this._dedupeItems(pageResult.items, scanPlan);
           for (const item of plannedItems) {
-            allDocHashes.push(item.docHash);
+            countPending(item);
+            allItems.push(item);
             if (item.isAttachment) attCount += 1;
             else mainCount += 1;
           }
         }
 
         for (const item of await this._resolveRecentItems(scanPlan)) {
-          allDocHashes.push(item.docHash);
+          countPending(item);
+          allItems.push(item);
           if (item.isAttachment) attCount += 1;
           else mainCount += 1;
         }
@@ -573,33 +2162,34 @@
 
         // Return back to page 1 ready for download
         if (totalPages > 1 && startPage === 1) {
-          await navigateToPage(1, document, signal, (el) => this._triggerMainWorldClick(el));
+          await navigateToPage(1, signal);
         }
 
-        let alreadyCompletedCount = 0;
-        if (allDocHashes.length > 0 && this.caseHash) {
-          const resp = await this._sendBgMessage(MSG.QUERY_COMPLETED_HASHES, {
-            caseHash: this.caseHash,
-            docHashes: allDocHashes
-          });
-          if (resp && Array.isArray(resp.completedHashes)) {
-            alreadyCompletedCount = resp.completedHashes.length;
-          }
-        }
+        const already = await this._countAlreadyDownloaded(allItems, true);
+        const alreadyCompletedCount = already.count;
 
-        const latestPag = (await inspectPortalState(document, this.settings)).pagination || this.pagination;
+        this.lastScanHashes = allItems.filter((it) => !it.identityUnsure).map((it) => it.docHash);
+        this.lastScanAttachments = selectionLib.attachmentsOf(allItems);
+        this._rememberTree(allItems, totalPages);
+        await this._updateNewInfo(this.lastScanHashes, true);
+        const latestPag = (await inspectPortalState()).pagination || this.pagination;
         this.pagination = latestPag;
         this.scanSummary = {
           mainDocCount: mainCount,
-          attachmentCount: attCount,
-          uniqueCount: mainCount + attCount,
+          attachmentCount: attCount + pending,
+          uniqueCount: mainCount + attCount + pending,
+          pendingAttachmentDocs: pendingDocs,
+          pendingAttachments: pending,
           duplicateRecentSkipped: dupSkipped,
           alreadyCompletedCount,
+          completedSource: already.source,
           isAllPagesScanned: true,
           scannedPagesCount: totalPages
         };
-        this.currentActionText = `Tarama tamamlandı: Toplam ${mainCount + attCount} dosya bulundu.`;
+        if (totalPages > 1) this.fullScan = { caseHash: this.caseHash, totalPages, pages, items: allItems, summary: this.scanSummary };
+        this.currentActionText = `Tarama tamamlandı: Toplam ${mainCount + attCount + pending} dosya bulundu.`;
         this.runStatus = RUN_STATUS.IDLE;
+        this._updateNewBadge();
       } catch (err) {
         if (err && err.name === 'AbortError') {
           this.runStatus = RUN_STATUS.IDLE;
@@ -622,12 +2212,16 @@
         seenEvrakIds: new Set(),
         seenHashes: new Set(),
         hashOccurrences: new Map(),
+        firstByHash: new Map(),
         collisions: [],
         realIndex: createRealFolderIndex(),
         recentQueue: [],
         recentSeenIds: new Set(),
         recentSeenKeys: new Set(),
         recentSkippedRefs: new Set(),
+        recentIdentities: new Set(),
+        // Attachments announced by the "Ekleri Göster" links opened in this scan
+        announced: new Map(),
         recentResolved: false,
         recentSkipped: 0
       };
@@ -649,6 +2243,8 @@
       // queued only once while two distinct entries with the same identity are both kept.
       const pageIdentityCount = new Map();
       for (const item of items || []) {
+        // The identity made from the row alone, before the list's other rows changed it (treeKnown)
+        if (!item.baseHash) item.baseHash = item.docHash;
         if (item.inRecentFolder && !runPlan.recentResolved) {
           if (item.isAttachment) {
             if (runPlan.recentSkippedRefs.has(item.parentRef)) continue;
@@ -665,32 +2261,57 @@
             runPlan.recentSeenKeys.add(key);
           }
           if (item.inMemoryEvrakId) {
-            if (runPlan.recentSeenIds.has(item.inMemoryEvrakId)) continue;
-            runPlan.recentSeenIds.add(item.inMemoryEvrakId);
+            const placeKey = treePositionKey(item);
+            if (runPlan.recentSeenIds.has(placeKey)) continue;
+            runPlan.recentSeenIds.add(placeKey);
           }
           runPlan.recentQueue.push(item);
           continue;
         }
 
         if (item.inMemoryEvrakId) {
-          if (runPlan.seenEvrakIds.has(item.inMemoryEvrakId)) continue;
-          runPlan.seenEvrakIds.add(item.inMemoryEvrakId);
+          const placeKey = treePositionKey(item);
+          if (runPlan.seenEvrakIds.has(placeKey)) continue;
+          runPlan.seenEvrakIds.add(placeKey);
         } else if (runPlan.seenHashes.has(item.docHash)) {
           continue;
         }
 
         // Two different tree entries (different evrak_id) can carry identical visible metadata
-        // (name, date, birim evrak no, type). The first occurrence keeps the plain identity; every
-        // further occurrence gets an identity derived from its order in the tree, so it is never
-        // mistaken for the first one.
-        if (item.inMemoryEvrakId && !item.identityCollision) {
+        // (name, date, birim evrak no, type). When the tree tells their global evrak no (a main
+        // document with attachments, or an attachment through its main document), both are told
+        // apart by that number, whatever order UYAP lists them in. Otherwise the first occurrence
+        // keeps the plain identity and every further occurrence gets an identity derived from its
+        // order in the tree, so it is never mistaken for the first one.
+        if (item.inMemoryEvrakId && !item.identityCollision && !item.numberKeyed) {
           const baseHash = item.docHash;
           const occurrence = (runPlan.hashOccurrences.get(baseHash) || 0) + 1;
           runPlan.hashOccurrences.set(baseHash, occurrence);
-          if (occurrence > 1) {
-            item.identityCollision = occurrence;
-            item.docHash = await sha256Hex(`${item.canonicalSignature}|occ:${occurrence}`);
-            runPlan.collisions.push(item);
+          if (occurrence === 1) {
+            runPlan.firstByHash.set(baseHash, item);
+          } else {
+            const first = runPlan.firstByHash.get(baseHash);
+            const itemNo = knownGlobalNo(item);
+            const firstNo = first ? knownGlobalNo(first) : '';
+            if (itemNo && firstNo && itemNo !== firstNo) {
+              if (!first.numberKeyed) {
+                runPlan.seenHashes.delete(first.docHash);
+                first.docHash = await sha256Hex(`${first.canonicalSignature}|no:${firstNo}`);
+                first.numberKeyed = true;
+                runPlan.seenHashes.add(first.docHash);
+              }
+              item.docHash = await sha256Hex(`${item.canonicalSignature}|no:${itemNo}`);
+              item.numberKeyed = true;
+            } else {
+              // Their attachments, once opened, may still tell them apart by number.
+              if (item.pendingAttachments > 0 || (first && first.pendingAttachments > 0)) {
+                item.identityUnsure = true;
+                if (first) first.identityUnsure = true;
+              }
+              item.identityCollision = occurrence;
+              item.docHash = await sha256Hex(`${item.canonicalSignature}|occ:${occurrence}`);
+              runPlan.collisions.push(item);
+            }
           }
         }
 
@@ -725,37 +2346,295 @@
     }
 
     /**
+     * Main documents of "Son 20 Evrak" whose attachments need not be opened: they are dropped from
+     * the list anyway, because the document is under "Tüm Evraklar" of the same page or was already
+     * listed in the recent folder of an earlier page.
+     */
+    _recentRefsToLeave(pageItems, page, runPlan) {
+      const recent = pageItems.filter((it) => it.inRecentFolder && !it.isAttachment);
+      const leave = new Set();
+      if (recent.length === 0) return leave;
+      for (const it of recent) {
+        const key = buildEvrakIdentityKey(it.label, it.meta);
+        if (page === 1) runPlan.recentIdentities.add(key);
+        else if (runPlan.recentIdentities.has(key)) leave.add(it.ref);
+      }
+      if (this.settings.deduplicateRecentFolder !== false) {
+        const index = createRealFolderIndex();
+        for (const it of pageItems) index.add(it);
+        const kept = new Set(selectRecentOnlyItems(recent, index).kept.map((it) => it.ref));
+        for (const it of recent) if (!kept.has(it.ref)) leave.add(it.ref);
+      }
+      return leave;
+    }
+
+    /**
+     * Reads the open page with the attachments of its documents: the portal lists attachments only
+     * after "Ekleri Göster" is clicked on each document, so the links are opened first. A document
+     * whose attachments the portal does not open keeps pendingAttachments > 0 and is reported.
+     */
+    async _readPageItems(page, signal, runPlan) {
+      const read = async () => {
+        const result = await documentTree.readPage(this.caseInfo, page);
+        for (const it of result.items) {
+          if (it.isAttachment) continue;
+          // What an opened link had announced is no longer in the tree: kept for the whole scan.
+          const key = `${it.ref}|${it.label}`;
+          const known = runPlan.announced.get(key) || 0;
+          if (it.announcedAttachments > known) runPlan.announced.set(key, it.announcedAttachments);
+          else it.announcedAttachments = known;
+        }
+        return result;
+      };
+
+      let result = await read();
+      const gaveUp = new Set();
+      let streak = 0;
+      // Read again after opening; a tree drawn again meanwhile holds unopened links once more.
+      for (let round = 0; round < 4; round += 1) {
+        const leave = this._recentRefsToLeave(result.items, page, runPlan);
+        const waiting = result.items.filter((it) => !it.isAttachment && it.pendingAttachments > 0 && !leave.has(it.ref) && !gaveUp.has(it.ref));
+        if (waiting.length === 0 || streak >= ATTACHMENT_FAILURE_STREAK_LIMIT) break;
+        const before = this.currentActionText;
+        for (let i = 0; i < waiting.length; i += 1) {
+          await this._waitIfPausedOrAborted(signal);
+          this.currentActionText = `Ekler portalda açılıyor (Ekleri Göster): ${i + 1} / ${waiting.length}...`;
+          this._emitStateUpdate();
+          const res = await openAttachmentsOf(waiting[i], signal);
+          if (res.ok) {
+            streak = 0;
+          } else {
+            streak += 1;
+            gaveUp.add(waiting[i].ref);
+            this._log('warn', `${waiting[i].label}: ekleri portalda açılamadı (${res.message}).`);
+            if (streak >= ATTACHMENT_FAILURE_STREAK_LIMIT) {
+              this._log('warn', `UYAP art arda ${streak} evrakın eklerini açmadığı için bu sayfadaki diğer ekler denenmedi.`);
+              break;
+            }
+          }
+          await sleep(120, signal);
+        }
+        this.currentActionText = before;
+        this._emitStateUpdate();
+        result = await read();
+      }
+      return result;
+    }
+
+    /** Documents of a list whose announced attachments are not (all) in it, by kind. */
+    _attachmentGaps(items) {
+      const out = { notRead: [], notShown: [], fewer: [] };
+      for (const it of items || []) {
+        if (it.runOutcome === RUN_OUTCOME.NOT_SELECTED) continue;
+        const gap = attachmentGapOf(it);
+        if (gap) out[gap].push(it);
+      }
+      return out;
+    }
+
+    /** A list that must be complete (folder sync, selection) is refused while attachments are unread. */
+    _requireAttachmentsRead(items) {
+      const { notRead } = this._attachmentGaps(items);
+      if (notRead.length === 0) return;
+      throw new Error(
+        `UYAP ${notRead.length} evrakın eklerini açmadığı için evrak listesi eksik okundu (${listLabels(notRead, 5)}). ` +
+          'Bir süre sonra yeniden denenmelidir.'
+      );
+    }
+
+    _logAttachmentGaps(items) {
+      const { notRead, notShown, fewer } = this._attachmentGaps(items);
+      this.notShownAttachments = attachmentsNotShown(items);
+      const missing = this.notShownAttachments.attachments;
+      if (missing > 0) {
+        this._log('info', `UYAP’ın bildirdiği toplam: ${items.length + missing} dosya. Portalda listelenen: ${items.length}; bildirilip gösterilmeyen ek: ${missing}.`);
+      }
+      if (notShown.length > 0) {
+        this._log('warn', `UYAP ${notShown.length} evrakın eki olduğunu bildiriyor ancak “Ekleri Göster” açıldığında ek göstermiyor; bu ekler indirilemez (dava dosyasında kendi başına zaten listelenen belgeler olmaları beklenir; portal hangi belge olduklarını bildirmez): ${listLabels(notShown)}.`);
+      }
+      if (fewer.length > 0) {
+        this._log('warn', `UYAP ${fewer.length} evrakta bildirdiğinden az ek gösteriyor: ${fewer.slice(0, 12).map((it) => `${it.label} (bildirilen ${it.announcedAttachments}, gösterilen ${it.childCount})`).join(', ')}.`);
+      }
+      if (notRead.length > 0) {
+        this._log('warn', `${notRead.length} evrakın ekleri portalda açılamadığı için bu indirmede inmeyecek: ${listLabels(notRead)}.`);
+      }
+    }
+
+    /**
+     * Compares the main documents of a page (outside “Son 20 Evrak”) with the earlier pages:
+     * repeats — the earlier page that lists exactly the same documents in the same folders (the
+     * portal repeated the whole tree); again — how many documents look like one of an earlier page
+     * but have another id. Those are kept: two documents may look the same (see _dedupeItems).
+     */
+    _comparePage(page, pageItems, pageDocs) {
+      const docs = (pageItems || []).filter((it) => !it.isAttachment && !it.inRecentFolder);
+      const keyOf = (it) => `${(it.folderSegments || []).map((x) => stripFolderCount(x)).join('/')}|${buildEvrakIdentityKey(it.label, it.meta)}`;
+      const keys = docs.map(keyOf).sort();
+      const signature = keys.join('\n');
+      const ids = new Set();
+      const before = new Set();
+      let repeats = 0;
+      for (const [n, p] of pageDocs) {
+        if (p.signature === signature && docs.length > 0 && !repeats) repeats = n;
+        p.keys.forEach((k) => before.add(k));
+        p.ids.forEach((id) => ids.add(id));
+      }
+      // One or two documents may be others that look the same: a repetition is told only from a
+      // longer list, or from the entries' own ids.
+      if (repeats && docs.length < 3 && !docs.every((it) => ids.has(it.inMemoryEvrakId))) repeats = 0;
+      const again = repeats ? 0 : docs.filter((it) => before.has(keyOf(it)) && !ids.has(it.inMemoryEvrakId)).length;
+      pageDocs.set(page, { signature, keys, ids: docs.map((it) => it.inMemoryEvrakId).filter(Boolean) });
+      return { repeats, again };
+    }
+
+    /**
      * Reads every page of the case (no download) and returns the unique items in natural order:
      * the entries of the real folders page by page, then the kept "Son 20 Evrak" entries.
      */
     async _scanAllPages(totalPages, signal, { stable = false, describe = null } = {}) {
       const runPlan = this._createRunPlan();
       const items = [];
+      const pageDocs = new Map();
+      this.pageFileCounts = new Map();
+      this._checkPortalParts();
       for (let page = 1; page <= totalPages; page += 1) {
         await this._waitIfPausedOrAborted(signal);
         this.progress.currentPage = page;
         this.currentActionText = describe ? describe(page, totalPages) : `Sayfa ${page} / ${totalPages} taranıyor...`;
         this._emitStateUpdate();
 
-        await navigateToPage(page, document, signal, (el) => this._triggerMainWorldClick(el));
-        await expandAllFoldersOnCurrentPage(document, signal);
+        await navigateToPage(page, signal);
+        await expandAllFoldersOnCurrentPage(signal);
 
-        const caseContainer = findCaseContainer(document);
-        if (!caseContainer) {
+        const pageResult = stable
+          ? await this._collectStablePageItems(page, signal, runPlan)
+          : await this._readPageItems(page, signal, runPlan);
+        if (!caseWindow.isCaseOpen()) {
           throw new Error('Tarama sırasında dava dosyası penceresi kapandı.');
         }
-        const evrakTab = findEvrakTabState(caseContainer, document);
-        const treeRoot = findDocumentTreeRoot(evrakTab.pane);
-        if (!treeRoot) {
-          throw new Error(`Sayfa ${page} üzerinde evrak ağacı tanınamadı.`);
+        this.pageFileCounts.set(page, mainDocumentCount());
+        // The tree may be repeated on a later page with newly issued ids: every page is compared
+        // with the earlier ones before anything is downloaded.
+        const seen = this._comparePage(page, pageResult.items, pageDocs);
+        if (seen.repeats) {
+          this._log('warn', `Sayfa ${page}, sayfa ${seen.repeats} ile aynı evrakları listeliyor; yinelenen liste ayrıca indirilmeyecek.`);
+        } else if (seen.again > 0) {
+          this._log('info', `Sayfa ${page}: ${seen.again} evrakın görünen bilgileri önceki sayfalardaki bir evrakla aynı; ayrı evrak olabilecekleri için listede tutuldu.`);
         }
-        const pageResult = stable
-          ? await this._collectStablePageItems(page, signal)
-          : await collectPageItems(treeRoot, this.caseInfo, page, this.settings);
-        items.push(...(await this._dedupeItems(pageResult.items, runPlan)));
+        const pageItems = seen.repeats ? pageResult.items.filter((it) => it.inRecentFolder) : pageResult.items;
+        items.push(...(await this._dedupeItems(pageItems, runPlan)));
       }
       items.push(...(await this._resolveRecentItems(runPlan)));
+      if (stable) this._requireAttachmentsRead(items);
+      this._logAttachmentGaps(items);
+      this._rememberTree(items, totalPages);
       return { items, runPlan };
+    }
+
+    /**
+     * Keeps, for the Evrak tab's additions, the identity every row got in a full reading of the tree:
+     * a row's own identity (base) may change by the list's other pages (|no:, |occ:N); a row the
+     * reading was unsure of is left out. Memory only, for the open case.
+     */
+    _rememberTree(items, totalPages) {
+      const byRef = new Map();
+      for (const it of items || []) {
+        if (!it || !it.ref || !it.baseHash || it.identityUnsure) continue;
+        byRef.set(it.ref, { base: it.baseHash, h: it.docHash });
+      }
+      this.treeKnown = { caseHash: this.caseHash, totalPages: Number(totalPages) || 1, mains: new Map(this.pageFileCounts || []), byRef, at: Date.now() };
+    }
+
+    /**
+     * The rows of the Evrak tab now drawn, each with its identity only where it is certain (the
+     * review's rule): a tree of one page is read as a download reads it (_dedupeItems, the recent
+     * folder after); on a tree of more pages a row takes the identity the last full reading gave it,
+     * only when its own identity and place are the same. A row of “Son 20 Evrak”, of a page not read,
+     * or unsure, gets no marks and no box. Nothing of the page is touched (document-tree.js reads).
+     *   → { caseHash, page, totalPages, reason: '' | 'pages' | 'lazy', byEl: Map(el → doc), docs }
+     */
+    async _evrakRowsNow() {
+      const info = caseWindow.openCaseInfo();
+      if (!info || !info.title) {
+        this.treeKnown = null;
+        this._evrakCache = null;
+        return null;
+      }
+      const sig = documentTree.treeSignature();
+      const cached = this._evrakCache;
+      if (cached && sig && cached.sig === sig && Date.now() - cached.at < 4000) return cached.value;
+      // Every row's addition asks at once: one reading serves them all
+      if (this._evrakPending && this._evrakPending.sig === sig) return this._evrakPending.job;
+      const job = this._readEvrakRows(info, sig);
+      this._evrakPending = { sig, job };
+      try {
+        return await job;
+      } finally {
+        if (this._evrakPending && this._evrakPending.job === job) this._evrakPending = null;
+      }
+    }
+
+    async _readEvrakRows(info, sig) {
+      const caseHash = await sha256Hex(buildCaseSignature(info.title));
+      const read = await documentTree.readTreeRows(info);
+      if (!read) return null;
+      const copies = read.rows.map((r) => ({ ...r.item }));
+      const elOf = new Map(read.rows.map((r) => [r.item.ref, r.el]));
+      const sure = new Map(); // ref -> item with its final identity
+      let reason = '';
+      const known = this.treeKnown && this.treeKnown.caseHash === caseHash ? this.treeKnown : null;
+      if (read.totalPages === 1 && !read.lazy) {
+        const plan = this._createRunPlan();
+        const out = await this._dedupeItems(copies, plan);
+        out.push(...(await this._resolveRecentItems(plan)));
+        for (const it of out) if (!it.inRecentFolder && !it.identityUnsure && !it.identityCollision) sure.set(it.ref, it);
+      } else if (known && known.totalPages === read.totalPages && (!known.mains.has(read.page) || known.mains.get(read.page) === read.mains)) {
+        for (const it of copies) {
+          const k = known.byRef.get(it.ref);
+          if (k && k.base === it.docHash && !it.inRecentFolder) sure.set(it.ref, { ...it, docHash: k.h });
+        }
+      } else {
+        reason = read.lazy ? 'lazy' : 'pages';
+      }
+      const items = [...sure.values()].filter((it) => elOf.get(it.ref));
+      const described = describeIndexDocuments(items, info, this.settings);
+      const hashes = items.map((it) => it.docHash);
+      // Asked for the case on screen: this.caseHash is the case last read in this tab — another one
+      // after a queue, none before the first work — and its history would mark these rows wrongly.
+      const fresh = hashes.length ? await this._newHashesFor(hashes, caseHash).catch(() => null) : null;
+      const newSet = fresh && fresh.baseline !== selectionLib.BASELINE.NONE ? fresh.newHashes : new Set();
+      const done = hashes.length ? await this._historyHashes(items, '', caseHash) : new Set();
+      const inSession = caseHash === this.caseHash ? this.sessionCompletedHashes : new Set();
+      const counts = hashes.length ? await this._sendBgMessage(MSG.PORTAL_COUNTS, { hs: [], docs: hashes }).catch(() => null) : null;
+      const byRefH = new Map(items.map((it) => [it.ref, it.docHash]));
+      const byEl = new Map();
+      const docs = items.map((it, i) => {
+        const d = described[i];
+        const doc = {
+          h: it.docHash,
+          parentH: it.isAttachment ? byRefH.get(it.parentRef) || '' : '',
+          label: d.label,
+          date: d.date,
+          type: d.type,
+          evrakNo: d.evrakNo,
+          globalNo: d.globalNo,
+          isAttachment: Boolean(it.isAttachment),
+          isNew: newSet.has(it.docHash),
+          done: done.has(it.docHash) || inSession.has(it.docHash),
+          notes: counts && counts.docs && counts.docs[it.docHash] ? Number(counts.docs[it.docHash].notes) || 0 : 0
+        };
+        byEl.set(elOf.get(it.ref), doc);
+        return doc;
+      });
+      const value = { caseHash, page: read.page, totalPages: read.totalPages, reason, byEl, docs };
+      this._evrakCache = { sig, at: Date.now(), value };
+      return value;
+    }
+
+    /** Whether a work of Kâtip runs in this tab (the Evrak tab's additions are taken away meanwhile). */
+    _katipBusy() {
+      return this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || this.runStatus === RUN_STATUS.STOPPING ||
+        Boolean(this.watchRun) || this._hearingsRunning() || Boolean(this.queueRun || this.queueWaiting || this.queueMergeWait);
     }
 
     /**
@@ -869,44 +2748,51 @@
       return this.getPublicState();
     }
 
+    /*
+     * Long-path decisions are kept encrypted by the background (the device key is out of reach of
+     * this tab): asked for, saved and cleared with MSG.NAMING_DECISION.
+     */
     async _loadNamingDecision() {
       if (!this.caseHash) return null;
-      try {
-        const stored = await chrome.storage.local.get(STORAGE_KEYS.NAMING_DECISIONS);
-        const all = (stored && stored[STORAGE_KEYS.NAMING_DECISIONS]) || {};
-        const rec = all[this.caseHash];
-        return rec && rec.decision ? rec.decision : null;
-      } catch {
-        return null;
-      }
+      const resp = await this._sendBgMessage(MSG.NAMING_DECISION, { op: 'get', caseHash: this.caseHash }).catch(() => null);
+      return resp && resp.ok && resp.decision ? resp.decision : null;
     }
 
     async _saveNamingDecision(decision) {
       if (!this.caseHash) return;
-      try {
-        const stored = await chrome.storage.local.get(STORAGE_KEYS.NAMING_DECISIONS);
-        const all = { ...((stored && stored[STORAGE_KEYS.NAMING_DECISIONS]) || {}) };
-        all[this.caseHash] = { decision, savedAt: Date.now() };
-        const keys = Object.keys(all).sort((a, b) => (all[b].savedAt || 0) - (all[a].savedAt || 0));
-        for (const k of keys.slice(LIMITS.MAX_STORED_NAMING_DECISIONS)) delete all[k];
-        await chrome.storage.local.set({ [STORAGE_KEYS.NAMING_DECISIONS]: all });
-      } catch {
-        // The decision then applies to this run only
-      }
+      // When it cannot be kept the decision applies to this run only
+      await this._sendBgMessage(MSG.NAMING_DECISION, { op: 'set', caseHash: this.caseHash, decision }).catch(() => null);
     }
 
     async _clearNamingDecision() {
       if (!this.caseHash) return;
-      try {
-        const stored = await chrome.storage.local.get(STORAGE_KEYS.NAMING_DECISIONS);
-        const all = { ...((stored && stored[STORAGE_KEYS.NAMING_DECISIONS]) || {}) };
-        if (all[this.caseHash]) {
-          delete all[this.caseHash];
-          await chrome.storage.local.set({ [STORAGE_KEYS.NAMING_DECISIONS]: all });
-        }
-      } catch {
-        // ignore
-      }
+      await this._sendBgMessage(MSG.NAMING_DECISION, { op: 'clear', caseHash: this.caseHash }).catch(() => null);
+    }
+
+    /**
+     * The case goes into the encrypted record of downloaded cases (title, case folder, when, where;
+     * the query it was opened with and its esas no, to open it again for a folder sync).
+     * @param {{ kind: 'folder', key: string }|{ kind: 'downloads' }|null} target
+     */
+    async _noteDownloadedCase(target, names, indexId = 0) {
+      if (!this.caseHash || !names || !names.caseFolderName) return;
+      const title = (this.caseInfo && this.caseInfo.title) || '';
+      const no = title.split(' - ')[0] || '';
+      const esas = caseWatch.esasOf(no) || caseWatch.esasOf(title);
+      await this._sendBgMessage(MSG.CASE_DOWNLOADED, {
+        caseHash: this.caseHash,
+        title,
+        folder: names.caseFolderName,
+        root: names.rootFolderName || '',
+        target,
+        indexId: Number.isInteger(indexId) ? indexId : 0,
+        query: this.lastQuery || null,
+        esas
+      }).catch(() => null);
+    }
+
+    _runTarget() {
+      return this.writeTarget ? { kind: 'folder', key: this.writeTarget } : { kind: 'downloads' };
     }
 
     /**
@@ -914,6 +2800,202 @@
      * downloader would produce for this case. Used by the folder-sync page to compare a folder on disk
      * with the case. Contains no evrak_id; nothing here is persisted.
      */
+    /**
+     * The case's whole list for the selection page (src/select): every page is read as for a
+     * folder sync, paths are planned with the stored long-path decision, and each document tells
+     * whether it is new and whether it was downloaded already (chosen folder: its file is there;
+     * Chrome's download folder: the download history). Moves back to page 1 afterwards.
+     */
+    async buildSelectionList() {
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || this.runStatus === RUN_STATUS.STOPPING) {
+        throw new Error('İndirme veya tarama sürerken seçim listesi hazırlanamaz. Önce işlem durdurulmalıdır.');
+      }
+      this.runStatus = RUN_STATUS.SCANNING;
+      this._ensureBackgroundPort();
+      this.lastError = '';
+      this.abortController = new AbortController();
+      const signal = this.abortController.signal;
+      this.currentActionText = 'Seçerek indirme için evrak listesi hazırlanıyor...';
+      this._emitStateUpdate();
+
+      try {
+        await bridge.prepare();
+
+        let inspected = await inspectPortalStateSettled(signal);
+        if (inspected.portalStatus === PORTAL_STATUS.EVRAK_TAB_INACTIVE) {
+          await activateEvrakTab(signal);
+          inspected = await inspectPortalStateSettled(signal);
+        }
+        if (inspected.portalStatus !== PORTAL_STATUS.READY) {
+          throw new Error(inspected.message || 'Evrak ağacı hazır değil.');
+        }
+        const nextCaseHash = await sha256Hex(buildCaseSignature(inspected.caseInfo.title));
+        if (this.caseHash && this.caseHash !== nextCaseHash) this._resetSessionStateForNewCase();
+        this.caseInfo = inspected.caseInfo;
+        this.caseHash = nextCaseHash;
+
+        const totalPages = Math.max(1, inspected.pagination.totalPages || 1);
+        const { items } = await this._scanAllPages(totalPages, signal, {
+          stable: true,
+          describe: (page, total) => (total > 1 ? `Seçim listesi hazırlanıyor: sayfa ${page} / ${total}...` : 'Seçim listesi hazırlanıyor...')
+        });
+        let planned = true;
+        try {
+          await this._planScannedItems(items, signal, { interactive: false });
+        } catch (err) {
+          if (!err || err.code !== 'NAMING_DECISION_REQUIRED') throw err;
+          planned = false;
+        }
+        if (totalPages > 1) {
+          await navigateToPage(1, signal);
+        }
+
+        const hashes = items.map((it) => it.docHash);
+        const newResult = await this._updateNewInfo(hashes, true);
+        const done = await this._downloadedHashes(items, planned, signal);
+        const docs = describeIndexDocuments(items, this.caseInfo, this.settings).map((d, i) => ({
+          key: d.key,
+          parentKey: d.parentKey,
+          h: items[i].docHash,
+          label: d.label,
+          date: d.date,
+          type: d.type,
+          evrakNo: d.evrakNo,
+          globalNo: d.globalNo,
+          folders: d.folders,
+          isAttachment: d.isAttachment,
+          attachmentIndex: d.attachmentIndex,
+          isNew: newResult ? newResult.newHashes.has(items[i].docHash) : false,
+          done: done.set ? done.set.has(items[i].docHash) : false
+        }));
+        const mainCount = docs.filter((d) => !d.isAttachment).length;
+        this.scanSummary = {
+          ...this.scanSummary,
+          pendingAttachmentDocs: 0,
+          pendingAttachments: 0,
+          mainDocCount: mainCount,
+          attachmentCount: docs.length - mainCount,
+          uniqueCount: docs.length,
+          isAllPagesScanned: true,
+          scannedPagesCount: totalPages
+        };
+        this.currentActionText = `Seçim listesi hazır: ${docs.length} evrak/ek.`;
+        return {
+          caseTitle: this.caseInfo.title,
+          caseHash: this.caseHash,
+          totalPages,
+          docs,
+          newInfo: this.newInfo,
+          doneSource: done.source,
+          doneMessage: done.message || ''
+        };
+      } catch (err) {
+        this.lastError = err && err.message ? err.message : String(err);
+        this.currentActionText = `Seçim listesi hazırlanamadı: ${this.lastError}`;
+        throw err;
+      } finally {
+        this.runStatus = RUN_STATUS.IDLE;
+        this.abortController = null;
+        this._closeBackgroundPortIfIdle();
+        this._updateNewBadge();
+        this._emitStateUpdate();
+      }
+    }
+
+    /**
+     * How many listed documents a download would not fetch again, shown before a download:
+     *  - Chrome's download folder: the download history (entries whose file is gone from Chrome's
+     *    download list are dropped; documents written to a chosen folder do not count) → 'history';
+     *  - chosen folder: the files in that folder, when the list is complete and the paths can be
+     *    planned without asking (→ 'folder'); otherwise unknown until a download reads the folder
+     *    (→ 'unknown', count 0).
+     * The chosen folder is read again at most every few seconds for the same case, list and place.
+     * @returns {Promise<{ count: number, source: 'history'|'folder'|'unknown' }>}
+     */
+    async _countAlreadyDownloaded(items, complete) {
+      const none = { count: 0, source: 'history' };
+      if (!this.caseHash || !Array.isArray(items) || items.length === 0) return none;
+      let target = null;
+      try {
+        target = await this._resolveWriteTarget('');
+      } catch {
+        return { count: 0, source: 'unknown' };
+      }
+      if (!target) {
+        const set = await this._historyHashes(items, 'downloads');
+        let count = 0;
+        for (const it of items) if (set.has(it.docHash) || this.sessionCompletedHashes.has(it.docHash)) count += 1;
+        return { count, source: 'history' };
+      }
+      const key = `${this.caseHash}|${target}|${complete ? 1 : 0}|${items.length}|${items[0].docHash}|${items[items.length - 1].docHash}`;
+      const cached = this._alreadyCache;
+      if (cached && cached.key === key && Date.now() - cached.at < 8000) return cached.value;
+      let value;
+      if (!complete) {
+        value = { count: 0, source: 'unknown' };
+      } else {
+        // Planned on copies: the open page's items keep their state.
+        const copies = items.map((it) => ({ ...it }));
+        let planned = true;
+        try {
+          await this._planScannedItems(copies, null, { interactive: false });
+        } catch {
+          planned = false;
+        }
+        if (!planned) {
+          value = { count: 0, source: 'unknown' };
+        } else {
+          const res = await this._downloadedHashes(copies, true, null);
+          value = res.source === 'folder'
+            ? { count: copies.filter((it) => res.set.has(it.docHash)).length, source: 'folder' }
+            : { count: 0, source: 'unknown' };
+        }
+      }
+      this._alreadyCache = { key, at: Date.now(), value };
+      return value;
+    }
+
+    /**
+     * Which documents were downloaded already, as a download would decide it: in the chosen folder
+     * by its files (when the paths are known), otherwise by the download history.
+     * @returns {Promise<{ set: Set<string>|null, source: 'folder'|'history'|'none', message?: string }>}
+     */
+    async _downloadedHashes(items, planned, signal) {
+      let target = null;
+      try {
+        target = await this._resolveWriteTarget('');
+      } catch (err) {
+        target = null;
+        const viaHistory = await this._historyHashes(items, 'folder');
+        return { set: viaHistory, source: 'history', message: err && err.message ? err.message : '' };
+      }
+      if (target && planned) {
+        // The items and folder are passed in: the tab's own run state (a finished run's items and
+        // folder, which the summary and the merge page read) is not touched meanwhile.
+        const set = await this._folderPresenceSet(signal, { quiet: true, items, key: target });
+        if (set) return { set: new Set(set), source: 'folder' };
+      }
+      return { set: await this._historyHashes(items, target ? 'folder' : 'downloads'), source: 'history' };
+    }
+
+    async _historyHashes(items, location = '', caseHash = this.caseHash) {
+      if (!caseHash || items.length === 0) return new Set();
+      const resp = await this._sendBgMessage(MSG.QUERY_COMPLETED_HASHES, {
+        caseHash,
+        docHashes: items.map((it) => it.docHash),
+        location
+      }).catch(() => null);
+      if (caseHash === this.caseHash) this._forgetStale(resp);
+      return new Set(resp && Array.isArray(resp.completedHashes) ? resp.completedHashes : []);
+    }
+
+    /** Documents whose file is gone from Chrome's download folder are no longer "done in this session". */
+    _forgetStale(resp) {
+      if (resp && Array.isArray(resp.staleHashes)) {
+        for (const h of resp.staleHashes) this.sessionCompletedHashes.delete(h);
+      }
+    }
+
     async buildSyncManifest() {
       if (
         this._isRunActive() ||
@@ -933,15 +3015,12 @@
       this._emitStateUpdate();
 
       try {
-        const bridgeResp = await this._sendBgMessage(MSG.PREPARE_MAIN_BRIDGE);
-        if (bridgeResp && bridgeResp.nonce) {
-          this.bridgeNonce = bridgeResp.nonce;
-        }
+        await bridge.prepare();
 
-        let inspected = await inspectPortalState(document, this.settings);
+        let inspected = await inspectPortalStateSettled(signal);
         if (inspected.portalStatus === PORTAL_STATUS.EVRAK_TAB_INACTIVE) {
-          await activateEvrakTab(document, signal);
-          inspected = await inspectPortalState(document, this.settings);
+          await activateEvrakTab(signal);
+          inspected = await inspectPortalStateSettled(signal);
         }
         if (inspected.portalStatus !== PORTAL_STATUS.READY) {
           throw new Error(inspected.message || 'Evrak ağacı hazır değil.');
@@ -955,11 +3034,21 @@
         this.caseHash = nextCaseHash;
 
         const totalPages = Math.max(1, inspected.pagination.totalPages || 1);
+        this.lastCaseDetails = await this._readCaseDetails(signal);
+        this.lastParties = await this._readParties(signal);
         const { items } = await this._scanAllPages(totalPages, signal, {
           stable: true,
           describe: (page, total) => `Eşitleme taraması: sayfa ${page} / ${total}...`
         });
         const planner = await this._planScannedItems(items, signal, { interactive: false });
+        // Kept as the case's known documents once the sync is applied (afterFolderSyncApplied).
+        this.lastManifestHashes = {
+          caseHash: this.caseHash,
+          hashes: items.map((it) => it.docHash),
+          attachments: selectionLib.attachmentsOf(items),
+          names: this._caseFolderNamesOf(items)
+        };
+        const newResult = await this._newHashesFor(this.lastManifestHashes.hashes);
 
         const entries = [];
         let mainCount = 0;
@@ -976,11 +3065,13 @@
         }
 
         if (totalPages > 1) {
-          await navigateToPage(1, document, signal, (el) => this._triggerMainWorldClick(el));
+          await navigateToPage(1, signal);
         }
 
         this.scanSummary = {
           ...this.scanSummary,
+          pendingAttachmentDocs: 0,
+          pendingAttachments: 0,
           mainDocCount: mainCount,
           attachmentCount: attCount,
           uniqueCount: entries.length,
@@ -997,7 +3088,17 @@
           folderStructure: planner.structure,
           attachmentLayout: planner.attachmentLayout,
           totalPages,
-          entries
+          entries,
+          // For the case index and the integrity report written at the end of a folder sync.
+          indexDocuments: describeIndexDocuments(items, this.caseInfo, this.settings).map((d, i) => ({
+            ...d,
+            isNew: newResult.newHashes.has(items[i].docHash)
+          })),
+          // Parties for taraflar.txt and dizin.html (null when they could not be read).
+          parties: this.lastParties && this.lastParties.ok ? { total: this.lastParties.total, rows: this.lastParties.rows } : null,
+          partiesMessage: this.lastParties && !this.lastParties.ok ? this.lastParties.message : '',
+          // Details for dosya_ayrinti_bilgileri.txt and dizin.html (null when there are none).
+          details: this._caseDetailsData()
         };
       } catch (err) {
         this.lastError = err && err.message ? err.message : String(err);
@@ -1015,15 +3116,12 @@
      * Reads the tree of the current page until two consecutive readings list exactly the same entries.
      * A partially rendered tree must never be taken as the full evrak list of the case.
      */
-    async _collectStablePageItems(page, signal) {
+    async _collectStablePageItems(page, signal, runPlan) {
       const readOnce = async () => {
-        await expandAllFoldersOnCurrentPage(document, signal);
-        const caseContainer = findCaseContainer(document);
-        if (!caseContainer) throw new Error('Tarama sırasında dava dosyası penceresi kapandı.');
-        const evrakTab = findEvrakTabState(caseContainer, document);
-        const treeRoot = findDocumentTreeRoot(evrakTab.pane);
-        if (!treeRoot) throw new Error(`Sayfa ${page} üzerinde evrak ağacı tanınamadı.`);
-        const result = await collectPageItems(treeRoot, this.caseInfo, page, this.settings);
+        await expandAllFoldersOnCurrentPage(signal);
+        const result = await this._readPageItems(page, signal, runPlan);
+        const leave = this._recentRefsToLeave(result.items, page, runPlan);
+        this._requireAttachmentsRead(result.items.filter((it) => !leave.has(it.ref)));
         const fingerprint = result.items.map((it) => `${it.inMemoryEvrakId || ''}#${it.docHash}`).join('|');
         return { result, fingerprint };
       };
@@ -1042,9 +3140,15 @@
       );
     }
 
-    async afterFolderSyncApplied() {
+    /** @param {string} [folderKey] the folder store key of the synced folder ('' when not known) */
+    async afterFolderSyncApplied(folderKey = '') {
+      if (this.lastManifestHashes && this.lastManifestHashes.caseHash === this.caseHash) {
+        await this._saveKnownDocs(this.lastManifestHashes.hashes, null, this.lastManifestHashes.attachments);
+        await this._noteDownloadedCase(folderKey ? { kind: 'folder', key: folderKey } : null, this.lastManifestHashes.names);
+      }
       this.sessionCompletedHashes.clear();
       this.sessionSeenEvrakIds.clear();
+      this._alreadyCache = null;
       this.failedItems = [];
       this.sessionCheckpoint = null;
       this._log('info', 'Klasör eşitlemesi uygulandı: diskte doğrulanan evraklar tamamlandı olarak işaretlendi.');
@@ -1052,14 +3156,76 @@
     }
 
     _resetSessionStateForNewCase() {
+      // Nothing of the previous case's run stays on screen (progress, status, summary).
+      if (!this._isRunActive() && this.runStatus !== RUN_STATUS.SCANNING && this.runStatus !== RUN_STATUS.STOPPING) {
+        this.runStatus = RUN_STATUS.IDLE;
+      }
+      this._resetRunView();
+      this.notShownAttachments = null;
+      this.sessionCheckpoint = null;
       this.sessionPlanner = null;
+      this.newInfo = null;
+      this.lastManifestHashes = null;
+      this.lastParties = null;
+      this.lastCaseDetails = null;
       this.sessionSeenEvrakIds.clear();
       this.sessionCompletedHashes.clear();
+      this.treeKnown = null;
+      this.fullScan = null;
+      this._evrakCache = null;
       this.failedItems = [];
+      this.typeChecks = [];
+      this.pdfCopies = [];
+      // SHA-256 of the files saved for each document in this run (for archives that repeat them)
+      this.docHashes = new Map();
+      this.archiveApprovals = [];
+      this.errorPageStreak = 0;
+      this.errorStreakGuardOff = false;
+      this.deniedGuardOff = false;
+      this.lastRunItems = null;
+      this.runBytes = 0;
+      this.runDownloadVia = '';
+      this.finishSummary = null;
       this.recentLogs = [];
       this.warningBanner = '';
       this.lastError = '';
       this.downloadMode = DOWNLOAD_MODE.PRIMARY_EVENTS;
+    }
+
+    /** Progress, status text and the last run's summary back to "nothing has run yet". */
+    _resetRunView() {
+      this.progress = {
+        total: 0,
+        completed: 0,
+        skipped: 0,
+        failed: 0,
+        inFlight: 0,
+        currentPage: 1,
+        totalPages: 1,
+        startedAt: 0
+      };
+      this.pauseReason = '';
+      this.currentActionText = '';
+      this.finishSummary = null;
+      this.failedItems = [];
+      this.typeChecks = [];
+      this.pdfCopies = [];
+      // SHA-256 of the files saved for each document in this run (for archives that repeat them)
+      this.docHashes = new Map();
+      this.archiveApprovals = [];
+      this.lastRunItems = null;
+      this.folderPresence = null;
+      this.runBytes = 0;
+      this.runDownloadVia = '';
+      this.warningBanner = '';
+      this.lastError = '';
+      this._alreadyCache = null;
+    }
+
+    /** Waits before a document UYAP's document store did not give is asked again (test portal: shorter). */
+    _storageWaits() {
+      const test = Number.parseInt(ns.portal.dom.testValue(STORAGE_RETRY.TEST_WAIT_ATTR), 10);
+      return test > 0 ? STORAGE_RETRY.WAITS_MS.map(() => test) : [...STORAGE_RETRY.WAITS_MS];
     }
 
     async _waitIfPausedOrAborted(signal) {
@@ -1077,33 +3243,82 @@
     }
 
     pauseBatch(reasonBanner = '', reasonCode = 'USER') {
+      if (this.watchRun) return this._stopWatchCheck();
       if (this.runStatus !== RUN_STATUS.RUNNING) return this.getPublicState();
       this.runStatus = RUN_STATUS.PAUSED;
       this.pauseReason = reasonCode || 'USER';
       if (reasonBanner) {
         this.warningBanner = reasonBanner;
       }
+      if (this.queueRun || this.queueWaiting) {
+        this._queueAction({ type: 'pause', reason: this.pauseReason, text: this._withoutCaseName(reasonBanner) }).catch(() => {});
+      }
       this.currentActionText = 'İndirme duraklatıldı. “Devam et” ile kaldığı yerden sürer.';
-      this._log('warn', 'İndirme duraklatıldı.');
+      this._log('warn', reasonBanner ? `İndirme duraklatıldı: ${reasonBanner}` : 'İndirme duraklatıldı.');
+      this._saveCaseLog();
       this._emitStateUpdate();
       return this.getPublicState();
     }
 
-    resumeBatch() {
+    resumeBatch({ skipFailing = false } = {}) {
       if (this.runStatus !== RUN_STATUS.PAUSED) return this.getPublicState();
-      const wasSessionPause = this.pauseReason === 'SESSION_EXPIRED';
+      const wasSessionPause = this.pauseReason === 'SESSION_EXPIRED' || this.pauseReason === 'SESSION_MAYBE';
+      if (this.queueRun || this.queueWaiting) this._queueAction({ type: 'resume' }).catch(() => {});
+      // In a queue, a case whose window was closed meanwhile is opened again from the list.
+      if (this.queueRun && this.queueRun.opened && !caseWindow.isCaseOpen()) {
+        this._leaveQueueCase('restart');
+        return this.getPublicState();
+      }
+      if (this.pauseReason === 'ERROR_STREAK' || this.pauseReason === 'SESSION_MAYBE') this.streakDecision = skipFailing ? 'skip' : 'retry';
       this.runStatus = RUN_STATUS.RUNNING;
       this.pauseReason = '';
       this.warningBanner = '';
+      this.downloadsSincePress = 0;
       this.currentActionText = 'İndirme kaldığı yerden devam ediyor...';
       if (wasSessionPause) {
         this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '' }).catch(() => {});
       }
       this._log('info', 'İndirme devam ettirildi.');
+      this._logRunSettings();
       const resolvers = this.pauseResolvers.splice(0, this.pauseResolvers.length);
       for (const r of resolvers) r();
       this._emitStateUpdate();
       return this.getPublicState();
+    }
+
+    /**
+     * Reads the error page UYAP sent instead of a document and tells a session end from a problem
+     * with this document (portal/error-page.js). The page is read within the page's own
+     * session: from the data the page created, or from its address (same site or blob only).
+     */
+    async _classifyErrorPage(err) {
+      if (err && err.sessionByAddress) return { kind: ERROR_PAGE_KIND.SESSION, message: '' };
+      let html = null;
+      try {
+        const cap = await bridge.call('GET_CAPTURED', { includeDataUrl: true }, 3000).catch(() => null);
+        const c = cap && cap.captured;
+        if (c && c.dataUrl && /html/i.test(String(c.mime || '')) && (!err.errorPageUrl || !c.url || c.url === err.errorPageUrl)) {
+          html = dataUrlText(c.dataUrl);
+        }
+        const url = String((err && err.errorPageUrl) || '');
+        if (html === null && url) {
+          const parsed = new URL(url, location.href);
+          if (parsed.protocol === 'blob:' || parsed.origin === location.origin) {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 6000);
+            try {
+              const resp = await fetch(parsed.href, { credentials: 'include', signal: ctrl.signal });
+              const buf = await resp.arrayBuffer();
+              if (buf.byteLength <= 64 * 1024) html = new TextDecoder('utf-8').decode(buf);
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+        }
+      } catch {
+        html = null;
+      }
+      return classifyErrorPage(html);
     }
 
     /**
@@ -1120,29 +3335,67 @@
           'SESSION_EXPIRED'
         );
         this.currentActionText = 'UYAP oturumu sona erdi. Yeniden giriş bekleniyor.';
-        this._log('error', `Oturum sona erdi (${item && item.label ? item.label : 'evrak'}): ${err && err.message ? err.message : ''}`);
-        const checkpoint = {
-          completedCount: this.progress.completed + this.progress.skipped,
-          totalCount: this.progress.total,
-          reason: 'SESSION_EXPIRED'
-        };
-        this.sessionCheckpoint = { ...checkpoint, pausedAt: Date.now() };
-        if (this.caseHash) {
-          await this._sendBgMessage(MSG.SAVE_SESSION_CHECKPOINT, {
-            caseHash: this.caseHash,
-            checkpoint
-          }).catch(() => {});
-        }
-        this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '!', color: '#dc2626' }).catch(() => {});
-        this._emitStateUpdate();
+        this._logPageState('oturum sona erdi');
+        this._log('error', `Oturum sona erdi (${item && item.label ? item.label : 'evrak'}): ${err && err.message ? err.message : ''}${err && err.detail ? ` [${err.detail}]` : ''}`);
+        await this._keepSessionCheckpoint('SESSION_EXPIRED');
       }
     }
 
+    /**
+     * UYAP refused access (403): the session is probably over, but that is not certain. Paused at
+     * the first such answer; “Devam et” asks for this document again, “Sonraki evrakları dene” goes
+     * on without it.
+     */
+    async _pauseForDeniedAccess(verdict) {
+      if (this.runStatus !== RUN_STATUS.RUNNING) return;
+      this.streakDecision = '';
+      this.pauseBatch(
+        `UYAP bu evraka erişimi reddetti${verdict.message ? ` (ileti: “${verdict.message}”)` : ''}. UYAP oturumu sona ermiş olabilir. ` +
+          'UYAP’a yeniden giriş yapın. Sayfa yenilenmediyse “Devam et” bu evrakı yeniden dener. ' +
+          'Sayfa yenilendiyse dava dosyasını yeniden açıp “Kalanları indir” düğmesine basın; tamamlanan evraklar atlanır. ' +
+          'Oturum açık olduğu hâlde bu hata yineleniyorsa “Sonraki evrakları dene” bu evrakı başarısız sayar ve indirmeyi, hata gelse de durmadan sürdürür.',
+        'SESSION_MAYBE'
+      );
+      this._logPageState('erişim reddedildi');
+      await this._keepSessionCheckpoint('SESSION_MAYBE');
+    }
+
+    /** The run can be continued even if the page is reloaded by the new login. */
+    async _keepSessionCheckpoint(reason) {
+      const checkpoint = {
+        completedCount: this.progress.completed + this.progress.skipped,
+        totalCount: this.progress.total,
+        reason
+      };
+      this.sessionCheckpoint = { ...checkpoint, pausedAt: Date.now() };
+      if (this.caseHash) {
+        await this._sendBgMessage(MSG.SAVE_SESSION_CHECKPOINT, {
+          caseHash: this.caseHash,
+          checkpoint
+        }).catch(() => {});
+      }
+      this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '!', color: '#dc2626' }).catch(() => {});
+      if (reason === 'SESSION_EXPIRED') {
+        this._sendBgMessage(MSG.SESSION_ENDED_NOTICE, { what: this.queueRun || this.queueWaiting ? 'Dava kuyruğu' : 'İndirme' }).catch(() => {});
+      }
+      this._emitStateUpdate();
+    }
+
     stopBatch() {
+      if (this.watchRun) return this._stopWatchCheck();
       if (!this._isRunActive() && this.runStatus !== RUN_STATUS.SCANNING) {
         return this.getPublicState();
       }
+      // “Durdur” stops the whole queue; its remaining cases stay in the list.
+      if (this.queueRun || this.queueWaiting) {
+        if (this.queueRun) this.queueRun.action = 'stop';
+        this._queueAction({ type: 'stop' }).catch(() => {});
+      }
+      return this._abortRun();
+    }
 
+    /** Ends the run under way; what was saved stays. */
+    _abortRun() {
       this.runStatus = RUN_STATUS.STOPPING;
       if (this.abortController) {
         this.abortController.abort();
@@ -1158,6 +3411,8 @@
 
       this.runStatus = RUN_STATUS.STOPPED;
       this.pauseReason = '';
+      this.refreshRequested = false;
+      this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
       this.currentActionText = 'İndirme kullanıcı tarafından durduruldu.';
       this._log('warn', 'İndirme durduruldu.');
       this._closeBackgroundPortIfIdle();
@@ -1166,6 +3421,16 @@
     }
 
     _handleDownloadEvent(evt) {
+      if (evt && evt.stage === 'late_discarded') {
+        // A portal download that belonged to no document in progress (e.g. a late answer to an
+        // attempt that had already failed or been stopped): removed instead of left in Chrome's
+        // download folder under UYAP's own name.
+        this._log('warn', `Hiçbir evrakla eşleşmeyen geç bir indirme (${evt.name || 'adı bilinmiyor'}) silindi; dava klasörü dışına kaydedilmedi.`);
+        // It may come after the run's log was written into the case folder
+        if (this.writeTarget && !this._isRunActive()) this._saveCaseLog();
+        this._emitStateUpdate();
+        return;
+      }
       if (!evt || !evt.triggerToken) return;
       const waiter = this.downloadWaiters.get(evt.triggerToken);
       if (!waiter) return;
@@ -1184,18 +3449,32 @@
       } else if (evt.stage === 'direct_ready') {
         waiter.lastProgressAt = Date.now();
         waiter.resolveDirect(evt);
+      } else if (evt.stage === 'named') {
+        waiter.lastProgressAt = Date.now();
+        if (!waiter.namedEvt) waiter.namedEvt = evt;
+        waiter.resolveNamed(evt);
       } else if (evt.stage === 'complete') {
         waiter.resolveCompleted(evt);
+      } else if (evt.stage === 'wrong_document' && evt.attachment) {
+        waiter.rejectCompleted(wrongAttachmentError(String(evt.globalNo || '')));
+      } else if (evt.stage === 'wrong_document') {
+        waiter.rejectCompleted(wrongDocumentError(String(evt.sameAs || '').split('/').pop(), {
+          existingDownloadId: Number(evt.existingDownloadId) > 0 ? Number(evt.existingDownloadId) : null,
+          globalNo: String(evt.globalNo || '')
+        }));
       } else if (evt.stage === 'interrupted') {
         const err = new Error(`Chrome indirme hatası: ${evt.error || 'Bilinmeyen hata'}`);
         err.code = evt.error === 'USER_CANCELED' ? 'USER_CANCELED' : 'DOWNLOAD_INTERRUPTED';
         waiter.rejectCompleted(err);
       } else if (evt.stage === 'session_expired') {
-        // UYAP returned Hata.html / login page instead of the document: session is gone.
-        const err = new Error(
-          evt.error || 'UYAP oturumu sona erdi; sunucu gerçek evrak yerine hata sayfası döndürdü.'
-        );
-        err.code = 'SESSION_EXPIRED';
+        // UYAP returned an error page (Hata.html) or a login page instead of the document. Whether
+        // the session is over or only this document cannot be given is decided from the page's
+        // text (_classifyErrorPage).
+        const err = new Error(evt.error || 'UYAP gerçek evrak yerine hata sayfası (Hata.html) gönderdi.');
+        err.code = 'ERROR_PAGE';
+        err.detail = evt.detail || '';
+        err.errorPageUrl = evt.url || '';
+        err.sessionByAddress = Boolean(evt.sessionByAddress);
         waiter.downloadId = evt.downloadId || waiter.downloadId;
         // Created may not have been signalled yet (error caught at onCreated): settle both sides.
         waiter.resolveCreated({ ...evt, sessionExpired: true });
@@ -1221,6 +3500,11 @@
       const directPromise = new Promise((res) => {
         resolveDirect = res;
       });
+      // Chrome mode: the service worker has given the download its name (no hand-over follows).
+      let resolveNamed;
+      const namedPromise = new Promise((res) => {
+        resolveNamed = res;
+      });
       // Stopping rejects both promises; either may not be awaited yet at that moment (for example
       // while the "Kaydet" menu is still being opened). Rejections are always observed here so they
       // never surface as uncaught errors.
@@ -1236,7 +3520,9 @@
         createdPromise,
         completedPromise,
         directPromise,
+        namedPromise,
         resolveDirect: (v) => resolveDirect(v),
+        resolveNamed: (v) => resolveNamed(v),
         resolveCreated: (v) => {
           if (!waiter.createdSettled) {
             waiter.createdSettled = true;
@@ -1286,7 +3572,7 @@
         }
 
         const remainingMs = Math.max(150, timeoutMs - idleElapsedMs);
-        const waitSliceMs = isPortalBusy(document) ? 500 : Math.min(1000, remainingMs);
+        const waitSliceMs = isPortalBusy() ? 500 : Math.min(1000, remainingMs);
 
         const race = await Promise.race([
           waiter.createdPromise.then((val) => ({ settled: true, val })),
@@ -1305,7 +3591,7 @@
           return null;
         }
 
-        if (!isPortalBusy(document)) {
+        if (!isPortalBusy()) {
           idleElapsedMs += wallDelta;
           if (idleElapsedMs >= timeoutMs) {
             return null;
@@ -1360,6 +3646,7 @@
       };
 
       let saveOutcome = null;
+      let clickAttempted = false;
 
       try {
         await this._waitIfPausedOrAborted(signal);
@@ -1374,49 +3661,106 @@
           triggerToken,
           plannedStem,
           label: displayLabel,
-          directWrite: Boolean(this.writeTarget)
+          directWrite: Boolean(this.writeTarget),
+          // An attachment: its name ("ek 1") and its main document's global no; with the click menu
+          // the service worker refuses a document another same-name attachment already brought.
+          attachmentLabel: item.isAttachment && item.parentGlobalNo ? String(item.label || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('tr-TR') : '',
+          attachmentParent: item.isAttachment ? String(item.parentGlobalNo || '') : '',
+          // A short digest of the row's evrak_id (kept in memory only): two rows that carry the same
+          // evrak_id are the same document listed under two main documents.
+          attachmentRef: item.isAttachment && item.inMemoryEvrakId ? shortDigest(item.inMemoryEvrakId) : '',
+          ownRow: Boolean(item.sharedAttachmentOk)
         });
 
-        await this._callMainBridge('ARM_CAPTURE', { durationMs: 14000 });
+        await bridge.call('ARM_CAPTURE', { durationMs: 14000 });
 
-        saveOutcome = await selectItemAndClickSave(item, document, {
+        // From here on UYAP may answer this click even if the attempt fails or is stopped.
+        clickAttempted = true;
+        const phase = { start: Date.now() };
+        saveOutcome = await selectItemAndClickSave(item, {
           signal,
           hasDownloadStarted: () => waiter.createdSettled,
-          triggerMainClick: (el) => this._triggerMainWorldClick(el),
           timeoutMs: this.settings.itemStartTimeoutMs
         });
+        if (!this.runDownloadVia && saveOutcome) {
+          this.runDownloadVia = saveOutcome.via === 'dblclick' ? 'dblclick' : 'menu';
+          this._log('info', this.runDownloadVia === 'dblclick'
+            ? 'Evraklar portalın çift tıklama indirmesiyle indiriliyor.'
+            : 'Portal evraklara çift tıklama indirmesi bağlamadığı için evraklar “Kaydet” menüsüyle indiriliyor.');
+        }
 
+        phase.clicked = Date.now();
         const createdEvt = await this._awaitCreatedWithTimeout(
           waiter,
           this.settings.earlyEventDetectMs,
           signal
         );
+        phase.created = Date.now();
 
         if (createdEvt && this.writeTarget) {
           // PRIMARY FLOW, DIRECT WRITE: Chrome's download was cancelled before reaching the disk;
           // the document is taken from the page and written into the chosen folder.
           const directEvt = await this._awaitDirectReady(waiter, signal);
-          await cleanupSecondaryOverlays(saveOutcome.preClickOverlays, saveOutcome.treeRoot, document, signal);
+          await saveOutcome.cleanup(signal);
           if (directEvt.completedByChrome) {
-            await this._callMainBridge('CLEAR_CAPTURE');
+            await bridge.call('CLEAR_CAPTURE');
             this._log('warn', `"${displayLabel}" Chrome indirme klasörüne kaydedildi (seçilen klasöre yazılamadı).`);
             await sleep(this._computeJitteredDelay(), signal);
             safeReleaseMutex();
             return { ok: true, downloadId: directEvt.downloadId, mode: DOWNLOAD_MODE.PRIMARY_EVENTS };
           }
-          const bytes = await this._acquireDocumentBytes(directEvt.url, directEvt.mime);
-          await this._callMainBridge('CLEAR_CAPTURE');
-          await this._writeToChosenFolder(plannedStem, directEvt.rawFilename, bytes);
+          if (needsContentTypeCheck(directEvt.rawFilename || '', directEvt.mime || '')) item.sentWithoutExtension = true;
+          phase.ready = Date.now();
+          const bytes = await this._acquireDocumentBytes(directEvt.url, directEvt.mime, directEvt.rawFilename);
+          phase.read = Date.now();
+          await bridge.call('CLEAR_CAPTURE');
+          const written = await this._writeToChosenFolder(plannedStem, directEvt.rawFilename, bytes, {
+            ownRow: saveOutcome.via === 'dblclick',
+            item
+          });
+          phase.written = Date.now();
+          if (phase.written - phase.start > SLOW_ITEM_MS) {
+            const sec = (a, b) => ((phase[b] - phase[a]) / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 1 });
+            this._log(
+              'warn',
+              `${displayLabel}: kaydedilmesi ${sec('start', 'written')} sn sürdü (evrakın seçilip indirmenin başlatılması ${sec('start', 'clicked')} sn, ` +
+                `portalın yanıtı ${sec('clicked', 'ready')} sn, verinin alınması ${sec('ready', 'read')} sn, klasöre yazma ${sec('read', 'written')} sn).`
+            );
+          }
           this.downloadMode = DOWNLOAD_MODE.DIRECT_WRITE;
-          await sleep(this._computeJitteredDelay(), signal);
+          await this._delayAfterSaved(signal);
           safeReleaseMutex();
-          return { ok: true, downloadId: null, mode: DOWNLOAD_MODE.DIRECT_WRITE };
+          return {
+            ok: true,
+            downloadId: null,
+            mode: DOWNLOAD_MODE.DIRECT_WRITE,
+            typeCheck: written.existing ? null : written.typeCheck,
+            size: written.existing ? 0 : written.size,
+            existing: Boolean(written.existing),
+            existingName: written.existingName || '',
+            globalNo: written.globalNo || ''
+          };
         }
 
         if (createdEvt) {
+          // Chrome's download folder: a document UYAP sends without an extension is handed over
+          // before Chrome writes it (see the service worker). Its type is read from its content and
+          // it is saved into Chrome's download folder under the planned name with that extension.
+          const handover = await this._awaitNamingOrHandover(waiter, signal);
+          if (handover) {
+            item.sentWithoutExtension = true;
+            await saveOutcome.cleanup(signal);
+            const bytes = await this._acquireDocumentBytes(handover.url, handover.mime, handover.rawFilename);
+            await bridge.call('CLEAR_CAPTURE');
+            const saved = await this._saveTypedToDownloads(plannedStem, handover.rawFilename, bytes);
+            await this._delayAfterSaved(signal);
+            safeReleaseMutex();
+            return { ok: true, downloadId: saved.downloadId || null, mode: DOWNLOAD_MODE.PRIMARY_EVENTS, typeCheck: saved.typeCheck, size: saved.size };
+          }
+
           // PRIMARY FLOW SUCCEEDED
-          await this._callMainBridge('CLEAR_CAPTURE');
-          await cleanupSecondaryOverlays(saveOutcome.preClickOverlays, saveOutcome.treeRoot, document, signal);
+          await bridge.call('CLEAR_CAPTURE');
+          await saveOutcome.cleanup(signal);
 
           // If concurrency > 1, allow next UI trigger after polite delay while current transfer finishes
           if (this.settings.maxConcurrency > 1) {
@@ -1424,11 +3768,25 @@
             safeReleaseMutex();
           }
 
-          const completedEvt = await this._awaitCompletionProgressAware(
-            waiter,
-            this.settings.transferStallTimeoutMs,
-            signal
-          );
+          let completedEvt;
+          try {
+            completedEvt = await this._awaitCompletionProgressAware(
+              waiter,
+              this.settings.transferStallTimeoutMs,
+              signal
+            );
+          } catch (err) {
+            // Double-click download: the document of this very entry was already saved in this run.
+            if (!(err && err.code === 'WRONG_DOCUMENT' && !err.attachment && saveOutcome.via === 'dblclick')) throw err;
+            return {
+              ok: true,
+              downloadId: err.existingDownloadId,
+              mode: DOWNLOAD_MODE.PRIMARY_EVENTS,
+              existing: true,
+              existingName: err.existingName || '',
+              globalNo: err.globalNo || ''
+            };
+          }
 
           if (this.settings.maxConcurrency <= 1) {
             await sleep(this._computeJitteredDelay(), signal);
@@ -1438,37 +3796,50 @@
           return {
             ok: true,
             downloadId: completedEvt.downloadId,
-            mode: DOWNLOAD_MODE.PRIMARY_EVENTS
+            mode: DOWNLOAD_MODE.PRIMARY_EVENTS,
+            size: completedEvt.fileSize,
+            globalNo: (waiter.namedEvt && waiter.namedEvt.globalNo) || ''
           };
         }
 
         // Early detection: chrome.downloads.onCreated did not fire within earlyEventDetectMs
         this._log('warn', `"${item.label}" için Chrome indirme olayı alınamadı; alternatif akış devreye alınıyor.`);
 
-        const bridgeCaptureResp = await this._callMainBridge('GET_CAPTURED', { includeDataUrl: true }, 6000);
+        const bridgeCaptureResp = await bridge.call('GET_CAPTURED', { includeDataUrl: true }, 6000);
         const captured = bridgeCaptureResp && bridgeCaptureResp.captured ? bridgeCaptureResp.captured : null;
-        await cleanupSecondaryOverlays(saveOutcome.preClickOverlays, saveOutcome.treeRoot, document, signal);
+        await saveOutcome.cleanup(signal);
 
-        const candidateUrl =
-          (captured && (captured.dataUrl || captured.url)) ||
-          (saveOutcome && saveOutcome.fallbackDomUrl) ||
-          '';
+        // The page can answer in the bridge's place: only an address of the portal, or the bytes themselves, is taken
+        const candidateUrl = [captured && captured.dataUrl, captured && captured.url, saveOutcome && saveOutcome.fallbackDomUrl]
+          .find((u) => isPortalDocumentUrl(u)) || '';
         const candidateMime = (captured && captured.mime) || 'application/pdf';
         const targetRelFilename = finalizeRelativeFilename(plannedStem, '', candidateMime);
 
         // DIRECT WRITE: the captured document is written into the chosen folder
         if (this.writeTarget && candidateUrl) {
           await this._sendBgMessage(MSG.CANCEL_PENDING_DOWNLOAD, { triggerToken, preserveAsLateOrphanGuard: true });
-          const bytes = captured && captured.dataUrl
+          const bytes = captured && isDataUrl(captured.dataUrl)
             ? { dataUrl: captured.dataUrl, mime: candidateMime, size: captured.size || 0 }
             : await this._acquireDocumentBytes(candidateUrl, candidateMime);
-          await this._callMainBridge('CLEAR_CAPTURE');
+          await bridge.call('CLEAR_CAPTURE');
           this._checkNotErrorPage(bytes);
-          await this._writeToChosenFolder(plannedStem, '', bytes);
+          const written = await this._writeToChosenFolder(plannedStem, '', bytes, {
+            ownRow: saveOutcome.via === 'dblclick',
+            item
+          });
           this.downloadMode = DOWNLOAD_MODE.DIRECT_WRITE;
-          await sleep(this._computeJitteredDelay(), signal);
+          await this._delayAfterSaved(signal);
           safeReleaseMutex();
-          return { ok: true, downloadId: null, mode: DOWNLOAD_MODE.DIRECT_WRITE };
+          return {
+            ok: true,
+            downloadId: null,
+            mode: DOWNLOAD_MODE.DIRECT_WRITE,
+            typeCheck: written.existing ? null : written.typeCheck,
+            size: written.existing ? 0 : written.size,
+            existing: Boolean(written.existing),
+            existingName: written.existingName || '',
+            globalNo: written.globalNo || ''
+          };
         }
 
         // FALLBACK TIER 1: Direct chrome.downloads.download API from background SW
@@ -1481,7 +3852,7 @@
 
           if (fbApiResp && fbApiResp.ok && fbApiResp.downloadId) {
             this.downloadMode = DOWNLOAD_MODE.FALLBACK_API_DOWNLOAD;
-            await this._callMainBridge('CLEAR_CAPTURE');
+            await bridge.call('CLEAR_CAPTURE');
 
             if (this.settings.maxConcurrency > 1) {
               await sleep(this._computeJitteredDelay(), signal);
@@ -1502,18 +3873,19 @@
             return {
               ok: true,
               downloadId: completedEvt.downloadId,
-              mode: DOWNLOAD_MODE.FALLBACK_API_DOWNLOAD
+              mode: DOWNLOAD_MODE.FALLBACK_API_DOWNLOAD,
+              size: completedEvt.fileSize
             };
           }
         }
 
         // FALLBACK TIER 2: Explicit MAIN-world Anchor Save when chrome.downloads API cannot ingest blob/events
         if ((captured && (captured.url || captured.dataUrl)) || (saveOutcome && saveOutcome.fallbackDomUrl)) {
-          const anchorResp = await this._callMainBridge('ANCHOR_SAVE_FALLBACK', {
+          const anchorResp = await bridge.call('ANCHOR_SAVE_FALLBACK', {
             url: (captured && captured.url) || saveOutcome.fallbackDomUrl || '',
             filename: targetRelFilename
           });
-          await this._callMainBridge('CLEAR_CAPTURE');
+          await bridge.call('CLEAR_CAPTURE');
 
           if (anchorResp && anchorResp.ok) {
             this.downloadMode = DOWNLOAD_MODE.FALLBACK_ANCHOR_SAVE;
@@ -1549,7 +3921,7 @@
           }
         }
 
-        await this._callMainBridge('CLEAR_CAPTURE');
+        await bridge.call('CLEAR_CAPTURE');
         // Keep a short-lived guard: if UYAP answers this click late, the late file is discarded
         // instead of landing outside the case folder (Desktop / Downloads root) with a raw server name.
         await this._sendBgMessage(MSG.CANCEL_PENDING_DOWNLOAD, { triggerToken, preserveAsLateOrphanGuard: true });
@@ -1560,11 +3932,12 @@
         noEventErr.code = 'NO_DOWNLOAD_EVENT';
         throw noEventErr;
       } catch (err) {
-        await this._callMainBridge('CLEAR_CAPTURE').catch(() => {});
-        await this._sendBgMessage(MSG.CANCEL_PENDING_DOWNLOAD, { triggerToken }).catch(() => {});
-        if (saveOutcome && saveOutcome.preClickOverlays) {
-          await cleanupSecondaryOverlays(saveOutcome.preClickOverlays, saveOutcome.treeRoot, document, null).catch(() => {});
-        }
+        await bridge.call('CLEAR_CAPTURE').catch(() => {});
+        if (err && err.attachment && saveOutcome) err.via = saveOutcome.via || '';
+        // A late answer to this click (after an error or a stop) is discarded by the background
+        // instead of being saved under UYAP's own name outside the case folder.
+        await this._sendBgMessage(MSG.CANCEL_PENDING_DOWNLOAD, { triggerToken, preserveAsLateOrphanGuard: clickAttempted }).catch(() => {});
+        if (saveOutcome) await saveOutcome.cleanup().catch(() => {});
         throw err;
       } finally {
         this.downloadWaiters.delete(triggerToken);
@@ -1593,14 +3966,108 @@
     }
 
     /**
+     * Chrome mode: waits until the service worker has either named the download (null is returned
+     * and Chrome saves it) or handed it over because UYAP sent it without an extension (the
+     * hand-over event is returned). A finished or failed download also ends the wait; its outcome is
+     * then taken by the usual completion wait.
+     */
+    async _awaitNamingOrHandover(waiter, signal) {
+      const stallMs = Math.max(15000, Number(this.settings.transferStallTimeoutMs) || 45000);
+      const startedAt = Date.now();
+      while (true) {
+        if (signal && signal.aborted) throw new DOMException('İşlem durduruldu.', 'AbortError');
+        const race = await Promise.race([
+          waiter.directPromise.then((evt) => ({ evt })),
+          waiter.namedPromise.then(() => ({ evt: null })),
+          waiter.completedPromise.then(() => ({ evt: null }), () => ({ evt: null })),
+          sleep(1000, signal).then(() => null)
+        ]);
+        if (race) return race.evt;
+        if (Date.now() - startedAt > stallMs) return null;
+      }
+    }
+
+    /**
+     * Final relative path of a document (with the root folder). When UYAP sent no extension the
+     * content decides it: only a type the content states unmistakably gives an extension, otherwise
+     * the file keeps none. The bytes are never changed. typeCheck reports the outcome (null when UYAP
+     * sent an extension).
+     */
+    async _resolveTypedRelPath(plannedStem, rawFilename, bytes) {
+      const mime = (bytes && bytes.mime) || '';
+      if (!needsContentTypeCheck(rawFilename || '', mime)) {
+        return { rel: finalizeRelativeFilename(plannedStem, rawFilename || '', mime), typeCheck: null };
+      }
+      let found = { found: false, ext: '', label: '' };
+      try {
+        const data = new Uint8Array(await (await fetch(bytes.dataUrl)).arrayBuffer());
+        found = resolveContentExtension(data);
+      } catch {
+        // unreadable content: kept without an extension
+      }
+      return {
+        rel: finalizeRelativeFilename(plannedStem, rawFilename || '', mime, found.found ? found.ext : ''),
+        typeCheck: { found: Boolean(found.found), ext: found.found ? found.ext : '', label: found.found ? found.label : '' }
+      };
+    }
+
+    /** Sends a request to the writer document, creating it first when needed. */
+    async _askWriter(payload, { strict = false } = {}) {
+      // The writer runs in the extension's own process: when that process goes down (it has, on a
+      // file the table reader could not handle) an answer may never come, or not come twice. A
+      // document being saved (strict) then pauses the run instead of leaving it waiting.
+      const TIMEOUT = Symbol('timeout');
+      const ask = () => Promise.race([
+        chrome.runtime.sendMessage(payload).catch(() => null),
+        new Promise((resolve) => setTimeout(() => resolve(TIMEOUT), WRITER_WAIT_MS))
+      ]);
+      let resp = await ask();
+      if (!resp) {
+        await this._sendBgMessage(MSG.ENSURE_WRITER).catch(() => null);
+        resp = await ask();
+      }
+      if (strict && (resp === TIMEOUT || !resp)) {
+        const err = new Error(resp === TIMEOUT
+          ? `Kâtip’in dosyaları klasöre yazan bölümü ${Math.round(WRITER_WAIT_MS / 60000)} dakikadır yanıt vermiyor.`
+          : 'Kâtip’in dosyaları klasöre yazan bölümü üst üste iki kez yanıt vermeden kapandı; eklenti çökmüş olabilir.');
+        err.code = 'WRITER_UNRESPONSIVE';
+        throw err;
+      }
+      return resp === TIMEOUT ? null : resp;
+    }
+
+    /**
+     * Chrome mode, document sent without an extension: saved into Chrome's download folder under
+     * the planned name, with the extension its content states (or none). Saved through the writer
+     * document, which gives Chrome the bytes unchanged.
+     */
+    async _saveTypedToDownloads(plannedStem, rawFilename, bytes) {
+      const { rel, typeCheck } = await this._resolveTypedRelPath(plannedStem, rawFilename, bytes);
+      const resp = await this._askWriter({
+        target: 'katip-writer',
+        action: 'saveDownload',
+        relPath: rel,
+        dataUrl: bytes.dataUrl,
+        mime: typeCheck && typeCheck.ext ? mimeForExtension(typeCheck.ext) : 'application/octet-stream'
+      });
+      if (!resp || !resp.ok) {
+        const err = new Error((resp && resp.error) || 'Evrak Chrome indirme klasörüne kaydedilemedi.');
+        err.code = (resp && resp.code) || 'WRITE_FAILED';
+        throw err;
+      }
+      return { downloadId: resp.downloadId || null, typeCheck, size: resp.size };
+    }
+
+    /**
      * Obtains the document as a data URL: from the blob the page created (captured in the MAIN
      * world), otherwise by reading the download address within the page's own session.
      */
-    async _acquireDocumentBytes(url, mimeHint) {
-      const resp = await this._callMainBridge('GET_CAPTURED', { includeDataUrl: true }, 8000).catch(() => null);
+    async _acquireDocumentBytes(url, mimeHint, rawName = '') {
+      const sentName = String(rawName || '').split(/[\\/]/).pop();
+      const resp = await bridge.call('GET_CAPTURED', { includeDataUrl: true }, 8000).catch(() => null);
       const cap = resp && resp.captured;
-      if (cap && cap.dataUrl && (!url || !url.startsWith('blob:') || !cap.url || cap.url === url)) {
-        const captured = { dataUrl: cap.dataUrl, mime: cap.mime || mimeHint || '', size: cap.size || 0 };
+      if (cap && isDataUrl(cap.dataUrl) && (!url || !url.startsWith('blob:') || !cap.url || cap.url === url)) {
+        const captured = { dataUrl: cap.dataUrl, mime: cap.mime || mimeHint || '', size: cap.size || 0, via: 'sayfanın oluşturduğu veri', sentName };
         this._checkNotErrorPage(captured);
         return captured;
       }
@@ -1647,54 +4114,126 @@
         reader.onerror = () => reject(reader.error);
         reader.readAsDataURL(blob);
       });
-      const bytes = { dataUrl, mime: blob.type || mimeHint || '', size: blob.size };
+      const bytes = {
+        dataUrl,
+        mime: blob.type || mimeHint || '',
+        size: blob.size,
+        sentName,
+        via: `adres yeniden okundu (${parsed.protocol === 'blob:' ? 'blob' : `${parsed.host}${parsed.pathname}`}; Chrome’un bildirdiği tür: ${mimeHint || 'yok'})`
+      };
       this._checkNotErrorPage(bytes);
       return bytes;
     }
 
-    /** A small HTML answer is UYAP's error / login page, never a real document. */
+    /**
+     * A small HTML answer is taken for UYAP's error / login page only when it did not come under a
+     * document's name ("evrak_<no>"): real HTML documents can be a few hundred bytes (a KEP
+     * İletisi notice of 571 bytes has been seen).
+     */
     _checkNotErrorPage(bytes) {
       const mime = String((bytes && bytes.mime) || '').toLowerCase();
+      if (/^evrak_\d+(\.[a-z0-9]{1,8})?$/i.test(String((bytes && bytes.sentName) || '').trim())) return;
       if (mime.includes('text/html') && bytes.size >= 0 && bytes.size <= LIMITS.MAX_ERROR_HTML_BYTES) {
-        const err = new Error('UYAP oturumu sona erdi; sunucu gerçek evrak yerine hata sayfası döndürdü (dosya yazılmadı).');
-        err.code = 'SESSION_EXPIRED';
+        const verdict = classifyErrorPage(dataUrlText(bytes.dataUrl));
+        const detail = [
+          `denetim: evrak okunurken küçük HTML yanıt (en çok ${LIMITS.MAX_ERROR_HTML_BYTES} bayt)`,
+          bytes.sentName ? `UYAP’ın gönderdiği ad: ${bytes.sentName}` : '',
+          bytes.via ? `kaynak: ${bytes.via}` : '',
+          `tür: ${mime}`,
+          `boyut: ${bytes.size} bayt`
+        ].filter(Boolean).join('; ');
+        const err = new Error(verdict.kind === ERROR_PAGE_KIND.SESSION
+          ? 'UYAP oturumu sona erdi; sunucu gerçek evrak yerine hata sayfası döndürdü (dosya yazılmadı).'
+          : 'UYAP gerçek evrak yerine hata sayfası döndürdü (dosya yazılmadı).');
+        err.code = 'ERROR_PAGE';
+        err.verdict = verdict;
+        err.detail = detail;
         throw err;
       }
     }
 
-    async _writeToChosenFolder(plannedStem, rawFilename, bytes) {
-      const rel = finalizeRelativeFilename(plannedStem, rawFilename || '', bytes.mime || '');
+    /**
+     * Writes a document into the chosen folder. When the name holds the global evrak no UYAP sent the
+     * document under (numbers are unique) and a file of that name is already there, nothing is
+     * written: with the double-click download (ownRow) the file is this entry's own and the result
+     * says so (existing); with the click menu it may be another row's document (the menu can stay on
+     * another row with the same name and date), so the entry fails and is tried again.
+     */
+    async _writeToChosenFolder(plannedStem, rawFilename, bytes, { ownRow = false, item = null } = {}) {
+      const { rel, typeCheck } = await this._resolveTypedRelPath(plannedStem, rawFilename, bytes);
       // The chosen folder takes the place of "<Chrome download folder>/<root folder name>".
       const relPath = rel.split('/').slice(1).join('/');
-      const payload = { target: 'katip-writer', action: 'write', key: this.writeTarget, relPath, dataUrl: bytes.dataUrl };
-      let resp = await chrome.runtime.sendMessage(payload).catch(() => null);
-      if (!resp) {
-        await this._sendBgMessage(MSG.ENSURE_WRITER).catch(() => null);
-        resp = await chrome.runtime.sendMessage(payload).catch(() => null);
+      const sentName = String(rawFilename || '').split(/[\\/]/).pop();
+      const sameDocument = String(plannedStem || '').includes(GLOBAL_NO_PLACEHOLDER) && /^evrak_\d+/i.test(sentName);
+      const globalNo = sameDocument ? String(globalNoFromServerName(sentName) || '') : '';
+      const convert = this._convertFor(item, rel);
+      const resp = await this._askWriter({ target: 'katip-writer', action: 'write', key: this.writeTarget, relPath, dataUrl: bytes.dataUrl, sameDocument, convert }, { strict: true });
+      // An original waits for its merged PDF: it is written into the folder if this tab is closed.
+      if (resp && resp.held && !this._heldWatched) {
+        this._heldWatched = true;
+        this._sendBgMessage(MSG.FLUSH_HELD, { watch: true }).catch(() => { this._heldWatched = false; });
       }
+      if (item) item.waitsForMerge = Boolean(resp && resp.held);
+      if (resp && resp.held && this._heldNotedFor !== this.lastRunItems) {
+        this._heldNotedFor = this.lastRunItems;
+        this._log('info', this.settings.convertMode === 'case'
+          ? '“Özgün dosyaları da kaydet” işaretli olmadığı için inen dosyalar klasöre hemen yazılmaz; dava dosyasının birleşik PDF’i oluşturulana kadar eklentide bekler. İndirme durdurulursa klasöre yazılır.'
+          : '“Özgün dosyaları da kaydet” işaretli olmadığı için eki olan evrakların dosyaları klasöre hemen yazılmaz; indirme sonunda birleşik PDF’leri oluşturulana kadar eklentide bekler. İndirme durdurulursa klasöre yazılır.');
+      }
+      if (resp && resp.ok && !resp.existing && convert) this._recordConvert(item, resp, relPath);
       if (!resp || !resp.ok) {
         const err = new Error((resp && resp.error) || 'Dosya seçilen klasöre yazılamadı.');
         err.code = (resp && resp.code) || 'WRITE_FAILED';
         throw err;
       }
-      return resp;
+      const existingName = relPath.split('/').pop();
+      if (resp.existing) {
+        if (!ownRow) throw wrongDocumentError(existingName, { globalNo });
+        return { ...resp, existing: true, existingName, globalNo, typeCheck };
+      }
+      return { ...resp, typeCheck, globalNo };
     }
 
     /**
      * Decides where this run writes: the folder chosen on the sync page, the remembered download
      * folder, or (null) Chrome's download folder.
      */
+    /**
+     * Where documents are written: null (Chrome's download folder) only when no folder is chosen.
+     * When the state of the chosen folder cannot be read (the background or the writer document is
+     * not ready yet), an error is raised: a chosen folder is never replaced by Chrome's download
+     * folder without notice.
+     */
     async _resolveWriteTarget(requested) {
       const key = requested === 'sync' ? 'sync' : 'root';
       let st = null;
-      try {
-        st = await this._sendBgMessage(MSG.WRITER_STATUS, { key });
-      } catch {
-        st = null;
+      for (let attempt = 0; attempt < 3 && !(st && st.ok); attempt += 1) {
+        if (attempt > 0) await sleep(400);
+        try {
+          st = await this._sendBgMessage(MSG.WRITER_STATUS, { key });
+        } catch {
+          st = null;
+        }
       }
-      if (!st || !st.ok || !st.configured) {
+      if (!st || !st.ok) {
+        const err = new Error(
+          key === 'sync'
+            ? 'Eşitleme sayfasında seçilen klasörün durumu okunamadı; indirme başlatılmadı. Bir süre sonra yeniden denenmelidir.'
+            : 'İndirme yerinin durumu okunamadı; indirme başlatılmadı. Bir süre sonra yeniden denenmelidir.'
+        );
+        err.code = 'FOLDER_STATUS';
+        throw err;
+      }
+      if (!st.configured) {
         if (key === 'sync') {
           throw new Error('Eşitleme sayfasında seçilen klasöre erişilemedi. Klasör eşitleme sayfasında yeniden seçilmelidir.');
+        }
+        // Chrome's download folder only when it was chosen knowingly (the list of its limits was
+        // read on the "İndirme yeri" page).
+        if (!(await this._chromeFolderConsented())) {
+          const err = new Error('İndirme yeri seçilmedi; indirme başlatılmadı. Eklenti penceresinde “İndirme yerini seç” ile UYAP evrakları için bir klasör seçilmeli ya da Chrome indirme klasörü bilerek seçilmelidir.');
+          err.code = 'LOCATION_NOT_CHOSEN';
+          throw err;
         }
         return null;
       }
@@ -1702,12 +4241,56 @@
         const err = new Error(
           key === 'sync'
             ? `“${st.name}” klasörüne yazma izni yok. Klasör eşitleme sayfasında yeniden seçilmelidir.`
-            : `İndirme klasörüne (“${st.name}”) yazma izni yenilenmelidir: eklenti penceresinde Ayarlar › İndirme yeri › “İzni yenile”.`
+            : `İndirme klasörüne (“${st.name}”) yazma izni yenilenmelidir: Ayarlar sayfasında İndirme › İndirme yeri › “İzni yenile”.`
         );
         err.code = 'FOLDER_PERMISSION';
         throw err;
       }
       return key;
+    }
+
+    /**
+     * The write target for a download started from an addition on the portal. When the folder is not
+     * chosen or its permission is gone (Chrome takes a one-time permission back once no page of Kâtip
+     * is open), the “İndirme yeri” page is opened: only there can the user give it.
+     */
+    async _writeTargetOrFolderPage() {
+      try {
+        return await this._resolveWriteTarget('');
+      } catch (err) {
+        const code = err && err.code;
+        if (code !== 'FOLDER_PERMISSION' && code !== 'LOCATION_NOT_CHOSEN') throw err;
+        const resp = await this._sendBgMessage(MSG.PORTAL_OPEN_PAGE, { page: 'folder' }).catch(() => null);
+        if (!resp || !resp.ok) throw err;
+        throw new Error(code === 'FOLDER_PERMISSION'
+          ? 'İndirme klasörüne yazma izni yenilenmelidir. Açılan “İndirme yeri” sayfasında “İzni yenile” düğmesine basıldıktan sonra indirme buradan yeniden başlatılmalıdır.'
+          : 'İndirme yeri seçilmedi. Açılan “İndirme yeri” sayfasında seçim yapıldıktan sonra indirme buradan yeniden başlatılmalıdır.');
+      }
+    }
+
+    async _chromeFolderConsented() {
+      try {
+        const key = STORAGE_KEYS.CHROME_FOLDER_CONSENT;
+        const stored = await chrome.storage.local.get(key);
+        return Boolean(stored && stored[key] && stored[key].confirmedAt);
+      } catch {
+        return false;
+      }
+    }
+
+    /**
+     * The polite pause after a document has been saved by Kâtip itself (chosen folder, or a typed
+     * copy in Chrome's download folder). A stop during the pause does not undo the save: the
+     * document is reported as downloaded (history, counters, index) and the stop takes effect
+     * before the next document. Without this, a document saved just before "Durdur" was on disk
+     * but unrecorded, and a later run counted it as new and as "already there".
+     */
+    async _delayAfterSaved(signal) {
+      try {
+        await sleep(this._computeJitteredDelay(), signal);
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') throw err;
+      }
     }
 
     _computeJitteredDelay() {
@@ -1734,8 +4317,32 @@
           await this._waitIfPausedOrAborted(signal);
           try {
             const res = await this._downloadSingleItemOnce(item, plannedStem, signal);
+            if (res && res.ok) this.errorPageStreak = 0;
+            if (res && res.ok && res.globalNo) item.savedGlobalNo = String(res.globalNo);
+            if (res && res.ok && res.existing) {
+              // The entry's own file is already saved (its name holds the number UYAP sent it under).
+              this.progress.skipped += 1;
+              this._markRunOutcome(item, RUN_OUTCOME.SKIPPED);
+              statsTracker.consecutiveEarlyNoEventFailures = 0;
+              this.sessionCompletedHashes.add(item.docHash);
+              if (item.inMemoryEvrakId) this.sessionSeenEvrakIds.add(item.inMemoryEvrakId);
+              await this._sendBgMessage(MSG.MARK_HASH_COMPLETED, {
+                caseHash: this.caseHash,
+                docHash: item.docHash,
+                downloadId: res.downloadId || null,
+                location: this.writeTarget ? 'folder' : 'downloads'
+              }).catch(() => {});
+              const label = item.isAttachment && item.parentLabel ? `${item.parentLabel} › ${item.label}` : item.label;
+              this._log('info', `Dosyası zaten kayıtlı: ${label} (“${res.existingName}”); kopya yazılmadı.`);
+              this._emitStateUpdate();
+              return true;
+            }
             if (res && res.ok) {
+              this.downloadsSincePress += 1;
               this.progress.completed += 1;
+              this._markRunOutcome(item, RUN_OUTCOME.DOWNLOADED);
+              if (Number(res.size) > 0) this.runBytes += Number(res.size);
+              this._emitStateUpdate();
               statsTracker.consecutiveEarlyNoEventFailures = 0;
               this.sessionCompletedHashes.add(item.docHash);
               if (item.inMemoryEvrakId) {
@@ -1744,13 +4351,20 @@
               await this._sendBgMessage(MSG.MARK_HASH_COMPLETED, {
                 caseHash: this.caseHash,
                 docHash: item.docHash,
-                downloadId: res.downloadId || null
+                downloadId: res.downloadId || null,
+                location: this.writeTarget ? 'folder' : 'downloads'
               }).catch(() => {});
 
               const displayLabel = item.isAttachment && item.parentLabel
                 ? `${item.parentLabel} › ${item.label}`
                 : item.label;
-              this._log('ok', `İndirildi: ${displayLabel}`);
+              this._log('ok', `İndirildi: ${displayLabel}${item.waitsForMerge ? ' (birleşik PDF için bekliyor)' : ''}`);
+              if (res.typeCheck) {
+                this._recordTypeCheck(item, res.typeCheck.found ? TYPE_CHECK.FOUND : TYPE_CHECK.NOT_FOUND, {
+                  ext: res.typeCheck.ext,
+                  typeLabel: res.typeCheck.label
+                });
+              }
               this._emitStateUpdate();
               return true;
             }
@@ -1760,6 +4374,91 @@
             }
             lastErr = err;
 
+            if (err.code === 'ERROR_PAGE') {
+              // Only UYAP's session message stops the download; any other error page is a problem
+              // with this document: it is reported as failed (no automatic retry) and the download
+              // goes on. Three error pages in a row pause it (session or portal trouble).
+              const verdict = err.verdict || (await this._classifyErrorPage(err));
+              if (verdict.kind === ERROR_PAGE_KIND.SESSION) {
+                this.errorPageStreak = 0;
+                const sessionErr = new Error(`UYAP oturumu sona erdi${verdict.message ? ` (UYAP’ın iletisi: “${verdict.message}”)` : ''}.`);
+                sessionErr.detail = err.detail || '';
+                await this._pauseForSessionExpiry(item, sessionErr);
+                await this._waitIfPausedOrAborted(signal);
+                attempt -= 1; // same item is retried after the user re-logs in and confirms
+                continue;
+              }
+              if (verdict.kind === ERROR_PAGE_KIND.DENIED && !this.deniedGuardOff) {
+                this.errorPageStreak = 0;
+                this._log('warn', `${item.label}: ${documentErrorText(verdict)}${err.detail ? ` [${err.detail}]` : ''}`);
+                await this._pauseForDeniedAccess(verdict);
+                await this._waitIfPausedOrAborted(signal);
+                if (this.streakDecision !== 'skip') {
+                  attempt -= 1;
+                  continue;
+                }
+                this.deniedGuardOff = true;
+                this.errorStreakGuardOff = true;
+                this._log('info', 'Sonraki evraklar deneniyor; hata sayfası gelse de indirme duraklatılmayacak (oturum sonu iletisi dışında).');
+                lastErr = new Error(documentErrorText(verdict));
+                lastErr.code = 'DOCUMENT_ERROR';
+                break;
+              }
+              // UYAP's document store (or an empty error page, seen with it): asked again after a
+              // while; seen to give the document a few minutes later.
+              if (verdict.kind === ERROR_PAGE_KIND.STORAGE || verdict.kind === ERROR_PAGE_KIND.UNREADABLE) {
+                item.storageWaits = (item.storageWaits || 0) + 1;
+                const waits = this._storageWaits();
+                if (item.storageWaits <= waits.length) {
+                  const ms = waits[item.storageWaits - 1];
+                  const label = item.isAttachment && item.parentLabel ? `${item.parentLabel} › ${item.label}` : item.label;
+                  const when = ms >= 60000 ? `${Math.round(ms / 60000)} dakika` : `${Math.max(1, Math.round(ms / 1000))} saniye`;
+                  this._log('warn', `${label}: ${documentErrorText(verdict)}. Geçici olabilir; ${when} sonra yeniden denenecek (${item.storageWaits}/${waits.length}).`);
+                  this.currentActionText = `UYAP evrakı şu an veremedi; “${label}” ${when} sonra yeniden denenecek (${item.storageWaits}/${waits.length}).`;
+                  this._emitStateUpdate();
+                  await sleep(ms, signal);
+                  await this._waitIfPausedOrAborted(signal);
+                  attempt -= 1;
+                  continue;
+                }
+              }
+              this.errorPageStreak = (this.errorPageStreak || 0) + 1;
+              lastErr = new Error(documentErrorText(verdict));
+              lastErr.code = 'DOCUMENT_ERROR';
+              this._log('warn', `${item.label}: ${lastErr.message}${err.detail ? ` [${err.detail}]` : ''}`);
+              if (![ERROR_PAGE_KIND.DOCUMENT, ERROR_PAGE_KIND.STORAGE].includes(verdict.kind)) this._logPageState('tanınmayan hata sayfası');
+              if (this.errorPageStreak >= ERROR_PAGE_STREAK_LIMIT && !this.errorStreakGuardOff) {
+                // “Devam et”: this document is tried again and a new streak pauses again.
+                // “Sonraki evrakları dene”: this document fails and the run goes on to the end
+                // without pausing for error pages (a session end still pauses).
+                this.errorPageStreak = 0;
+                this.streakDecision = '';
+                this.pauseBatch(
+                  `UYAP art arda ${ERROR_PAGE_STREAK_LIMIT} evrak için hata sayfası (Hata.html) gönderdi${verdict.message ? ` (son ileti: “${verdict.message}”)` : ''}. ` +
+                    'Portal geçici bir sorun yaşıyor olabilir. “Devam et” bu evrakı yeniden dener; “Sonraki evrakları dene” bu evrakı başarısız sayar ve indirmeyi, hata gelse de durmadan sürdürür. ' +
+                    'Başarısız evraklar indirme sonunda “Başarısız evrakları yeniden dene” ile denenebilir.',
+                  'ERROR_STREAK'
+                );
+                await this._waitIfPausedOrAborted(signal);
+                if (this.streakDecision === 'skip') {
+                  this.errorStreakGuardOff = true;
+                  this._log('info', 'Sonraki evraklar deneniyor; hata sayfası gelse de indirme duraklatılmayacak (oturum sonu dışında).');
+                  break;
+                }
+                attempt -= 1;
+                continue;
+              }
+              break;
+            }
+
+            if (err.code === 'WRONG_DOCUMENT' && err.attachment && err.via === 'dblclick' && !item.sharedAttachmentOk) {
+              // Asked by double click (the row itself): the same document is an attachment of
+              // another main document too. Asked once more and saved.
+              item.sharedAttachmentOk = true;
+              attempt -= 1;
+              continue;
+            }
+
             if (err.code === 'SESSION_EXPIRED') {
               await this._pauseForSessionExpiry(item, err);
               await this._waitIfPausedOrAborted(signal);
@@ -1768,6 +4467,14 @@
             }
 
             // Critical portal-level conditions: pause immediately instead of burning through items
+            if (err.code === 'WRITER_UNRESPONSIVE') {
+              const label = item.isAttachment && item.parentLabel ? `${item.parentLabel} › ${item.label}` : item.label;
+              this.pauseBatch(`${err.message} İndirme “${label}” evrakında duraklatıldı; inen dosyalar yerinde. Sayfa yenilenip dava dosyası yeniden açıldıktan sonra “Kalanları indir” ile sürdürülebilir; aynı evrakta yinelenirse bu evrak elle indirilip bildirilmelidir.`);
+              await this._waitIfPausedOrAborted(signal);
+              attempt -= 1;
+              continue;
+            }
+
             if (err.code === 'FOLDER_PERMISSION' || err.code === 'FOLDER_MISSING') {
               this.pauseBatch(`${err.message} İzin yenilendikten sonra “Devam et” düğmesine basın.`);
               await this._waitIfPausedOrAborted(signal);
@@ -1776,9 +4483,21 @@
             }
 
             if (err.code === 'CASE_CLOSED' || err.code === 'UNEXPECTED_DOM') {
+              this._logPageState('dava penceresi beklenen hâlde değil');
               this.pauseBatch(err.message);
               await this._waitIfPausedOrAborted(signal);
               attempt -= 1; // retry this item once user resolves and clicks Resume
+              continue;
+            }
+
+            // Chrome lets a page start one download by itself and asks the user before the next ones;
+            // until that is answered no download begins. The document is not counted as failed: it is
+            // tried again after “Devam et” (once; then it is an ordinary failure).
+            if (err.code === 'NO_DOWNLOAD_EVENT' && this.downloadsSincePress < MULTI_DOWNLOAD_KNOWN && !item.multiDownloadAsked) {
+              item.multiDownloadAsked = true;
+              this.pauseBatch(MULTI_DOWNLOAD_TEXT);
+              await this._waitIfPausedOrAborted(signal);
+              attempt -= 1;
               continue;
             }
 
@@ -1800,6 +4519,8 @@
 
         // Item exhausted retries -> record failure
         this.progress.failed += 1;
+        this._markRunOutcome(item, RUN_OUTCOME.FAILED);
+        this._emitStateUpdate();
         const errMsg = lastErr && lastErr.message ? lastErr.message : 'İndirme başarısız';
         if (this.failedItems.length < LIMITS.MAX_FAILED_REPORT_ITEMS) {
           this.failedItems.push({
@@ -1809,6 +4530,10 @@
           });
         }
         this._log('error', `Başarısız: ${item.label}. Neden: ${errMsg}`);
+        if (!lastErr || lastErr.code !== 'DOCUMENT_ERROR') this._logPageState('evrak indirilemedi');
+        if (item.sentWithoutExtension) {
+          this._recordTypeCheck(item, TYPE_CHECK.FAILED, { error: errMsg });
+        }
 
         // A slow UYAP response for this item may still arrive. Give the background late-orphan guard
         // time to absorb it so it can never be bound to (and saved under the name of) the next item.
@@ -1848,6 +4573,11 @@
       const runWorker = async () => {
         while (true) {
           await this._waitIfPausedOrAborted(signal);
+          // A reload is due: no new document is started; the ones under way finish first.
+          if (this.refreshRequested || this._isRefreshDue()) {
+            this.refreshRequested = true;
+            return;
+          }
           const idx = cursor;
           cursor += 1;
           if (idx >= itemsToDownload.length) {
@@ -1862,6 +4592,7 @@
         workers.push(runWorker());
       }
       await Promise.all(workers);
+      if (this.refreshRequested) throw refreshSignal();
     }
 
     /** Skips items recorded as completed, then downloads the rest of an already planned list. */
@@ -1873,30 +4604,53 @@
       } else if (this.progress.total < this.progress.completed + this.progress.skipped + this.progress.failed + plannedItems.length) {
         this.progress.total = this.progress.completed + this.progress.skipped + this.progress.failed + plannedItems.length;
       }
+      this._emitStateUpdate();
 
+      // Chosen folder: a document is skipped only when its file is in the folder (the download
+      // history cannot tell whether a file was deleted or another folder was chosen). Chrome's
+      // download folder cannot be listed: the history (and Chrome's download list) decides there.
+      // A case without a history whose folder was found by the check before the download: the
+      // files already there are skipped whatever the setting, so that no " (1)" copy is made.
+      const skipOn = this.settings.skipCompleted || (this.forceSkipExisting && Boolean(this.writeTarget));
+      const onDisk = skipOn && this.writeTarget ? await this._folderPresenceSet(signal) : null;
       let persistedDoneSet = new Set();
-      if (this.settings.skipCompleted) {
+      if (this.settings.skipCompleted && !onDisk) {
         const qResp = await this._sendBgMessage(MSG.QUERY_COMPLETED_HASHES, {
           caseHash: this.caseHash,
-          docHashes: plannedItems.map((it) => it.docHash)
+          docHashes: plannedItems.map((it) => it.docHash),
+          location: this.writeTarget ? 'folder' : 'downloads'
         }).catch(() => null);
+        this._forgetStale(qResp);
         if (qResp && Array.isArray(qResp.completedHashes)) {
           persistedDoneSet = new Set(qResp.completedHashes);
         }
       }
 
       const actionableItems = [];
+      const foundOnDisk = [];
       for (const item of plannedItems) {
-        const alreadyDone =
-          this.settings.skipCompleted &&
-          (persistedDoneSet.has(item.docHash) || this.sessionCompletedHashes.has(item.docHash));
+        const alreadyDone = skipOn && (onDisk
+          ? onDisk.has(item.docHash) && !(onDisk.uncertain && onDisk.uncertain.has(item.docHash))
+          : (persistedDoneSet.has(item.docHash) || this.sessionCompletedHashes.has(item.docHash)));
         if (alreadyDone) {
           this.progress.skipped += 1;
+          this._markRunOutcome(item, RUN_OUTCOME.SKIPPED);
           if (item.inMemoryEvrakId) this.sessionSeenEvrakIds.add(item.inMemoryEvrakId);
           this.sessionCompletedHashes.add(item.docHash);
+          if (onDisk) foundOnDisk.push(item.docHash);
         } else {
           actionableItems.push(item);
         }
+      }
+      if (this.progress.skipped > 0) this._emitStateUpdate();
+      if (foundOnDisk.length > 0) {
+        // Kept in the history as found in the folder (as the folder-sync page does).
+        await this._sendBgMessage(MSG.MARK_HASHES_BULK_COMPLETED, {
+          caseHash: this.caseHash,
+          docHashes: foundOnDisk,
+          replaceExisting: false,
+          location: 'folder'
+        }).catch(() => {});
       }
 
       this._emitStateUpdate();
@@ -1905,24 +4659,145 @@
       }
     }
 
-    async startBatch(customSettings = null) {
+    /**
+     * Documents of this run whose file is already in the chosen folder (a Set of docHash), read once
+     * per run; null when the folder could not be listed (the download history then decides).
+     */
+    async _folderPresenceSet(signal, { quiet = false, items = null, key = null } = {}) {
+      // Without items: the current run's documents and folder (the result is kept for the run).
+      const own = !items;
+      if (own && this.folderPresence) return this.folderPresence;
+      const all = ((own ? this.lastRunItems : items) || []).filter((it) => it && it.plannedStem && it.docHash);
+      if (all.length === 0) return null;
+      const parts = finalizeRelativeFilename(all[0].plannedStem, 'x.pdf', '').split('/');
+      if (parts.length < 3) return null;
+      await this._waitIfPausedOrAborted(signal);
+      if (!quiet) {
+        this.currentActionText = 'Seçilen klasördeki dosyalar denetleniyor…';
+        this._emitStateUpdate();
+      }
+      const resp = await this._askWriter({
+        target: 'katip-writer',
+        action: 'presence',
+        key: own ? this.writeTarget : key,
+        rootFolderName: parts[0],
+        caseFolderName: parts[1],
+        entries: all.map((it) => ({ h: it.docHash, stem: it.plannedStem, g: String((!it.isAttachment && (it.globalNo || it.savedGlobalNo)) || '') })),
+        wantOriginals: this._wantsOriginals()
+      });
+      if (!resp || !resp.ok || !Array.isArray(resp.presentHashes)) {
+        if (quiet) return null;
+        this._log('warn', `Seçilen klasördeki dosyalar denetlenemedi (${(resp && resp.error) || 'bilinmeyen hata'}); daha önce indirilen evraklar indirme geçmişine göre atlanacak.`);
+        return null;
+      }
+      const presence = new Set(resp.presentHashes);
+      if (own) this.folderPresence = presence;
+      // Entries with the same name and date whose files cannot be told apart while some of them are
+      // missing (see analyzeFolderAgainstManifest): downloaded again; a file already there is not
+      // written twice, and the download tells which entry it belongs to.
+      presence.uncertain = new Set(Array.isArray(resp.uncertainHashes) ? resp.uncertainHashes : []);
+      if (quiet) return presence;
+      const historyResp = await this._sendBgMessage(MSG.QUERY_COMPLETED_HASHES, {
+        caseHash: this.caseHash,
+        docHashes: all.map((it) => it.docHash)
+      }).catch(() => null);
+      const missingFromFolder = historyResp && Array.isArray(historyResp.completedHashes)
+        ? historyResp.completedHashes.filter((h) => !presence.has(h)).length
+        : 0;
+      if (missingFromFolder > 0) {
+        this._log('warn', `Daha önce indirildiği kayıtlı ${missingFromFolder} evrak seçilen klasörde bulunamadı; bu evraklar yeniden indirilecek.`);
+      }
+      const copyOnly = Array.isArray(resp.copyOnlyHashes) ? resp.copyOnlyHashes.length : 0;
+      if (copyOnly > 0) {
+        this._log('info', `Klasörde ${copyOnly} evrakın özgün dosyası yok; yalnızca eklentinin daha önce oluşturduğu PDF’i ya da birleşik PDF’teki kaydı var (önceki indirmenin ayarı özgünleri saklamıyordu). Geçerli ayar özgün dosyaları sakladığı için bu evrakların özgünleri indirilecek.`);
+      }
+      const uncertainCount = presence.uncertain.size;
+      const surelyPresent = presence.size - uncertainCount;
+      if (surelyPresent > 0) {
+        this._log('info', `Seçilen klasörde dosyası bulunan ${surelyPresent} evrak yeniden indirilmeyecek.`);
+      }
+      if (uncertainCount > 0) {
+        this._log('info', `Adı ve tarihi aynı evraklardan bazılarının dosyası eksik; klasördeki ${uncertainCount} dosyanın hangi evraka ait olduğu adından anlaşılamadığı için bu evraklar da yeniden istenecek. Klasörde zaten bulunan dosya yeniden yazılmaz.`);
+      }
+      this.currentActionText = 'Evraklar indiriliyor...';
+      this._emitStateUpdate();
+      return presence;
+    }
+
+    /**
+     * Marks the entries a selective or "only new" run leaves out (RUN_OUTCOME.NOT_SELECTED) and
+     * reports it; returns how many entries the run downloads. Entries already settled keep their
+     * outcome.
+     */
+    _applyRunSelection(items, { quiet = false } = {}) {
+      if (!this.runSelection) return items.length;
+      const { chosen, notChosen, unknownCount } = selectionLib.resolveSelection(items, this.runSelection);
+      for (const it of notChosen) {
+        if (!it.runOutcome) it.runOutcome = RUN_OUTCOME.NOT_SELECTED;
+      }
+      if (!quiet) {
+        if (this.runMode === RUN_MODE.NEW) {
+          this._log('info', chosen.length > 0
+            ? `Yalnızca son indirmeden bu yana eklenen ${chosen.length} evrak indirilecek; diğer ${notChosen.length} evrak indirilmeyecek.`
+            : 'Son indirmeden bu yana eklenen evrak bulunmadı; indirilecek evrak yok.');
+        } else {
+          this._log('info', `Seçilen ${chosen.length} evrak indirilecek; seçilmeyen ${notChosen.length} evrak indirilmeyecek.`);
+          if (unknownCount > 0) {
+            this._log('warn', `Seçilen ${unknownCount} evrak dava dosyasının güncel listesinde bulunamadı (liste seçimden sonra değişmiş olabilir); bu evraklar indirilmedi.`);
+          }
+        }
+      }
+      return chosen.length;
+    }
+
+    /**
+     * @param {object|null} customSettings
+     * @param {{ selection?: string[], onlyNew?: boolean }} [options] selection: identities chosen on
+     *   the selection page; onlyNew: only the documents new since the last download.
+     */
+    async startBatch(customSettings = null, options = {}) {
       if (this._isRunActive()) {
         return this.getPublicState();
       }
+      const opts = options || {};
+      this.runMode = opts.onlyNew ? RUN_MODE.NEW : (Array.isArray(opts.selection) ? RUN_MODE.SELECTION : RUN_MODE.ALL);
+      this.runSelection = this.runMode === RUN_MODE.SELECTION ? new Set(opts.selection) : null;
 
       if (customSettings) {
-        this.settings = sanitizeSettings({ ...this.settings, ...customSettings });
-        await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: this.settings }).catch(() => {});
+        this.settings = await this._storeSettings(customSettings);
+      } else if (!this.queueRun) {
+        // Changed meanwhile on another page (a case of a queue keeps the queue's settings)
+        await this._loadInitialSettings();
       }
 
       this.abortController = new AbortController();
       const signal = this.abortController.signal;
 
+      this.runLogSince = Date.now();
+      this.caseLogTitle = '';
+      this.errorPageStreak = 0;
+      this.errorStreakGuardOff = false;
+      this.deniedGuardOff = false;
       this.runStatus = RUN_STATUS.RUNNING;
       this.pauseReason = '';
       this.warningBanner = '';
       this.lastError = '';
+      this.lastErrorCode = '';
+      if (!this.queueRun) this.downloadsSincePress = 0;
       this.failedItems = [];
+      this.typeChecks = [];
+      this.pdfCopies = [];
+      // SHA-256 of the files saved for each document in this run (for archives that repeat them)
+      this.docHashes = new Map();
+      this.archiveApprovals = [];
+      this.lastRunItems = null;
+      this.runBytes = 0;
+      this.runDownloadVia = '';
+      this.finishSummary = null;
+      this.refreshCount = 0;
+      this._alreadyCache = null;
+      this.folderPresence = null;
+      this.forceSkipExisting = false;
       this.progress = {
         total: this.scanSummary.isAllPagesScanned ? this.scanSummary.uniqueCount : 0,
         completed: 0,
@@ -1934,28 +4809,36 @@
         startedAt: Date.now()
       };
       this.currentActionText = 'UYAP dava dosyası hazırlanıyor...';
+      this._activity({ k: 'indirme', o: 'dava-indirme-basladi', m: 'Dava indirmesi başladı', a: { kip: this.runSelection ? (this.runMode === RUN_MODE.NEW ? 'yeniler' : 'secerek') : 'tumu', kuyruk: Boolean(this.queueRun), evrak: this.progress.total || undefined } });
       this._ensureBackgroundPort();
       this._emitStateUpdate();
 
       try {
-        const bridgeResp = await this._sendBgMessage(MSG.PREPARE_MAIN_BRIDGE);
-        if (bridgeResp && bridgeResp.nonce) {
-          this.bridgeNonce = bridgeResp.nonce;
-        }
+        await bridge.prepare();
 
-        let inspected = await inspectPortalState(document, this.settings);
+        this.currentActionText = 'Evrak listesinin hazır olması bekleniyor...';
+        let inspected = await inspectPortalStateSettled(signal);
         if (inspected.portalStatus === PORTAL_STATUS.EVRAK_TAB_INACTIVE) {
           this.currentActionText = '"Evrak" sekmesi açılıyor...';
           this._emitStateUpdate();
-          await activateEvrakTab(document, signal);
-          inspected = await inspectPortalState(document, this.settings);
+          await activateEvrakTab(signal);
+          inspected = await inspectPortalStateSettled(signal);
         }
 
         if (inspected.portalStatus !== PORTAL_STATUS.READY) {
-          throw new Error(inspected.message || 'İndirilecek açık evrak ağacı bulunamadı.');
+          // The log and the queue page tell which case it was
+          if (this.queueRun && !this.caseInfo && inspected.caseInfo) this.caseInfo = inspected.caseInfo;
+          const err = new Error(inspected.message || 'İndirilecek açık evrak ağacı bulunamadı.');
+          err.code = inspected.portalStatus;
+          throw err;
         }
 
         const nextCaseHash = await sha256Hex(buildCaseSignature(inspected.caseInfo.title));
+        if (this.queueRun && this.queueRun.h !== nextCaseHash) {
+          const err = new Error('Açık olan dava dosyası, kuyruktaki dava değil.');
+          err.code = 'WRONG_CASE';
+          throw err;
+        }
         if (this.caseHash !== nextCaseHash) {
           this._resetSessionStateForNewCase();
         }
@@ -1967,6 +4850,18 @@
         const totalPages = Math.max(1, inspected.pagination.totalPages || 1);
         this.progress.totalPages = totalPages;
         this._log('info', `Toplu indirme başlatıldı: ${this.caseInfo.title} (${totalPages} sayfa)`);
+        this._logRunSettings();
+        // A note of an earlier run left half way is not true any more once the case is downloaded
+        // again; a new interruption writes its own.
+        {
+          this.sessionCheckpoint = null;
+          this._sendBgMessage(MSG.CLEAR_SESSION_CHECKPOINT, { caseHash: this.caseHash }).catch(() => {});
+        }
+
+        // Details and parties of the case (dosya_ayrinti_bilgileri.txt, taraflar.txt, their sections
+        // in dizin.html); read before the documents.
+        this.lastCaseDetails = await this._readCaseDetails(signal);
+        this.lastParties = await this._readParties(signal);
 
         const statsTracker = { consecutiveEarlyNoEventFailures: 0 };
 
@@ -1982,10 +4877,24 @@
         }
 
         // 2) Paths for the whole list at once; waits for the user's choice when paths are too long.
-        await this._planScannedItems(items, signal, { interactive: true });
+        await this._planScannedItems(items, signal, { interactive: this._mayAskNaming() });
+        items.forEach((item, i) => {
+          item.runIndex = i;
+          item.runOutcome = '';
+        });
+        this.lastRunItems = items;
+        this._beginCaseLog(items);
+        // New documents are marked (dizin); a selective or "only new" run leaves the rest out. Paths
+        // were planned on the whole list, so a document's name never depends on the selection.
+        const newResult = await this._newHashesFor(items.map((it) => it.docHash));
+        for (const it of items) it.isNew = newResult.newHashes.has(it.docHash);
+        if (this.runMode === RUN_MODE.NEW) this.runSelection = new Set(newResult.newHashes);
+        const chosenCount = this._applyRunSelection(items);
         const mainCount = items.filter((it) => !it.isAttachment).length;
         this.scanSummary = {
           ...this.scanSummary,
+          pendingAttachmentDocs: 0,
+          pendingAttachments: 0,
           mainDocCount: mainCount,
           attachmentCount: items.length - mainCount,
           uniqueCount: items.length,
@@ -1993,59 +4902,2042 @@
           isAllPagesScanned: true,
           scannedPagesCount: totalPages
         };
-        this.progress.total = items.length;
+        this.progress.total = chosenCount;
         this._emitStateUpdate();
 
-        // 3) Download page by page, in tree order.
-        const byPage = new Map();
-        for (const item of items) {
-          const p = item.pageNumber || 1;
-          if (!byPage.has(p)) byPage.set(p, []);
-          byPage.get(p).push(item);
-        }
-        for (const page of Array.from(byPage.keys()).sort((x, y) => x - y)) {
-          await this._waitIfPausedOrAborted(signal);
-          this.progress.currentPage = page;
-          this.currentActionText = totalPages > 1
-            ? `Sayfa ${page} / ${totalPages} indiriliyor...`
-            : 'Evraklar indiriliyor...';
-          this._emitStateUpdate();
-          await navigateToPage(page, document, signal, (el) => this._triggerMainWorldClick(el));
-          await expandAllFoldersOnCurrentPage(document, signal);
-          await this._downloadPlannedItems(byPage.get(page), signal, statsTracker);
-        }
+        // 3) A case without a download history: its folder is looked at before anything is
+        //    downloaded (and the user asked when something does not fit).
+        await this._preDownloadCheck(items, signal);
 
-        // The whole tree was walked: any stored "interrupted by session timeout" checkpoint is obsolete.
-        this.sessionCheckpoint = null;
-        await this._sendBgMessage(MSG.CLEAR_SESSION_CHECKPOINT, { caseHash: this.caseHash }).catch(() => {});
-
-        if (this.failedItems.length > 0) {
-          this.runStatus = RUN_STATUS.COMPLETED_WITH_ERRORS;
-          this.currentActionText = `Tamamlandı: ${this.progress.completed} indirildi, ${this.progress.skipped} atlandı, ${this.failedItems.length} başarısız.`;
-          this._log('warn', this.currentActionText);
-        } else {
-          this.runStatus = RUN_STATUS.COMPLETED;
-          this.currentActionText = `Tüm evraklar tamamlandı! (${this.progress.completed} indirildi, ${this.progress.skipped} daha önce indirilmişti)`;
-          this._log('ok', this.currentActionText);
-        }
+        // 4) Download page by page, in tree order (on the way the page is reloaded when the session
+        //    is kept alive), then the case outputs.
+        this._prepareSessionRefresh();
+        await this._downloadAndFinish(items, totalPages, signal, statsTracker);
       } catch (err) {
-        if (err && err.name === 'AbortError') {
-          this.runStatus = RUN_STATUS.STOPPED;
-          this.currentActionText = 'İndirme durduruldu.';
-        } else {
-          this.runStatus = RUN_STATUS.ERROR;
-          this.lastError = err && err.message ? err.message : String(err);
-          this.currentActionText = `Hata nedeniyle durdu: ${this.lastError}`;
-          this._log('error', this.currentActionText);
-        }
+        this._handleRunError(err);
       } finally {
-        this.abortController = null;
-        this._closeBackgroundPortIfIdle();
-        await this.refreshCurrentPageScan(false).catch(() => {});
-        this._emitStateUpdate();
+        await this._afterRun();
       }
 
       return this.getPublicState();
+    }
+
+    _handleRunError(err) {
+      if (err && err.name === 'AbortError') {
+        this.runStatus = RUN_STATUS.STOPPED;
+        this.currentActionText = err.preCheckText || 'İndirme durduruldu.';
+      } else {
+        this.runStatus = RUN_STATUS.ERROR;
+        this.lastError = err && err.message ? err.message : String(err);
+        this.lastErrorCode = (err && err.code) || '';
+        const notShown = this.lastErrorCode === PORTAL_STATUS.EVRAK_TAB_NOT_SHOWN;
+        this.currentActionText = notShown ? this.lastError : `Hata nedeniyle durdu: ${this.lastError}`;
+        this._log(notShown ? 'warn' : 'error', this.currentActionText);
+        if (![PORTAL_STATUS.EMPTY_CASE, PORTAL_STATUS.EVRAK_TAB_NOT_SHOWN, 'NAMING_DECISION_REQUIRED'].includes(this.lastErrorCode)) this._logPageState('indirme durdu');
+      }
+      this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
+    }
+
+    async _afterRun() {
+      const ended = { [RUN_STATUS.COMPLETED]: 'tamam', [RUN_STATUS.COMPLETED_WITH_ERRORS]: 'hata', [RUN_STATUS.STOPPED]: 'iptal', [RUN_STATUS.ERROR]: 'hata' }[this.runStatus];
+      if (ended) {
+        const p = this.progress || {};
+        this._activity({
+          k: 'indirme',
+          o: this.runStatus === RUN_STATUS.STOPPED ? 'dava-indirme-durduruldu' : this.runStatus === RUN_STATUS.ERROR ? 'dava-indirme-hata' : 'dava-indirme-bitti',
+          m: this.runStatus === RUN_STATUS.STOPPED ? 'Dava indirmesi durduruldu' : this.runStatus === RUN_STATUS.ERROR ? 'Dava indirmesi hatayla durdu' : 'Dava indirmesi bitti',
+          a: { evrak: p.total || undefined, inen: p.completed || 0, atlanan: p.skipped || 0, hatali: (this.failedItems || []).length, kuyruk: Boolean(this.queueRun) },
+          s: ended,
+          kod: this.runStatus === RUN_STATUS.ERROR ? String(this.lastErrorCode || '') : ''
+        });
+      }
+      // Stopped or failed: the originals waiting for a merged PDF are written into the folder.
+      // (In a queue _finishQueueCase decides: a case that will be gone on with keeps them waiting.)
+      if ((this.runStatus === RUN_STATUS.STOPPED || this.runStatus === RUN_STATUS.ERROR) && !this.queueRun) await this._flushHeld();
+      // In a queue the case's last lines are still to come (_finishQueueCase).
+      if (!this.queueRun) this._saveCaseLog();
+      this.abortController = null;
+      this.refreshEnabled = false;
+      this.refreshRequested = false;
+      this._closeBackgroundPortIfIdle();
+      // In a queue the page is about to be reloaded for the next case: nothing is counted again.
+      if (!this.queueRun) await this.refreshCurrentPageScan(false).catch(() => {});
+      this._emitStateUpdate();
+    }
+
+    /**
+     * Downloads the planned entries page by page (entries this run has already settled, before a
+     * reload, are left alone), then writes the case outputs and the summary. When the session is
+     * kept alive, the page is reloaded at a safe point on the way and the reloaded page goes on.
+     */
+    async _downloadAndFinish(items, totalPages, signal, statsTracker, { verifyPages = false } = {}) {
+      for (;;) {
+        try {
+          await this._downloadPages(items, totalPages, signal, statsTracker, verifyPages);
+          break;
+        } catch (err) {
+          if (!err || err.code !== 'SESSION_REFRESH') throw err;
+          await this._performSessionRefresh(items, totalPages, signal);
+          // Reached only when the page was not reloaded: the download goes on without reloads.
+        }
+      }
+
+      // The whole tree was walked: any stored "interrupted by session timeout" checkpoint is obsolete.
+      this.sessionCheckpoint = null;
+      await this._sendBgMessage(MSG.CLEAR_SESSION_CHECKPOINT, { caseHash: this.caseHash }).catch(() => {});
+
+      // The whole list was walked: it becomes the case's known documents ("new since the last
+      // download" is measured against it from now on).
+      await this._saveKnownDocs(items.map((it) => it.docHash), items);
+
+      // Parties and details are not kept over a reload (they are personal data); they are read
+      // again for the case outputs.
+      if (this.refreshCount > 0 && !this.lastCaseDetails) {
+        this.lastCaseDetails = await this._readCaseDetails(signal);
+      }
+      if (this.refreshCount > 0 && !this.lastParties) {
+        this.lastParties = await this._readParties(signal);
+      }
+      const outputs = await this._writeCaseOutputs(items);
+      await this._noteDownloadedCase(this._runTarget(), this._caseFolderNamesOf(items), outputs ? outputs.indexDownloadId : 0);
+
+      const unread = this._attachmentGaps(items).notRead;
+      if (this.failedItems.length > 0 || unread.length > 0) {
+        this.runStatus = RUN_STATUS.COMPLETED_WITH_ERRORS;
+        this.currentActionText = `Tamamlandı: ${this.progress.completed} indirildi, ${this.progress.skipped} atlandı, ${this.failedItems.length} başarısız${unread.length > 0 ? `; ${unread.length} evrakın ekleri portalda açılamadı` : ''}.`;
+        this._log('warn', this.currentActionText);
+      } else {
+        this.runStatus = RUN_STATUS.COMPLETED;
+        // In the chosen folder a document is skipped because its file is there (see 1.11).
+        const skippedText = this.writeTarget ? 'klasörde zaten vardı' : 'daha önce indirilmişti';
+        this.currentActionText = this.runSelection
+          ? `${this.runMode === RUN_MODE.NEW ? 'Yeni evraklar' : 'Seçilen evraklar'} tamamlandı! (${this.progress.completed} indirildi, ${this.progress.skipped} ${skippedText})`
+          : `Tüm evraklar tamamlandı! (${this.progress.completed} indirildi, ${this.progress.skipped} ${skippedText})`;
+        this._log('ok', this.currentActionText);
+      }
+      const typeNotice = this._typeCheckEndNotice();
+      if (typeNotice) {
+        this.warningBanner = typeNotice;
+        this._log('warn', typeNotice);
+      }
+      if (unread.length > 0) {
+        const notice = `${unread.length} evrakın ekleri portalda açılamadığı için indirilmedi: ${listLabels(unread, 5)}. Bir süre sonra “Kalanları indir” ile yeniden denenmelidir.`;
+        this.warningBanner = [typeNotice, notice].filter(Boolean).join(' ');
+        this._log('warn', notice);
+      }
+      this.finishSummary = this._buildFinishSummary(outputs);
+      this._alreadyCache = null;
+      // "Birleşik PDF (dava)": the merge page opens (it reads the case folder chosen for the run).
+      await this._afterCaseOutputs(outputs);
+      // A single case (not a queue): its index opens on the extension's page, when chosen. In
+      // Chrome's download folder the extension cannot read it.
+      if (!this.queueRun && this.writeTarget && this.settings.openIndexAfterDownload !== false && outputs && outputs.index === 'written') {
+        await this._sendBgMessage(MSG.OPEN_INDEX_PAGE, { caseHash: this.caseHash, active: true }).catch(() => null);
+      }
+    }
+
+    async _downloadPages(items, totalPages, signal, statsTracker, verifyPages) {
+      const byPage = new Map();
+      for (const item of items) {
+        if (item.runOutcome) continue;
+        const p = item.pageNumber || 1;
+        if (!byPage.has(p)) byPage.set(p, []);
+        byPage.get(p).push(item);
+      }
+      for (const page of Array.from(byPage.keys()).sort((x, y) => x - y)) {
+        await this._waitIfPausedOrAborted(signal);
+        if (this._isRefreshDue()) throw refreshSignal();
+        this.progress.currentPage = page;
+        this.currentActionText = totalPages > 1
+          ? `Sayfa ${page} / ${totalPages} indiriliyor...`
+          : 'Evraklar indiriliyor...';
+        this._emitStateUpdate();
+        await navigateToPage(page, signal);
+        await expandAllFoldersOnCurrentPage(signal);
+        if (verifyPages && this.pageFileCounts.has(page)) {
+          // After a reload the kept list is used only while the page still holds the same entries.
+          if (mainDocumentCount() !== this.pageFileCounts.get(page)) {
+            const err = new Error('Dava dosyasının evrak listesi değişmiş.');
+            err.code = 'TREE_CHANGED';
+            throw err;
+          }
+        }
+        await this._downloadPlannedItems(byPage.get(page), signal, statsTracker);
+      }
+    }
+
+    /* ------------------------------------------------------------------------------------------
+     * Keeping the UYAP session alive (SESSION_REFRESH)
+     *
+     * The session ends after 30 minutes without a page reload; downloading does not extend it.
+     * While a download runs, the page is reloaded every SESSION_REFRESH.INTERVAL_MS (counted from
+     * the page's own load) at a safe point (no document under way). Before that, what the
+     * reloaded page needs is handed to the service worker (chrome.storage.session); the reloaded
+     * page takes it back, finds the case again through the query it was opened from, and goes on.
+     * ---------------------------------------------------------------------------------------- */
+
+    _refreshIntervalMs() {
+      return refreshRecord.refreshIntervalMs(
+        ns.portal.dom.testValue(SESSION_REFRESH.TEST_INTERVAL_ATTR),
+        SESSION_REFRESH.INTERVAL_MS,
+        SESSION_REFRESH.MIN_TEST_INTERVAL_MS
+      );
+    }
+
+    _isRefreshDue() {
+      if (!this.refreshEnabled || !this.settings.pageRefresh || this.runStatus !== RUN_STATUS.RUNNING) return false;
+      if (this.refreshCount > 0 && this.settledSinceLoad === 0) return false;
+      return Date.now() - performance.timeOrigin >= this._refreshIntervalMs();
+    }
+
+    /** Decides at the start of the downloads whether this run can reload the page on the way. */
+    _prepareSessionRefresh(query = null) {
+      this.refreshRequested = false;
+      this.refreshEnabled = false;
+      // With the page refresh setting off the page is never reloaded to postpone the session's end:
+      // when the session ends the run pauses and goes on after the user logs in again.
+      if (!this.settings.pageRefresh) return;
+      const q = query || this.lastQuery || portalQuery.readVisibleQueryForm();
+      if (!q) {
+        this._log('info', 'Dava dosyası sorgu sayfasından açılmadığı için indirme sırasında sayfa yenilenmeyecek; UYAP oturumu uzun indirmelerde sona erebilir.');
+        return;
+      }
+      this.refreshQuery = q;
+      this.refreshEnabled = true;
+    }
+
+    /**
+     * Hands what the reloaded page needs to the service worker, which reloads the tab. Returns only
+     * when the page was not reloaded; the download then goes on without reloads.
+     */
+    async _performSessionRefresh(items, totalPages, signal) {
+      this.refreshRequested = false;
+      const record = {
+        v: refreshRecord.RECORD_VERSION,
+        caseHash: this.caseHash,
+        settings: { ...this.settings },
+        writeTarget: this.writeTarget || null,
+        query: this.refreshQuery,
+        totalPages,
+        pageFileCounts: Array.from(this.pageFileCounts.entries()),
+        items: refreshRecord.serializeItemsForRefresh(items, this.caseInfo),
+        failedErrors: this.failedItems.map((f) => [f.docHash, f.error || '']),
+        progress: {
+          completed: this.progress.completed,
+          skipped: this.progress.skipped,
+          failed: this.progress.failed,
+          startedAt: this.progress.startedAt
+        },
+        runBytes: this.runBytes,
+        typeChecks: this.typeChecks.slice(0, 200),
+        downloadMode: this.downloadMode,
+        refreshCount: this.refreshCount + 1,
+        // Selective or "only new" run: the identities chosen (no evrak_id, no titles).
+        runMode: this.runMode,
+        selection: this.runSelection ? Array.from(this.runSelection) : null
+      };
+      this.currentActionText = 'Sayfa yenileme ayarı gereği sayfa yenileniyor...';
+      this._log('info', 'Sayfa yenileme ayarı gereği sayfa yenileniyor; dava dosyası yeniden açılıp indirme kaldığı yerden sürecek.');
+      if (this.writeTarget) this._saveCaseLog();
+      this._emitStateUpdate();
+      let resp = null;
+      try {
+        resp = await this._sendBgMessage(MSG.SAVE_REFRESH_RECORD, { record });
+      } catch (err) {
+        resp = { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+      if (resp && resp.ok) {
+        this._activity({ k: 'portal', o: 'sayfa-yenileme-basladi', m: 'Sayfa yenileme ayarı gereği sayfa yenileniyor', a: { yenileme: record.refreshCount, evrak: this.progress.total || undefined, inen: this.progress.completed || undefined } });
+        // The tab is being reloaded: this page's work ends here.
+        await sleep(20000, signal);
+        this._log('warn', 'Sayfa yenilenemedi; indirme bu sayfada, yenileme yapılmadan sürüyor.');
+        this._activity({ k: 'portal', o: 'sayfa-yenilenemedi', m: 'Sayfa yenilenemedi; indirme yenilemesiz sürüyor', s: 'hata' });
+      } else {
+        this._activity({ k: 'portal', o: 'sayfa-yenileme-kaydedilemedi', m: 'Sayfa yenilemesi için gereken bilgiler saklanamadı', s: 'hata', kod: String((resp && resp.error) || '') });
+        this._log('warn', `Sayfa yenilemesi için gereken bilgiler saklanamadı (${(resp && resp.error) || 'bilinmeyen hata'}); indirme sayfa yenilenmeden sürüyor.`);
+      }
+      await this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
+      this.refreshEnabled = false;
+      this.currentActionText = 'Evraklar indiriliyor...';
+      this._emitStateUpdate();
+    }
+
+    /** On load: a page Kâtip reloaded to keep the session alive goes back to the case and on. */
+    async _resumeIfRefreshed() {
+      let record = null;
+      try {
+        const resp = await this._sendBgMessage(MSG.TAKE_REFRESH_RECORD);
+        record = resp && resp.record ? resp.record : null;
+      } catch {
+        record = null;
+      }
+      if (!record) return;
+      const usable = refreshRecord.isRecordUsable(record, Date.now(), SESSION_REFRESH.RECORD_TTL_MS) &&
+        portalQuery.isValidQuery(record.query) &&
+        isAgreementAccepted(await readAgreementRecord()) &&
+        !this._isRunActive();
+      if (!usable) {
+        await this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
+        return;
+      }
+      const queueRun = await this._attachQueueRun(record.caseHash);
+      if (!queueRun) {
+        await this._resumeAfterRefresh(record);
+        return;
+      }
+      this.queueWaiting = true;
+      try {
+        await this._resumeAfterRefresh(record);
+        await this._finishQueueCase();
+      } finally {
+        this.queueWaiting = false;
+      }
+    }
+
+    async _resumeAfterRefresh(record) {
+      this.abortController = new AbortController();
+      const signal = this.abortController.signal;
+      this.settings = sanitizeSettings(record.settings);
+      this.runStatus = RUN_STATUS.RUNNING;
+      this.pauseReason = '';
+      this.warningBanner = '';
+      this.lastError = '';
+      this.finishSummary = null;
+      this.folderPresence = null;
+      this.caseHash = record.caseHash;
+      this.refreshCount = Math.max(1, Number(record.refreshCount) || 1);
+      this.refreshQuery = record.query;
+      this.runMode = Object.values(RUN_MODE).includes(record.runMode) ? record.runMode : RUN_MODE.ALL;
+      this.runSelection = this.runMode !== RUN_MODE.ALL && Array.isArray(record.selection) ? new Set(record.selection) : null;
+      if (!this.runSelection) this.runMode = RUN_MODE.ALL;
+      this.typeChecks = Array.isArray(record.typeChecks) ? record.typeChecks : [];
+      this.runBytes = Number(record.runBytes) || 0;
+      if (record.downloadMode) this.downloadMode = record.downloadMode;
+      const kept = record.progress || {};
+      this.progress = {
+        total: Array.isArray(record.items) ? record.items.length : 0,
+        completed: Number(kept.completed) || 0,
+        skipped: Number(kept.skipped) || 0,
+        failed: Number(kept.failed) || 0,
+        inFlight: 0,
+        currentPage: 1,
+        totalPages: Math.max(1, Number(record.totalPages) || 1),
+        startedAt: Number(kept.startedAt) || Date.now()
+      };
+      this.downloadsSincePress = this.progress.completed;
+      this.currentActionText = 'Oturum yenileniyor: sayfanın yüklenmesi bekleniyor...';
+      this._ensureBackgroundPort();
+      this._log('info', `Sayfa yenileme ayarı gereği sayfa yenilendi (${this.refreshCount}. yenileme); dava dosyası yeniden açılıyor.`);
+      this._emitStateUpdate();
+
+      try {
+        this.writeTarget = record.writeTarget ? await this._resolveWriteTarget(record.writeTarget) : null;
+        await bridge.prepare();
+
+        const inspected = await this._navigateBackToCase(record, signal);
+        this.caseInfo = inspected.caseInfo;
+        this.sessionPlanner = null;
+        this.sessionSeenEvrakIds.clear();
+        await this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
+        this._log('info', 'Dava dosyası yeniden açıldı; indirme kaldığı yerden sürüyor.');
+        this._activity({ k: 'portal', o: 'sayfa-yenileme-dondu', m: 'Sayfa yenilendi; dava dosyası yeniden açıldı, indirme sürüyor', a: { yenileme: this.refreshCount, evrak: this.progress.total || undefined, inen: this.progress.completed || undefined }, s: 'tamam' });
+        this.runLogSince = this.runLogSince || Date.now();
+
+        const totalPages = Math.max(1, (inspected.pagination && inspected.pagination.totalPages) || 1);
+        this.progress.totalPages = totalPages;
+        const statsTracker = { consecutiveEarlyNoEventFailures: 0 };
+        const failedErrors = new Map(Array.isArray(record.failedErrors) ? record.failedErrors : []);
+        // Outcome of every entry settled before the reload, by its identity (docHash).
+        const settled = new Map();
+        for (const it of Array.isArray(record.items) ? record.items : []) {
+          if (it && it.runOutcome && it.docHash) settled.set(it.docHash, it.runOutcome);
+        }
+
+        let items = null;
+        if (Array.isArray(record.items) && !record.rescan && totalPages === Number(record.totalPages)) {
+          items = refreshRecord.restoreItemsFromRefresh(record.items, this.caseInfo);
+          await this._planScannedItems(items, signal, { interactive: this._mayAskNaming() });
+          this.pageFileCounts = new Map(Array.isArray(record.pageFileCounts) ? record.pageFileCounts : []);
+        }
+        this._prepareSessionRefresh(record.query);
+
+        for (;;) {
+          if (!items) {
+            // The kept list cannot be used (too large to keep, or the case's list has changed):
+            // the pages are read again; entries settled before the reload keep their outcome.
+            const scanned = await this._scanAllPages(totalPages, signal, {
+              describe: (page, total) => (total > 1 ? `Evrak listesi yeniden hazırlanıyor: sayfa ${page} / ${total}...` : 'Evrak listesi yeniden hazırlanıyor...')
+            });
+            items = scanned.items;
+            await this._planScannedItems(items, signal, { interactive: this._mayAskNaming() });
+            items.forEach((it) => {
+              it.runOutcome = settled.get(it.docHash) || '';
+            });
+            // The known documents are unchanged until this run ends: new ones are marked again,
+            // and the selection of the run applies to the list read now.
+            const newResult = await this._newHashesFor(items.map((it) => it.docHash));
+            for (const it of items) it.isNew = newResult.newHashes.has(it.docHash);
+            this._applyRunSelection(items, { quiet: true });
+          }
+          this._adoptResumedItems(items, failedErrors);
+          // The case folder is known from the paths planned again (the kept list holds no paths).
+          if (!this.caseLogTitle) this._beginCaseLog(items, { resumed: true });
+          try {
+            await this._downloadAndFinish(items, totalPages, signal, statsTracker, { verifyPages: true });
+            break;
+          } catch (err) {
+            if (!err || err.code !== 'TREE_CHANGED') throw err;
+            this._log('warn', 'Dava dosyasının evrak listesi sayfa yenilendikten sonra değişmiş; sayfalar yeniden okunuyor.');
+            for (const it of items) {
+              if (it.runOutcome && it.docHash) settled.set(it.docHash, it.runOutcome);
+            }
+            items = null;
+          }
+        }
+      } catch (err) {
+        this._handleRunError(err);
+      } finally {
+        await this._afterRun();
+      }
+    }
+
+    /** Takes over the entries of a resumed run: what was settled before the reload is kept. */
+    _adoptResumedItems(items, failedErrors) {
+      items.forEach((item, i) => {
+        item.runIndex = i;
+      });
+      this.lastRunItems = items;
+      this.failedItems = items
+        .filter((it) => it.runOutcome === RUN_OUTCOME.FAILED)
+        .slice(0, LIMITS.MAX_FAILED_REPORT_ITEMS)
+        .map((it) => ({ ...it, error: failedErrors.get(it.docHash) || 'İndirme başarısız' }));
+      for (const it of items) {
+        if (it.runOutcome === RUN_OUTCOME.DOWNLOADED || it.runOutcome === RUN_OUTCOME.SKIPPED) {
+          this.sessionCompletedHashes.add(it.docHash);
+        }
+      }
+      const mainCount = items.filter((it) => !it.isAttachment).length;
+      this.scanSummary = {
+        ...this.scanSummary,
+        pendingAttachmentDocs: 0,
+        pendingAttachments: 0,
+        mainDocCount: mainCount,
+        attachmentCount: items.length - mainCount,
+        uniqueCount: items.length,
+        isAllPagesScanned: true,
+        scannedPagesCount: this.progress.totalPages
+      };
+      const inRun = items.filter((it) => it.runOutcome !== RUN_OUTCOME.NOT_SELECTED);
+      const settledCount = inRun.filter((it) => it.runOutcome).length;
+      // Counts kept over the reload stay; the total follows the list now in hand.
+      this.progress.total = Math.max(inRun.length, settledCount);
+      this._emitStateUpdate();
+    }
+
+    /**
+     * "Eşitle" on the downloaded cases page: the case is opened here with the query it was
+     * downloaded with (then by its esas no), as the queue opens its cases; the folder sync page
+     * opened next reads it. Nothing is started while another work runs in this tab.
+     */
+    openCaseForSync() {
+      if (this._isRunActive() || this.queueRun || this.queueWaiting || this.watchRun) {
+        throw new Error('UYAP sekmesinde süren bir işlem var; bittikten sonra yeniden deneyin.');
+      }
+      // (Not _runInBackground: that marks the tab as busy with a queue, which this work checks.)
+      Promise.resolve().then(() => this._continueSyncOpen()).catch((err) => {
+        this._log('error', `Eşitleme için dava açılamadı: ${(err && err.message) || err}`, { general: true });
+      });
+      return this.getPublicState();
+    }
+
+/**
+     * Hiding cases, showing hidden ones again, reading the list of hidden cases, asked for on
+     * the extension's pages. The work is kept in the background (MSG.HIDE_JOB_STEP) over the page
+     * reloads the portal's menu makes. The portal's own question is answered only as the user said on
+     * the extension's page, where it was shown to them (_answerPortal).
+     */
+    runHideJob() {
+      if (this._watchBusy() || this.syncOpening || this.hideRunning) {
+        throw new Error('UYAP sekmesinde süren bir işlem var; bittikten sonra yeniden deneyin.');
+      }
+      Promise.resolve().then(() => this._continueHideJob()).catch((err) => {
+        this._log('error', `Dava dosyası gizleme: ${(err && err.message) || err}`, { general: true });
+      });
+      return this.getPublicState();
+    }
+
+    async _continueHideJob() {
+      if (this.hideRunning || this.syncOpening || this._watchBusy()) return false;
+      const first = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'begin' }).catch(() => null);
+      if (!first || !first.ok || !first.job || first.job.state !== 'running') return false;
+      this.hideRunning = true;
+      const controller = new AbortController();
+      const { signal } = controller;
+      try {
+        await Promise.race([bridge.prepare().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 10000))]);
+        let job = first.job;
+        for (;;) {
+          const item = job.items[job.i];
+          if (!item) break;
+          let result;
+          try {
+            if (job.kind === 'hide') result = await this._hideOne(item, job, signal, `Dava dosyası gizleme (${job.i + 1} / ${job.items.length}): `);
+            else if (job.kind === 'unhide') result = await this._unhideOne(item, job, signal, `Gizliliği kaldırma (${job.i + 1} / ${job.items.length}): `);
+            else result = { outcome: 'done', rows: await this._readHiddenFiles(signal, 'Gizli dava dosyaları listesi okunuyor: ') };
+          } catch (err) {
+            if (err && err.name === 'AbortError') throw err;
+            if (err && err.code === 'SESSION_EXPIRED') {
+              await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', result: { error: 'UYAP oturumu sona erdi.' } }).catch(() => null);
+              this._log('warn', 'Dava dosyası gizleme: UYAP oturumu sona erdiği için işlem yarıda kaldı.', { general: true });
+              break;
+            }
+            result = { outcome: 'failed', error: this._withoutCaseName((err && err.message) || String(err)) };
+          }
+          const next = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'item', result }).catch(() => null);
+          if (!next || !next.ok || !next.job || next.job.state !== 'running') break;
+          const again = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'begin' }).catch(() => null);
+          if (!again || !again.ok || !again.job || again.job.state !== 'running') break;
+          job = again.job;
+        }
+      } finally {
+        this.hideRunning = false;
+        this.currentActionText = '';
+        this._emitStateUpdate();
+      }
+      return true;
+    }
+
+    /**
+     * The portal's question, after its button was pressed. The first question of the work is shown on
+     * the extension's page that started it (MSG.HIDE_JOB_STEP 'asked') and the user's answer there is
+     * awaited (5 minutes, as the background tells; then taken as no). With the user's yes every question of the
+     * work is answered with “Onayla”; otherwise with “İptal”, and nothing is done.
+     * { answer: 'yes' | 'no' | 'none' (no question came) | 'failed' (the button was not found), other }
+     * other: this question is not the one the user saw.
+     */
+    async _answerPortal(job, signal, prefix) {
+      this.currentActionText = `${prefix}portalın onay sorusu bekleniyor...`;
+      this._emitStateUpdate();
+      const text = await hiding.waitForQuestion(signal);
+      if (!text) return { answer: 'none' };
+      let consent = job.consent;
+      let seen = job.question || '';
+      if (consent !== 'yes') {
+        const asked = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'asked', result: { text } }).catch(() => null);
+        seen = (asked && asked.job && asked.job.question) || text;
+        this.currentActionText = `${prefix}Kâtip penceresinde onayınız bekleniyor; portalın sorusu orada gösterilir.`;
+        this._emitStateUpdate();
+        consent = await this._waitHideConsent(signal);
+      }
+      // Only the question the user saw is answered in the user's name; it is read again as the button is pressed
+      if (consent === 'yes' && seen === text) {
+        this.currentActionText = `${prefix}portalın sorusu “Onayla” ile yanıtlanıyor...`;
+        this._emitStateUpdate();
+        const pressed = await hiding.answerQuestion('confirm', signal, undefined, text);
+        if (pressed !== 'other') return { answer: pressed ? 'yes' : 'failed' };
+        consent = 'other';
+      } else if (consent === 'yes') consent = 'other';
+      this.currentActionText = `${prefix}portalın sorusu “İptal” ile yanıtlanıyor...`;
+      this._emitStateUpdate();
+      await hiding.answerQuestion('cancel', signal);
+      return { answer: consent === 'other' ? 'other' : 'no' };
+    }
+
+    /** The user's answer on the extension's page: 'yes' or 'no' (also when none came in time). */
+    async _waitHideConsent(signal) {
+      const end = Date.now() + HIDE_CONSENT_MS;
+      while (Date.now() < end) {
+        const r = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'consent' }).catch(() => null);
+        if (r && r.ok && (r.consent === 'yes' || r.consent === 'no')) return r.consent;
+        if (r && !r.ok) return 'no';
+        await sleep(700, signal);
+      }
+      return 'no';
+    }
+
+    /** The result of a case from the portal's answer (before the list is looked at again). */
+    _answerResult(a) {
+      if (a.answer === 'none') return { outcome: 'failed', error: 'Portalın onay sorusu açılmadı.' };
+      if (a.answer === 'no') return { outcome: 'declined' };
+      if (a.answer === 'other') return { outcome: 'failed', error: 'Portalın bu dava dosyası için sorduğu soru, onaylanan sorudan farklıydı; “İptal” ile yanıtlandı ve işlem yapılmadı. İşlem portalda elle yapılabilir' };
+      if (a.answer === 'failed') return { outcome: 'failed', error: 'Portalın onay sorusunda “Onayla” düğmesi bulunamadı.' };
+      return null;
+    }
+
+    /** One case is hidden: found in the list of Dosya Gizleme by its esas no, its “Dosyayı Gizle” pressed. */
+    async _hideOne(item, job, signal, prefix) {
+      const queries = portalQuery.hideQueries(item.key, item.esas);
+      if (!queries.length) return { outcome: 'failed', error: 'Dava dosyasının yargı türü ya da esas numarası bilinmiyor.' };
+      let row = null;
+      for (const query of queries) {
+        this.currentActionText = `${prefix}dava dosyası Dosya Gizleme sayfasında aranıyor...`;
+        this._emitStateUpdate();
+        const res = await navigation.navigateToCase({ caseHash: null, query, signal, hooks: this._navigationHooks(prefix), timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS, untilList: true });
+        if (res && res.list) row = await hiding.findHideRow(item, signal);
+        if (row) break;
+      }
+      // The list has no Dosya Türü column: when more than one row fits, none of them is pressed.
+      if (row && row.ambiguous) {
+        return { outcome: 'failed', error: 'Dosya Gizleme listesinde aynı mahkemede bu esas numarasıyla birden çok dava dosyası var ve liste dosya türünü göstermediği için hangisinin gizleneceği kesinleştirilemedi; hiçbiri gizlenmedi. Gizleme portalda elle yapılabilir' };
+      }
+      if (!row) return { outcome: 'notfound' };
+      await bridge.nativeClick(row.button);
+      const a = await this._answerPortal(job, signal, prefix);
+      const told = this._answerResult(a);
+      if (told) return told;
+      // Confirmed, the portal hides the case and queries again: the case leaves the list.
+      const gone = await hiding.waitHidden(item, signal);
+      return { outcome: gone ? 'done' : 'notdone' };
+    }
+
+    /** One hidden case is shown again: its box ticked in Dosya Gizliliği Kaldırma, “Seçili Dosyaları Göster” pressed. */
+    async _unhideOne(item, job, signal, prefix) {
+      await this._openHiddenList(signal, prefix);
+      await hiding.clearTicks(signal);
+      const row = await hiding.findHiddenRow(item, signal);
+      if (!row || !row.box) return { outcome: 'notfound' };
+      // Only this case is chosen (a box the user ticked on the page is left out).
+      if (!(await hiding.tickOnly(row))) return { outcome: 'failed', error: 'Dava dosyasının seçim kutusu işaretlenemedi.' };
+      if (!(await hiding.pressShowHidden())) return { outcome: 'failed', error: 'Portalın “Seçili Dosyaları Göster” düğmesi bulunamadı.' };
+      const a = await this._answerPortal(job, signal, prefix);
+      const told = this._answerResult(a);
+      if (told) return told;
+      const gone = await hiding.waitShown(item, signal);
+      if (!gone) return { outcome: 'notdone' };
+      // The list as the portal shows it now (a case it lists in two rows leaves it in both).
+      const rows = await hiding.readHiddenRows(signal).catch((err) => {
+        if (err && err.name === 'AbortError') throw err;
+        return null;
+      });
+      return { outcome: 'done', ...(rows ? { rows } : {}) };
+    }
+
+    /** Leads the page to Dosya Gizliliği Kaldırma and waits for its list. */
+    async _openHiddenList(signal, prefix) {
+      this.currentActionText = `${prefix}“Dosya Gizliliği Kaldırma” açılıyor...`;
+      this._emitStateUpdate();
+      await navigation.navigateToCase({ caseHash: null, query: portalQuery.hiddenListQuery(), signal, hooks: this._navigationHooks(prefix), timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS, untilForm: true });
+      const shown = await hiding.waitHiddenList(signal);
+      if (!shown) throw new Error('Gizli dava dosyaları listesi yüklenmedi.');
+      await sleep(500, signal);
+    }
+
+    /** The hidden cases the portal lists ({ unit, no, type, opened }; the person's name is not read). */
+    async _readHiddenFiles(signal, prefix) {
+      await this._openHiddenList(signal, prefix);
+      this.currentActionText = `${prefix}liste okunuyor...`;
+      this._emitStateUpdate();
+      return hiding.readHiddenRows(signal);
+    }
+
+    /**
+     * End of a check: the cases neither their query nor their esas no found leave the watch,
+     * told as no longer seen on the portal (whether one was hidden is not looked at, nor told).
+     */
+    async _endGoneCases() {
+      const resp = await this._sendBgMessage(MSG.WATCH_GONE, {}).catch(() => null);
+      if (!resp || !resp.ok) return 'stop';
+      // Named on the card of this tab; the background wrote them into the log and kept them for the pages.
+      this._removedNames = [...(this._removedNames || []), ...(resp.removed || []).map((x) => x.text)];
+      return 'next';
+    }
+
+    /**
+     * The way to a case asked for by “Eşitle” (MSG.SYNC_OPEN_STEP keeps it in the background over
+     * the page reloads the portal's menu makes): on every page load, while it lasts, the case is
+     * looked for with its query, then by its esas no; once open, the folder sync page is opened.
+     */
+    async _continueSyncOpen() {
+      if (this.syncOpening || this._isRunActive() || this.queueRun || this.queueWaiting || this.watchRun) return false;
+      const step = await this._sendBgMessage(MSG.SYNC_OPEN_STEP, { op: 'begin' }).catch(() => null);
+      if (!step || !step.ok || !step.rec) return false;
+      const rec = step.rec;
+      this.syncOpening = true;
+      // The portal's menu links run "javascript:" addresses: clicked in the page's world.
+      await Promise.race([bridge.prepare().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 10000))]);
+      const queries = [rec.query, ...portalQuery.esasNoQueries(rec.query, rec.esas || null)];
+      const controller = new AbortController();
+      let lastErr = null;
+      try {
+        for (let i = 0; i < queries.length; i += 1) {
+          try {
+            await navigation.navigateToCase({
+              caseHash: rec.caseHash,
+              query: queries[i],
+              signal: controller.signal,
+              hooks: this._navigationHooks('Eşitleme için dava açılıyor: '),
+              timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS
+            });
+            this.lastQuery = queries[i];
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (!err || err.code !== 'REFRESH_CASE_NOT_FOUND') break;
+          }
+        }
+        this.currentActionText = '';
+        if (lastErr) {
+          const text = lastErr.code === 'REFRESH_CASE_NOT_FOUND'
+            ? 'Dava portaldaki sorguda bulunamadı. Davayı UYAP’ta kendiniz açıp eklenti penceresindeki “Eşitle” ile eşitleyebilirsiniz.'
+            : `Dava açılamadı: ${(lastErr && lastErr.message) || lastErr}`;
+          this._log('warn', `Eşitleme için dava açılamadı: ${(lastErr && lastErr.message) || lastErr}`, { general: true });
+          await this._sendBgMessage(MSG.SYNC_OPEN_STEP, { op: 'fail', error: text }).catch(() => null);
+          return true;
+        }
+        await activateEvrakTab().catch(() => {});
+        await this.refreshCurrentPageScan(false).catch(() => null);
+        this._log('info', 'Eşitleme için dava açıldı; klasör eşitleme sayfası açılıyor.');
+        await this._sendBgMessage(MSG.SYNC_OPEN_STEP, { op: 'done' }).catch(() => null);
+        return true;
+      } finally {
+        this.syncOpening = false;
+        this._emitStateUpdate();
+      }
+    }
+
+    /**
+     * Before the first download of a case (no download history in this profile): in the chosen
+     * folder the case folder, when it is there, is looked at as a folder sync would. When nothing is
+     * out of place the missing documents are downloaded and those there are skipped (no " (1)"
+     * copies, whatever "Daha önce indirilen evrakları atla" says); otherwise the run waits for the
+     * user: look at it on the folder sync page, download anyway or give up. In Chrome's download
+     * folder, which the extension cannot read, the user is told before the download and asked the
+     * same. In a queue the queue waits at this case; giving up skips the case.
+     */
+    async _preDownloadCheck(items, signal) {
+      const st = await this._sendBgMessage(MSG.CASE_RECORD_GET, { caseHash: this.caseHash }).catch(() => null);
+      if (!st || !st.ok || st.hasHistory) return;
+      const names = this._caseFolderNamesOf(items);
+      if (!names) return;
+      let folderFound = false;
+      let ask = null;
+      if (this.writeTarget) {
+        await this._waitIfPausedOrAborted(signal);
+        this.currentActionText = 'Bu dava için indirme geçmişi yok; seçilen klasör denetleniyor…';
+        this._emitStateUpdate();
+        const all = items.filter((it) => it && it.plannedStem && it.docHash);
+        const resp = await this._askWriter({
+          target: 'katip-writer',
+          action: 'presence',
+          key: this.writeTarget,
+          rootFolderName: names.rootFolderName,
+          caseFolderName: names.caseFolderName,
+          entries: all.map((it) => ({ h: it.docHash, stem: it.plannedStem, g: String((!it.isAttachment && (it.globalNo || it.savedGlobalNo)) || '') })),
+          wantOriginals: this._wantsOriginals(),
+          preCheck: true
+        }).catch(() => null);
+        if (!resp || !resp.ok || !resp.check) {
+          this._log('warn', `Seçilen klasör indirmeden önce denetlenemedi (${(resp && resp.error) || 'bilinmeyen hata'}); indirme olağan kurallarla sürüyor.`);
+          return;
+        }
+        const c = resp.check;
+        if (!c.exists) return;
+        folderFound = true;
+        const problems = [];
+        if (c.foreign.length) problems.push(`${c.foreign.length} dosya bu davanın evrak listesiyle eşleşmiyor (başka bir klasör düzeniyle ya da başka ayarlarla indirilmiş, elle eklenmiş ya da başka bir davaya ait olabilir)`);
+        if (c.broken.length) problems.push(`${c.broken.length} dosya boş ya da hatalı görünüyor`);
+        if (c.duplicates.length) problems.push(`${c.duplicates.length} dosya aynı evrakın ikinci kopyası (“ (1)” gibi)`);
+        if (c.sizes.length) problems.push(`${c.sizes.length} dosyanın boyutu klasördeki bütünlük raporunda yazandan farklı`);
+        if (!problems.length) {
+          // The folder is listed again with the run's usual check (which tells what it finds).
+          this.forceSkipExisting = true;
+          this._log('info', `Bu dava için indirme geçmişi yok; seçilen klasörde dava klasörü bulundu ve indirmeden önce tarandı: ${c.matched} dosya bu davanın evraklarıyla eşleşti, sorun görülmedi. Klasörde bulunan evraklar yeniden indirilmeyecek, eksikler indirilecek.`);
+          return;
+        }
+        const samples = [...c.foreign, ...c.broken, ...c.duplicates, ...c.sizes].slice(0, 5);
+        ask = {
+          kind: 'folder',
+          text: `Bu dava için Kâtip’te indirme geçmişi yok, ancak seçilen klasörde “${names.caseFolderName}” klasörü var. Klasör indirmeden önce tarandı: ${c.matched} dosya bu davanın evraklarıyla eşleşti; şunlar beklenenle uyuşmuyor:\n• ${problems.join('\n• ')}` +
+            `${samples.length ? `\nÖrnek: ${samples.join(', ')}` : ''}\n\n` +
+            'Eşitleme sayfasında klasör ayrıntılı incelenebilir. “Yine de indir” seçilirse klasörde bulunan evraklar yeniden indirilmez, eksikler indirilir; eşleşmeyen dosyalara dokunulmaz.',
+          problems
+        };
+      } else {
+        ask = {
+          kind: 'downloads',
+          text: `Bu dava için Kâtip’te indirme geçmişi yok. Dava daha önce Chrome indirme klasörüne (“${names.rootFolderName}\\${names.caseFolderName}”) indirildiyse eklenti oradaki dosyaları göremez: evraklar yeniden indirilir ve var olan dosyalar silinmez, yeni dosyalar “ (1)” gibi ekli adlarla ikinci kez kaydedilir.\n\n` +
+            'Eşitleme sayfasında dava klasörü seçilerek önce karşılaştırma yapılabilir. Dava bu klasöre ilk kez indiriliyorsa “Yine de indir” seçilebilir.',
+          problems: []
+        };
+      }
+      const choice = await this._askPreCheck(ask, signal);
+      if (choice === 'download') {
+        if (folderFound) this.forceSkipExisting = true;
+        this._log('info', ask.kind === 'folder'
+          ? 'İndirme öncesi denetimde uyuşmayan dosyalar görüldü; kullanıcı “Yine de indir”i seçti. Klasörde bulunan evraklar yeniden indirilmeyecek, eşleşmeyen dosyalara dokunulmadı.'
+          : 'Bu dava için indirme geçmişi yok; kullanıcı Chrome indirme klasörüne indirmeyi seçti.');
+        return;
+      }
+      const stop = new Error('İndirme başlatılmadı.');
+      stop.name = 'AbortError';
+      if (choice === 'inspect') {
+        await this._sendBgMessage(MSG.OPEN_INDEX_PAGE, { caseHash: this.caseHash, sync: true }).catch(() => null);
+        stop.preCheckText = this.queueRun
+          ? 'Dava kuyruğu durduruldu; klasör eşitleme sayfası açıldı. Kalan davalar kuyruk sayfasından sürdürülebilir.'
+          : 'İndirme başlatılmadı; klasör eşitleme sayfası açıldı.';
+        this._log('info', stop.preCheckText);
+        if (this.queueRun) this.stopBatch();
+        throw stop;
+      }
+      stop.preCheckText = this.queueRun ? 'Dava atlandı; kuyruk sürüyor.' : 'İndirme başlatılmadı.';
+      this._log('info', this.queueRun ? 'İndirme öncesi denetim: dava atlandı.' : 'İndirme öncesi denetim: indirme başlatılmadı (Vazgeç).');
+      if (this.queueRun) this._leaveQueueCase('skip');
+      throw stop;
+    }
+
+    /** Asks the question of the check before the download (popup and the UYAP page). */
+    _askPreCheck(ask, signal) {
+      const inQueue = Boolean(this.queueRun);
+      const buttons = [
+        { id: 'inspect', label: inQueue ? 'Kuyruğu durdur, eşitleme sayfasında incele' : 'Eşitleme sayfasında incele' },
+        { id: 'skip', label: inQueue ? 'Bu davayı atla' : 'Vazgeç' },
+        { id: 'download', label: 'Yine de indir', primary: true }
+      ];
+      return new Promise((resolve) => {
+        const done = (choice) => {
+          if (!this.preCheckResolver) return;
+          this.preCheckResolver = null;
+          this.preCheck = null;
+          if (this.watchNotice && this.watchNotice.open) this.watchNotice.cancel();
+          if (this.runStatus === RUN_STATUS.AWAITING_DECISION) this.runStatus = RUN_STATUS.RUNNING;
+          this.currentActionText = '';
+          this._emitStateUpdate();
+          resolve(choice);
+        };
+        this.preCheckResolver = done;
+        this.preCheck = { kind: ask.kind, text: ask.text, buttons, queue: inQueue };
+        this.runStatus = RUN_STATUS.AWAITING_DECISION;
+        this.currentActionText = 'İndirme öncesi denetim: seçim bekleniyor.';
+        this._emitStateUpdate();
+        this._log('warn', ask.kind === 'folder'
+          ? `İndirme öncesi denetim: seçilen klasördeki dava klasöründe beklenenle uyuşmayan dosyalar var (${ask.problems.join('; ')}); seçim bekleniyor.`
+          : 'İndirme öncesi denetim: bu dava için indirme geçmişi yok ve indirme yeri Chrome indirme klasörü; seçim bekleniyor.');
+        if (signal) signal.addEventListener('abort', () => done('skip'), { once: true });
+        if (this.watchNotice) {
+          this.watchNotice.show({ title: 'Kâtip: indirmeden önce', text: ask.text, buttons })
+            .then((id) => { if (id && id !== 'cancel') done(id); })
+            .catch(() => {});
+        }
+      });
+    }
+
+    resolvePreCheck(choice) {
+      if (this.preCheckResolver && ['inspect', 'skip', 'download'].includes(choice)) this.preCheckResolver(choice);
+      return this.getPublicState();
+    }
+
+    /** What the way to a case needs to know and tells while it runs. */
+    _navigationHooks(prefix) {
+      return {
+        hashTitle: (title) => sha256Hex(buildCaseSignature(title)),
+        onStep: (text) => {
+          this.currentActionText = `${prefix}${text}...`;
+          this._emitStateUpdate();
+        }
+      };
+    }
+
+    /**
+     * Leads the reloaded page back to the case (navigation.navigateToCase) and opens its Evrak tab.
+     * When that fails, the download pauses and the user is asked to open the case; “Devam et”
+     * tries again from whatever page is shown then.
+     */
+    async _navigateBackToCase(record, signal) {
+      const hooks = this._navigationHooks('Oturum yenileniyor: ');
+      for (;;) {
+        await this._waitIfPausedOrAborted(signal);
+        try {
+          await navigation.navigateToCase({
+            caseHash: record.caseHash,
+            query: record.query,
+            signal,
+            hooks,
+            timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS
+          });
+          let inspected = await inspectPortalStateSettled(signal);
+          if (inspected.portalStatus === PORTAL_STATUS.EVRAK_TAB_INACTIVE) {
+            await activateEvrakTab(signal);
+            inspected = await inspectPortalStateSettled(signal);
+          }
+          if (inspected.portalStatus === PORTAL_STATUS.READY &&
+            (await sha256Hex(buildCaseSignature(inspected.caseInfo.title))) === record.caseHash) {
+            if (this.pauseReason) {
+              this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '' }).catch(() => {});
+            }
+            return inspected;
+          }
+          const err = new Error(inspected.message || 'Dava dosyasının evrak listesi açılamadı.');
+          err.code = 'REFRESH_NAV_FAILED';
+          throw err;
+        } catch (err) {
+          if (err && err.name === 'AbortError') throw err;
+          const expired = err && err.code === 'SESSION_EXPIRED';
+          // In a queue the case is marked as not finished and the next one follows.
+          this._logPageState('sayfa yenilendikten sonra dava açılamadı');
+          if (this.queueRun && !expired) throw err;
+          this._log('error', `Sayfa yenilendikten sonra dava dosyası açılamadı: ${err && err.message ? err.message : err}`);
+          this.pauseBatch(
+            expired
+              ? `${err.message} UYAP’a yeniden giriş yapılıp dava dosyası açıldıktan sonra “Devam et” düğmesine basılmalıdır; indirme kaldığı yerden sürer.`
+              : `${err && err.message ? err.message : 'Dava dosyası açılamadı.'} Dava dosyası elle açılıp “Devam et” düğmesine basılmalıdır; indirme kaldığı yerden sürer.`,
+            expired ? 'SESSION_EXPIRED' : 'REFRESH_FAILED'
+          );
+          this.currentActionText = 'Sayfa yenilendikten sonra dava dosyası açılamadı; kullanıcı bekleniyor.';
+          this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '!', color: '#dc2626' }).catch(() => {});
+          this._emitStateUpdate();
+        }
+      }
+    }
+
+    /* ------------------------------------------------------------------------------------------
+     * Queue of cases
+     *
+     * The user chooses cases on the queue page from the result list on screen. This page then works
+     * through them: the page is reloaded before every case (nothing of the previous case's window is
+     * left, and the session's time starts again), the case is found through its query as after a
+     * session refresh, and it is downloaded like any other run. The record (case-queue.js) is kept
+     * by the background; the case names are not in it.
+     * ---------------------------------------------------------------------------------------- */
+
+    _queueState() {
+      const q = this.queue;
+      if (!q) return null;
+      return {
+        state: q.state,
+        mine: Boolean(this.queueIsMine),
+        pauseReason: q.pauseReason,
+        pauseText: q.pauseText,
+        phase: q.phase,
+        current: q.current,
+        ...caseQueue.summaryOf(q)
+      };
+    }
+
+    async _loadQueue() {
+      const resp = await this._sendBgMessage(MSG.GET_QUEUE).catch(() => null);
+      if (!resp || !resp.ok) return this.queue;
+      this.queue = resp.queue || null;
+      this.queueIsMine = Boolean(resp.queue && Number.isInteger(resp.tabId) && resp.queue.tabId === resp.tabId);
+      return this.queue;
+    }
+
+    async _queueAction(action) {
+      const resp = await this._sendBgMessage(MSG.QUEUE_ACTION, { action });
+      if (resp && resp.ok) {
+        this.queue = resp.queue || null;
+        this.queueIsMine = true;
+        this._emitStateUpdate();
+      }
+      return resp || { ok: false };
+    }
+
+    _withoutCaseName(text) {
+      const title = (this.caseInfo && this.caseInfo.title) || '';
+      const parts = title.split(/\s+-\s+/);
+      return caseQueue.withoutCaseName(text, title ? [title, formatCaseFolderName(this.caseInfo), ...parts.slice(0, 2)] : []);
+    }
+
+    /** Whether a long-path choice may be asked now: in a queue only once the other cases are done. */
+    _mayAskNaming() {
+      return !this.queueRun || Boolean(this.queueRun.decision);
+    }
+
+    /** The result list on screen with every record its table holds (queue page). */
+    // ---------- Hearings (Duruşma Sorgulama) ----------
+
+    /**
+     * A hearings run is led by the hearings page, one step at a time (MSG.HEARINGS_STEP): the page's
+     * menu link loads the whole portal page again, which ends this script, so the run cannot live here.
+     * While steps come, other work that would lead the page elsewhere is refused (a lease, renewed by
+     * every step and ended by MSG.HEARINGS_STOP).
+     */
+    _hearingsRunning() {
+      return Date.now() < (this.hearingLeaseUntil || 0);
+    }
+
+    /**
+     * One step: { action: 'open' } leads the page to Duruşma Sorgulama; { action: 'query', from, to }
+     * makes one query and reads its list. A failure is answered, not thrown: { failed, code, message }.
+     */
+    async hearingStep(message) {
+      const action = String(message.action || '');
+      if (action !== 'open' && action !== 'query') throw new Error('Geçersiz duruşma adımı.');
+      if (!this._hearingsRunning()) {
+        if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || this.runStatus === RUN_STATUS.STOPPING || this.queueRun || this.queueWaiting || this.queueMergeWait) {
+          throw new Error('Bu sekmede bir indirme ya da tarama sürüyor. Duruşmalar, o bittikten sonra sorgulanabilir.');
+        }
+        await this._loadQueue();
+        if (this.queue && caseQueue.isActive(this.queue)) {
+          throw new Error('Sürmekte olan bir dava kuyruğu var. Duruşmalar, kuyruk bittikten ya da durdurulduktan sonra sorgulanabilir.');
+        }
+      }
+      this.hearingLeaseUntil = Date.now() + HEARING_LEASE_MS;
+      if (this.hearingStepController) this.hearingStepController.abort();
+      const controller = new AbortController();
+      this.hearingStepController = controller;
+      const { signal } = controller;
+      // Waits in this tab are woken by the background, so a hidden UYAP tab is not slowed down.
+      this._ensureBackgroundPort();
+      try {
+        await Promise.race([bridge.prepare().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 10000))]);
+        if (action === 'open') {
+          await portalHearings.openHearingPage({ signal });
+          return { ready: true };
+        }
+        const res = await portalHearings.queryHearings({ from: String(message.from || ''), to: String(message.to || ''), signal });
+        return { rows: res.rows, total: res.total, days: res.days, limitReached: res.limitReached, limit: caseList.LIST_LIMIT };
+      } catch (err) {
+        if (err && err.name === 'AbortError') return { failed: true, code: 'ABORTED', message: 'İşlem durduruldu.' };
+        return { failed: true, code: (err && err.code) || '', message: (err && err.message) || String(err) };
+      } finally {
+        if (this.hearingStepController === controller) this.hearingStepController = null;
+        this.hearingLeaseUntil = Date.now() + HEARING_LEASE_MS;
+      }
+    }
+
+    /** The step under way is stopped; with end, the run is over and other work is allowed again. */
+    stopHearings(message) {
+      if (this.hearingStepController) this.hearingStepController.abort();
+      if (message && message.end) this.hearingLeaseUntil = 0;
+      return { stopped: true };
+    }
+
+    /** Lines of the hearings page for the log of this tab. */
+    hearingLog(message) {
+      const entries = Array.isArray(message.entries) ? message.entries.slice(0, 50) : [];
+      for (const e of entries) {
+        const level = ['info', 'warn', 'error'].includes(e && e.level) ? e.level : 'info';
+        this._log(level, String((e && e.text) || '').slice(0, 1000), { general: true });
+      }
+      return { logged: entries.length };
+    }
+
+    async readCaseList() {
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) throw new Error('İndirme ya da tarama sürerken dava listesi okunamaz.');
+      const list = caseList.visibleCaseList();
+      if (!list) {
+        caseList.reportUnknownList();
+        throw new Error('UYAP sekmesinde dava listesi görünmüyor. Sol menüden “Dosya Sorgulama” (ya da “Danıştay Dosya Sorgulama”) açılıp sorgu yapılmalı, liste göründükten sonra yeniden denenmelidir.');
+      }
+      const query = this.lastQuery && this.lastQuery.menu === list.menu ? this.lastQuery : portalQuery.readVisibleQueryForm();
+      if (!query) throw new Error('Dava listesinin hangi sorguyla açıldığı anlaşılamadı. Sorgu yeniden yapılmalıdır.');
+      await bridge.prepare().catch(() => {});
+      // A list as long as the portal's limit: the known pagers are tried (caseList.readBeyondLimit).
+      const beyond = await caseList.readBeyondLimit(await caseList.readAllRows(list));
+      const rows = beyond.rows;
+      const hashed = (await this._hashListRows(rows)).map((r) => ({ ...r, folder: formatCaseFolderName({ title: r.title }) }));
+      return {
+        query,
+        menu: list.menu,
+        rows: hashed,
+        listed: rows.length,
+        total: list.total,
+        more: beyond.more
+      };
+    }
+
+    async startQueue(cases, queries, { onlyNew = false } = {}) {
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) throw new Error('Bu sekmede bir indirme ya da tarama sürüyor; bitince yeniden denenmelidir.');
+      const qs = Array.isArray(queries) ? queries : [];
+      if (!qs.length || !qs.every((q) => portalQuery.isValidQuery(q))) throw new Error('Dava listesinin sorgu bilgisi okunamadı; liste yeniden okunmalıdır.');
+      const writeTarget = await this._resolveWriteTarget('');
+      // The queue keeps the settings as they are stored now, to its end.
+      await this._loadInitialSettings();
+      const resp = await this._queueAction({ type: 'start', cases, queries: qs, settings: { ...this.settings }, writeTarget, onlyNew: onlyNew === true });
+      if (!resp.ok) {
+        throw new Error(resp.queue && caseQueue.isActive(resp.queue)
+          ? 'Sürmekte olan bir dava kuyruğu var. Yeni kuyruk, o bittikten ya da durdurulduktan sonra başlatılabilir.'
+          : 'Dava kuyruğu başlatılamadı.');
+      }
+      this._log('info', `Dava kuyruğu başlatıldı (${resp.queue.cases.length} dava${resp.queue.onlyNew ? '; yalnızca son indirmeden bu yana eklenen evraklar' : ''}).`, { general: true });
+      this._runInBackground(() => this._reloadForQueue());
+      return this.getPublicState();
+    }
+
+    /** “Devam et” of the queue: the run paused in this page goes on, else the next case is opened. */
+    async resumeQueue() {
+      if (this.runStatus === RUN_STATUS.PAUSED && (this.queueRun || this.queueWaiting)) return this.resumeBatch();
+      if (this.queueMergeWait) {
+        await this._queueAction({ type: 'resume' });
+        return this.getPublicState();
+      }
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) throw new Error('Bu sekmede bir indirme ya da tarama sürüyor.');
+      await this._resolveWriteTarget('');
+      const resp = await this._queueAction({ type: 'resume' });
+      if (!resp.ok) throw new Error('Sürdürülecek dava kuyruğu bulunamadı.');
+      this._afterQueueWake(resp.queue);
+      return this.getPublicState();
+    }
+
+    async retryQueueCases(hs) {
+      const busy = this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING;
+      if (busy && !(this.queueRun || this.queueWaiting)) throw new Error('Bu sekmede bir indirme ya da tarama sürüyor.');
+      if (!busy) await this._resolveWriteTarget('');
+      const resp = await this._queueAction({ type: 'retry', hs });
+      if (!resp.ok) throw new Error('Yeniden denenecek dava bulunamadı.');
+      if (!busy) this._afterQueueWake(resp.queue);
+      return this.getPublicState();
+    }
+
+    _afterQueueWake(q) {
+      this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '' }).catch(() => {});
+      if (q.state !== caseQueue.QUEUE_STATE.RUNNING) return;
+      this._runInBackground(() => (q.phase === 'merge' ? this._waitForQueueMerge() : this._reloadForQueue()));
+    }
+
+    /** Work that goes on after the message was answered. */
+    _runInBackground(fn) {
+      this.queueWaiting = true;
+      Promise.resolve().then(fn).catch((err) => {
+        if (!err || err.name !== 'AbortError') this._log('error', `Dava kuyruğu: ${(err && err.message) || err}`, { general: true });
+      }).finally(() => {
+        this.queueWaiting = false;
+        this._emitStateUpdate();
+      });
+    }
+
+    /** Skips the case under way (“skip”) or puts it at the end of the queue (“defer”). */
+    async leaveQueueCase(how) {
+      if (!this.queueRun || !this._isRunActive()) throw new Error('Şu anda indirilen bir kuyruk davası yok.');
+      this._leaveQueueCase(how === 'defer' ? 'defer' : 'skip');
+      return this.getPublicState();
+    }
+
+    _leaveQueueCase(action) {
+      if (!this.queueRun) return;
+      this.queueRun.action = action;
+      if (this.runStatus === RUN_STATUS.PAUSED) this._queueAction({ type: 'resume' }).catch(() => {});
+      this._log('info', action === 'skip' ? 'Dava atlandı.' : action === 'defer' ? 'Dava kuyruğun sonuna bırakıldı.' : 'Dava yeniden açılacak.');
+      this._abortRun();
+    }
+
+    _beginQueueWork(text) {
+      this.abortController = new AbortController();
+      this.runStatus = RUN_STATUS.RUNNING;
+      this.pauseReason = '';
+      this.warningBanner = '';
+      this.lastError = '';
+      this.currentActionText = text;
+      this._ensureBackgroundPort();
+      this._emitStateUpdate();
+      return this.abortController.signal;
+    }
+
+    _endQueueWork(status, text) {
+      this.runStatus = status;
+      this.currentActionText = text;
+      this.abortController = null;
+      this._closeBackgroundPortIfIdle();
+      this._emitStateUpdate();
+    }
+
+    /** Reloads the page; the reloaded page opens the next case (_continueQueue). */
+    async _reloadForQueue() {
+      const signal = this._beginQueueWork('Dava kuyruğu: sıradaki davaya geçiliyor; sayfa yenileniyor...');
+      await this._sendBgMessage(MSG.QUEUE_RELOAD).catch(() => null);
+      await sleep(30000, signal);
+      // Reached only when the page was not reloaded.
+      this._endQueueWork(RUN_STATUS.ERROR, 'Sayfa yenilenemediği için dava kuyruğu duraklatıldı.');
+      await this._pauseQueue(caseQueue.PAUSE.RELOAD, 'Sayfa yenilenemediği için kuyruk duraklatıldı.');
+    }
+
+    async _pauseQueue(reason, text) {
+      await this._queueAction({ type: 'pause', reason, text: this._withoutCaseName(text) });
+      this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '!', color: '#dc2626' }).catch(() => {});
+      this._log('warn', text);
+    }
+
+    /** On load: the queue this tab runs goes on with its next case (or waits for the merge page). */
+    async _continueQueue() {
+      if (this._isRunActive() || this.queueRun || this.queueWaiting) return;
+      const q = await this._loadQueue();
+      if (!q || !this.queueIsMine || q.state !== caseQueue.QUEUE_STATE.RUNNING) return;
+      if (!isAgreementAccepted(await readAgreementRecord())) return;
+      this.queueWaiting = true;
+      try {
+        if (q.phase === 'merge') await this._waitForQueueMerge();
+        else await this._runNextQueueCase(q);
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') throw err;
+      } finally {
+        this.queueWaiting = false;
+        this._emitStateUpdate();
+      }
+    }
+
+    /** After a session refresh in the middle of a queue's case: the run belongs to that case. */
+    async _attachQueueRun(caseHash) {
+      const q = await this._loadQueue();
+      if (!q || !this.queueIsMine || !caseQueue.isActive(q) || q.current !== caseHash) return null;
+      if (q.state === caseQueue.QUEUE_STATE.PAUSED) await this._queueAction({ type: 'resume' });
+      const c = caseQueue.findCase(q, caseHash);
+      this.queueRun = { h: caseHash, action: '', decision: Boolean(c && c.decision), merge: false, opened: true };
+      return this.queueRun;
+    }
+
+    async _runNextQueueCase(q) {
+      const c = caseQueue.nextCase(q);
+      if (!c) return;
+      if (c.status === caseQueue.CASE_STATUS.RUNNING && c.tries >= caseQueue.MAX_TRIES) {
+        const resp = await this._queueAction({ type: 'end', h: c.h, outcome: caseQueue.CASE_STATUS.FAILED, partial: true, error: 'Sayfa bu davanın indirilmesi sırasında birkaç kez yeniden yüklendi.' });
+        await this._advanceQueue(resp.queue);
+        return;
+      }
+      const began = await this._queueAction({ type: 'begin', h: c.h });
+      if (!began.ok) return;
+      const place = caseQueue.summaryOf(began.queue);
+      const query = q.queries[c.q];
+      this.settings = sanitizeSettings(q.settings);
+      this.queueRun = { h: c.h, action: '', decision: Boolean(c.decision), merge: false, opened: false };
+      this.caseInfo = null;
+      this.caseHash = '';
+      this._resetSessionStateForNewCase();
+      const prefix = `Dava ${place.index} / ${place.total}: `;
+      const signal = this._beginQueueWork(`${prefix}sayfanın yüklenmesi bekleniyor...`);
+      let problem = null;
+      try {
+        const target = await this._resolveWriteTarget('');
+        if (q.writeTarget && !target) {
+          const err = new Error('Kuyruğun başlatıldığı indirme klasörü artık seçili değil.');
+          err.code = 'FOLDER_CHANGED';
+          throw err;
+        }
+        this.writeTarget = target;
+        // Originals an earlier case could not write into the folder (permission) are written now.
+        await this._flushOwnHeld();
+        await bridge.prepare();
+        await navigation.navigateToCase({
+          caseHash: c.h,
+          query,
+          signal,
+          hooks: this._navigationHooks(prefix),
+          timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS
+        });
+        await this._waitIfPausedOrAborted(signal);
+        this.queueRun.opened = true;
+        this.lastQuery = query;
+        this.runStatus = RUN_STATUS.IDLE;
+      } catch (err) {
+        problem = err || new Error('Dava dosyası açılamadı.');
+      }
+      if (!problem) {
+        // A queue of the watch (“Yenileri indir”) downloads the documents new since the last download.
+        await this.startBatch(null, { onlyNew: q.onlyNew === true });
+      } else if (problem.name !== 'AbortError') {
+        this.lastError = problem.message || String(problem);
+        this.lastErrorCode = problem.code || '';
+        this.runStatus = RUN_STATUS.ERROR;
+        this._log('error', `Dava dosyası açılamadı: ${this.lastError}`);
+        this._logPageState('dava açılamadı');
+      }
+      await this._finishQueueCase();
+    }
+
+    /**
+     * Originals this tab still has waiting for a merged PDF are written into their folder, except
+     * those of the cases the queue will come back to: their merged PDF is still to be made, and
+     * written now they would stay next to it.
+     * @param {{ release?: string, all?: boolean }} [which] release: a case that has just ended; all:
+     *   the queue was stopped
+     */
+    async _flushOwnHeld(which = {}) {
+      if (!this.writeTarget) return;
+      const resp = await this._sendBgMessage(MSG.FLUSH_HELD, { own: true, ...which }).catch(() => null);
+      const failed = resp && Array.isArray(resp.failed) ? resp.failed.length : 0;
+      if (resp && resp.written) this._log('info', `Birleşik PDF’i oluşturulamayan evrakların ${resp.written} özgün dosyası klasöre yazıldı.`);
+      if (failed) this._log('warn', `Birleşik PDF bekleyen ${failed} özgün dosya klasöre yazılamadı; tarayıcıdaki eklenti alanında bekliyor ve yeniden yazılacak.`);
+    }
+
+    /** Notes how the case ended and goes on with the queue. */
+    async _finishQueueCase() {
+      const run = this.queueRun;
+      if (!run) return;
+      const S = caseQueue.CASE_STATUS;
+      const p = this.progress;
+      const counts = {
+        total: p.total,
+        downloaded: p.completed,
+        skipped: p.skipped,
+        failed: p.failed,
+        unreadAttachments: this.lastRunItems ? this._attachmentGaps(this.lastRunItems).notRead.length : 0,
+        approvals: this.archiveApprovals.length,
+        indexFailed: this.finishSummary && this.finishSummary.outputs && this.finishSummary.outputs.index === 'failed' ? 1 : 0,
+        bytes: this.runBytes
+      };
+      const started = p.completed + p.skipped + p.failed > 0;
+      const action = { type: 'end', h: run.h, counts, merge: run.merge };
+      let pause = null;
+      this._reportQueueCase(run.h);
+
+      if (run.action === 'stop') {
+        this.queueRun = null;
+        await this._flushOwnHeld({ all: true });
+        this._saveCaseLog();
+        await this._loadInitialSettings();
+        await this._loadQueue();
+        this.currentActionText = 'Dava kuyruğu durduruldu. Kalan davalar kuyruk sayfasından sürdürülebilir.';
+        this._emitStateUpdate();
+        return;
+      }
+      if (run.action === 'skip') Object.assign(action, { outcome: S.SKIPPED, partial: started });
+      else if (run.action === 'defer') Object.assign(action, { outcome: S.WAITING, toEnd: true, partial: started });
+      else if (run.action === 'restart') Object.assign(action, { outcome: S.WAITING, partial: started });
+      else if (this.runStatus === RUN_STATUS.COMPLETED) action.outcome = S.DONE;
+      else if (this.runStatus === RUN_STATUS.COMPLETED_WITH_ERRORS) action.outcome = S.PARTIAL;
+      else {
+        const code = this.lastErrorCode;
+        if (code === 'NAMING_DECISION_REQUIRED') action.outcome = S.DECISION;
+        else if (code === PORTAL_STATUS.EMPTY_CASE) action.outcome = S.EMPTY;
+        else if (code === PORTAL_STATUS.EVRAK_TAB_NOT_SHOWN) action.outcome = S.HIDDEN;
+        else if (code === 'SESSION_EXPIRED') {
+          Object.assign(action, { outcome: S.WAITING, partial: started });
+          pause = [caseQueue.PAUSE.SESSION, 'UYAP oturumu sona ermiş. Yeniden giriş yapılıp kuyruk sürdürülmelidir.'];
+        } else if (/^(FOLDER|LOCATION)_/.test(code)) {
+          Object.assign(action, { outcome: S.WAITING, partial: started });
+          pause = [caseQueue.PAUSE.FOLDER, this.lastError];
+        } else {
+          Object.assign(action, { outcome: S.FAILED, error: this._withoutCaseName(this.lastError), partial: started });
+        }
+      }
+      // Paused before the case is put back, so that nothing starts meanwhile.
+      if (pause) await this._pauseQueue(pause[0], pause[1]);
+      // A case that could not be opened or downloaded is tried once more at the end (case-queue.js).
+      const record = action.outcome === S.FAILED ? caseQueue.findCase(await this._loadQueue(), run.h) : null;
+      const triedAgain = Boolean(record) && (Number(record.retried) || 0) < caseQueue.AUTO_RETRIES;
+      if (triedAgain) this._log('warn', 'Dava kuyruğun sonuna alındı; sayfa yenilendikten sonra bir kez daha denenecek.');
+      const comesBack = action.outcome === S.WAITING || action.outcome === S.DECISION || triedAgain;
+      if (!run.merge) await this._flushOwnHeld(comesBack ? {} : { release: run.h });
+      this._saveCaseLog();
+      const resp = await this._queueAction(action);
+      this.queueRun = null;
+      await this._advanceQueue(resp.queue);
+    }
+
+    /** What could not be saved, told to the queue page if it is open (shown there, stored nowhere). */
+    _reportQueueCase(h) {
+      const failed = this.failedItems.slice(0, 200).map((f) => ({
+        label: f.isAttachment && f.parentLabel ? `${f.parentLabel} › ${f.label}` : f.label,
+        error: f.error || 'İndirme başarısız'
+      }));
+      const notes = this.fullLog
+        .filter((l) => l.level === 'warn' || l.level === 'error')
+        .slice(-100)
+        .map((l) => ({ ts: l.ts, level: l.level, text: l.text }));
+      try {
+        chrome.runtime
+          .sendMessage({ type: MSG.QUEUE_CASE_REPORT, h, title: (this.caseInfo && this.caseInfo.title) || '', failed, notes })
+          .catch(() => {});
+      } catch {
+        // No page is listening
+      }
+    }
+
+    async _advanceQueue(q) {
+      const QS = caseQueue.QUEUE_STATE;
+      if (!q) return;
+      if (q.state === QS.RUNNING && q.phase === 'merge') {
+        await this._waitForQueueMerge();
+        return;
+      }
+      if (q.state === QS.RUNNING && caseQueue.nextCase(q)) {
+        await this._reloadForQueue();
+        return;
+      }
+      if (q.state === QS.DONE) {
+        const sum = caseQueue.summaryOf(q);
+        const bad = sum.failed + sum.partial + sum.hidden;
+        this._sendBgMessage(MSG.SET_BADGE_STATE, bad ? { text: '!', color: '#dc2626' } : { text: '✓', color: '#15803d' }).catch(() => {});
+        this._log(bad ? 'warn' : 'ok', [
+          `Dava kuyruğu bitti: ${sum.total} davadan ${sum.done + sum.empty} tanesi tamamlandı`,
+          sum.partial ? `${sum.partial} tanesinde indirilemeyen evrak var` : '',
+          sum.hidden ? `${sum.hidden} tanesinin evraklarını UYAP göstermiyor` : '',
+          sum.failed ? `${sum.failed} tanesi açılamadı` : '',
+          sum.skipped ? `${sum.skipped} tanesi atlandı` : ''
+        ].filter(Boolean).join(', ') + '.', { general: true });
+        // The settings the user may have changed meanwhile apply from now on.
+        await this._loadInitialSettings();
+      } else if (q.state === QS.PAUSED && q.pauseReason === caseQueue.PAUSE.STREAK) {
+        this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '!', color: '#dc2626' }).catch(() => {});
+        this._log('warn', q.pauseText, { general: true });
+      }
+      this._emitStateUpdate();
+    }
+
+    /**
+     * Waits until the case's merge page has finished (or was closed); then the originals it left are
+     * written and the queue goes on. A long merge does not let the session end: the page is
+     * reloaded on the way once the merge page has what it needs.
+     */
+    async _waitForQueueMerge() {
+      const reloadedHere = this.runStatus === RUN_STATUS.IDLE;
+      const before = reloadedHere ? RUN_STATUS.COMPLETED : this.runStatus;
+      const signal = this._beginQueueWork('Dava kuyruğu: birleşik PDF sayfasının işini bitirmesi bekleniyor...');
+      this.queueMergeWait = true;
+      let ended = null;
+      try {
+        while (!ended) {
+          await this._waitIfPausedOrAborted(signal);
+          const q = await this._loadQueue();
+          if (q && q.state === caseQueue.QUEUE_STATE.PAUSED) {
+            await sleep(1500, signal);
+            continue;
+          }
+          if (!q || q.phase !== 'merge') {
+            ended = q || { state: caseQueue.QUEUE_STATE.STOPPED };
+            break;
+          }
+          if (this.settings.pageRefresh && (this.mergeJobTaken || reloadedHere) &&
+            Date.now() - performance.timeOrigin >= this._refreshIntervalMs()) {
+            this.currentActionText = 'Dava kuyruğu: birleşik PDF beklenirken sayfa yenileme ayarı gereği sayfa yenileniyor...';
+            this._emitStateUpdate();
+            await this._sendBgMessage(MSG.QUEUE_RELOAD).catch(() => null);
+            await sleep(30000, signal);
+          }
+          await sleep(1500, signal);
+        }
+      } finally {
+        this.queueMergeWait = false;
+      }
+      await this._flushOwnHeld();
+      this._endQueueWork(before, ended.state === caseQueue.QUEUE_STATE.DONE ? 'Dava kuyruğu bitti.' : '');
+      await this._advanceQueue(ended);
+    }
+
+    /* ------------------------------------------------------------------------------------------
+     * Watching cases for new documents
+     *
+     * The list of watched cases and the check under way are kept by the background
+     * (shared/case-watch.js). Nothing starts by itself: at the start of a UYAP session (its first
+     * logged-in portal page) this page asks whether the due cases are to be checked now. A check
+     * reloads the page once, then opens its cases one after another through their queries, as a
+     * queue does (a case no longer listed is looked up once by its esas no), reads every page of each
+     * case's list without opening “Ekleri Göster” links, and notes how many documents are new since
+     * the case's last download (KNOWN_DOCS; a case without that record takes the list read now as
+     * its baseline). The portal's menu reloads the page; the reloaded page goes on with the check.
+     * ---------------------------------------------------------------------------------------- */
+
+    async _watchState() {
+      const resp = await this._sendBgMessage(MSG.GET_WATCH).catch(() => null);
+      return resp && resp.ok ? resp : null;
+    }
+
+    async _watchAction(action) {
+      const resp = await this._sendBgMessage(MSG.WATCH_ACTION, { action }).catch(() => null);
+      return resp || { ok: false };
+    }
+
+    /** Work in this tab that a check must not break into. */
+    _watchBusy() {
+      return this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || this.runStatus === RUN_STATUS.STOPPING ||
+        Boolean(this.queueRun || this.queueWaiting || this.queueMergeWait || this.watchRun || this.namingDecision || this.hideRunning) ||
+        this._hearingsRunning() ||
+        Boolean(this.queue && this.queueIsMine && this.queue.state === caseQueue.QUEUE_STATE.RUNNING);
+    }
+
+    /**
+     * On load: a check under way in this tab goes on. Otherwise a logged-in portal page is reported
+     * to the background, which says whether it starts a UYAP session in which the user is to be
+     * asked about the due cases; the login or error page tells that the session has ended.
+     */
+    async _continueWatch() {
+      const st = await this._watchState();
+      if (st && st.run && st.run.tabId === st.tabId) {
+        if (!isAgreementAccepted(await readAgreementRecord())) return;
+        await this._runWatchCheck(st.run.id);
+        return;
+      }
+      if (pageState.isSessionEndedPage()) {
+        this._sendBgMessage(MSG.WATCH_PORTAL, { ended: true }).catch(() => {});
+        return;
+      }
+      // The menu of a logged-in page may be drawn a moment after the page has loaded.
+      const until = Date.now() + 10000;
+      while (!portalQuery.isMenuShown() && Date.now() < until) await sleep(500);
+      if (!portalQuery.isMenuShown()) return;
+      const idle = !this._watchBusy() && isAgreementAccepted(await readAgreementRecord());
+      // A queue of this tab that paused when the session ended: offered to go on, only by the user.
+      if (idle && (await this._askQueueAfterLogin())) return;
+      const answer = await this._sendBgMessage(MSG.WATCH_PORTAL, { idle }).catch(() => null);
+      if (answer && answer.ask && Array.isArray(answer.due) && (answer.due.length || answer.listDue)) {
+        this._askWatchCheck(answer.due, answer.listDue === true).catch((err) => this._log('error', `Dava takibi: ${(err && err.message) || err}`, { general: true }));
+      }
+    }
+
+    /**
+     * The time of day of the watch came while this tab is open: a logged-in page that is free
+     * asks once about what fell due (when it is looked at); nothing starts by itself.
+     */
+    async _watchTimeCame() {
+      if (this.watchAsking || pageState.isSessionEndedPage() || !portalQuery.isMenuShown()) return;
+      const st = await this._watchState();
+      if (st && st.run) return;
+      const idle = !this._watchBusy() && isAgreementAccepted(await readAgreementRecord());
+      const answer = await this._sendBgMessage(MSG.WATCH_PORTAL, { idle, timed: true }).catch(() => null);
+      if (answer && answer.ask && Array.isArray(answer.due) && (answer.due.length || answer.listDue)) {
+        this._askWatchCheck(answer.due, answer.listDue === true).catch((err) => this._log('error', `Dava takibi: ${(err && err.message) || err}`, { general: true }));
+      }
+    }
+
+    /**
+     * The user logged in again after the session ended while a queue of this tab ran: it is not
+     * started by itself; the page asks (“Kuyruğu sürdür”). True when the question was shown.
+     */
+    async _askQueueAfterLogin() {
+      const q = await this._loadQueue().catch(() => null);
+      if (!q || !this.queueIsMine || q.state !== caseQueue.QUEUE_STATE.PAUSED || q.pauseReason !== caseQueue.PAUSE.SESSION) return false;
+      this._runInBackground(async () => {
+        await this._whenVisible();
+        const choice = await this.watchNotice.show({
+          title: 'Kâtip: dava kuyruğu',
+          text: 'Dava kuyruğu, UYAP oturumu sona erdiği için duraklatılmıştı. Portala yeniden giriş yapıldıysa kuyruk kaldığı yerden sürdürülebilir; tamamlanan evraklar yeniden indirilmez.',
+          buttons: [
+            { id: 'later', label: 'Sonra' },
+            { id: 'go', label: 'Kuyruğu sürdür', primary: true }
+          ]
+        });
+        if (choice !== 'go') return;
+        if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return;
+        await this.resumeQueue().catch((err) => this._log('error', `Dava kuyruğu sürdürülemedi: ${(err && err.message) || err}`, { general: true }));
+      });
+      return true;
+    }
+
+    /** Resolves when the tab is looked at (a hidden tab asks its question then). */
+    _whenVisible() {
+      if (!document.hidden) return Promise.resolve();
+      return new Promise((resolve) => {
+        const listening = new AbortController();
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) return;
+          listening.abort();
+          resolve();
+        }, { signal: listening.signal });
+      });
+    }
+
+    /** The question at the start of a UYAP session: the due cases are checked only when the user says so. */
+    async _askWatchCheck(due, listDue = false) {
+      if (this.watchAsking) return;
+      this.watchAsking = true;
+      try {
+        await this._whenVisible();
+        if (this._watchBusy()) return;
+        const n = due.length;
+        const minutes = Math.max(1, Math.round((n * 25 + (listDue ? 60 : 0)) / 60));
+        const what = [n ? `takip süresi dolan ${n} dava` : '', listDue ? 'yenileme süresi dolan dava listesi' : ''].filter(Boolean).join(' ve ');
+        const steps = [listDue ? 'seçilen her yargı türü için dava listesi sorgulanır' : '', n ? 'davalar sorgularıyla sırayla açılır ve evrak listeleri okunur' : ''].filter(Boolean).join(', ');
+        const choice = await this.watchNotice.show({
+          title: 'Kâtip: dava takibi',
+          text: `${what.replace(/^./, (x) => x.toLocaleUpperCase('tr-TR'))} var. Denetimde sayfa bir kez yenilenir, ${steps} (yaklaşık ${minutes} dakika). Bu sırada portalda işlem yapılmamalıdır.`,
+          buttons: [
+            { id: 'later', label: 'Sonra' },
+            { id: 'skip', label: 'Bu seferlik atla' },
+            { id: 'go', label: 'Şimdi denetle', primary: true }
+          ]
+        });
+        if (choice === 'go') {
+          if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return;
+          await this.startWatchCheck(due, { list: listDue });
+        } else if (choice === 'skip') {
+          if (n) await this._watchAction({ type: 'skip', hs: due });
+          if (listDue) await this._sendBgMessage(MSG.CASE_LIST_ACTION, { action: { type: 'skip' } }).catch(() => null);
+          this._log('info', `Dava takibi: ${what} için denetim bu seferlik atlandı; sonraki denetim bir dönem sonra, takip saatinde.`, { general: true });
+        } else if (choice === 'later') {
+          this._log('info', 'Dava takibi: süresi dolan davaların denetimi sonraya bırakıldı. Denetim, takip sayfasından ya da eklenti penceresinden başlatılabilir.', { general: true });
+        }
+      } finally {
+        this.watchAsking = false;
+      }
+    }
+
+    /**
+     * Starts a check in this tab: the given cases, else the due ones, else every watched case. The
+     * page is reloaded; the reloaded page makes the check.
+     */
+    /**
+     * list: 'only' — only the list of cases is read (“Listeyi yenile”, “Tüm davaların listesini al”);
+     * true / false — read it with the cases or not; null — read it when it is due.
+     */
+    async startWatchCheck(hs, { list = null, types = null } = {}) {
+      if (this._watchBusy()) {
+        throw new Error('Bu sekmede bir indirme, tarama, dava kuyruğu ya da duruşma sorgusu sürüyor; bittikten sonra yeniden denenmelidir.');
+      }
+      if (pageState.isSessionEndedPage()) throw new Error('UYAP oturumu açık değil; portala giriş yapıldıktan sonra yeniden denenmelidir.');
+      const st = await this._watchState();
+      if (!st) throw new Error('Takip bilgisi okunamadı.');
+      if (st.run) throw new Error('Bir takip denetimi zaten sürüyor.');
+      const listOnly = list === 'only';
+      const readList = listOnly || list === true || (list === null && st.listDue === true);
+      let cases = [];
+      if (!listOnly && st.watch) {
+        cases = Array.isArray(hs) && hs.length ? hs : st.due;
+        if (!cases.length && !readList) cases = st.watch.cases.map((c) => c.h);
+      }
+      if (!cases.length && !readList) throw new Error('Takip edilen dava yok.');
+      // “Hepsi”: the kinds are told once the Dosya Sorgulama form is on screen (listKeys)
+      // types: chosen for this reading only (all ticked: as “Hepsi”)
+      const own = Array.isArray(types) ? caseWatch.cleanTypes(types) : null;
+      const listKeys = readList ? (Array.isArray(own) ? own : caseWatch.listKeysOf(own === 'all' ? null : st.caseList, null)) : undefined;
+      const began = await this._watchAction({ type: 'begin', hs: cases, ...(readList ? { listKeys } : {}) });
+      if (!began.ok || !began.run) throw new Error(began.run ? 'Bir takip denetimi zaten sürüyor.' : 'Denetim başlatılamadı.');
+      if (this.watchNotice.open) this.watchNotice.cancel();
+      this._removedNames = [];
+      this._log('info', `Dava takibi: ${[began.run.hs.length ? `${began.run.hs.length} dava denetleniyor` : '', readList ? 'dava listesi alınıyor' : ''].filter(Boolean).join('; ')}.`, { general: true });
+      this.currentActionText = 'Dava takibi: denetim için sayfa yenileniyor...';
+      this._emitStateUpdate();
+      this._runInBackground(() => this._sendBgMessage(MSG.QUEUE_RELOAD).catch(() => null));
+      return this.getPublicState();
+    }
+
+    /**
+     * “Davayı takip et”: the open case is taken into the watch and its list is read at once (no
+     * reload, no query); a case without a finished download takes that list as its baseline.
+     */
+    async watchOpenCase() {
+      if (!this.caseHash || !this.caseInfo) throw new Error('Takip edilecek açık bir dava dosyası yok.');
+      const query = this.lastQuery || portalQuery.readVisibleQueryForm();
+      if (!portalQuery.isValidQuery(query)) {
+        throw new Error('Dava dosyasının hangi sorguyla açıldığı anlaşılamadı. Sorgu yeniden yapılıp dava dosyası açıldıktan sonra takip başlatılmalıdır.');
+      }
+      if (this._watchBusy()) throw new Error('Bu sekmede bir indirme ya da tarama sürüyor; bitince yeniden denenmelidir.');
+      const prefs = await readWatchPrefs();
+      const h = this.caseHash;
+      const resp = await this._watchAction({ type: 'add', cases: [{ h, q: 0, no: this.caseInfo.caseNo || '', title: this.caseInfo.title || '' }], queries: [query], every: prefs.every, time: prefs.time });
+      if (!resp.ok) throw new Error('Dava zaten takip ediliyor.');
+      this._log('info', `Dava takibe alındı (${caseWatch.everyText(prefs.every).toLocaleLowerCase('tr-TR')}, saat ${prefs.time} ile denetlenir); evrak listesi şimdi okunuyor.`);
+      this._runInBackground(async () => {
+        const began = await this._watchAction({ type: 'begin', hs: [h] });
+        if (!began.ok || !began.run) return;
+        await this._runWatchCheck(began.run.id, { inPlace: true });
+      });
+      return this.getPublicState();
+    }
+
+    /** The check was changed elsewhere (stopped on the watch page, its cases taken out). */
+    onWatchChanged(run) {
+      if (this.watchRun && (!run || run.id !== this.watchRun.id)) {
+        this.watchRun.controller.abort();
+        if (this.runStatus === RUN_STATUS.SCANNING && this.abortController) this.abortController.abort();
+      }
+      return { ok: true };
+    }
+
+    /** “Duraklat” or “Durdur” of the popup while a check runs: the check stops where it is. */
+    _stopWatchCheck() {
+      this._watchAction({ type: 'stop' }).catch(() => {});
+      this._log('warn', 'Dava takibi: denetim durduruldu; denetlenmeyen davalar süreleri dolduğu sürece sonraki oturumda yeniden sorulur.', { general: true });
+      if (this.watchRun) this.watchRun.controller.abort();
+      if (this.runStatus === RUN_STATUS.SCANNING && this.abortController) this.abortController.abort();
+      return this.getPublicState();
+    }
+
+    /**
+     * Looks at the cases of the check under way, one after another, until every one is done.
+     * inPlace: the one case is the open one (“Davayı takip et”): it is read where it is.
+     */
+    async _runWatchCheck(runId, { inPlace = false } = {}) {
+      if (this.watchRun) return;
+      const controller = new AbortController();
+      const { signal } = controller;
+      this.watchRun = { controller, id: runId, lists: new Set() };
+      this.watchRunStartedAt = Date.now();
+      this.runStatus = RUN_STATUS.RUNNING;
+      this.pauseReason = '';
+      this.lastError = '';
+      this.currentActionText = 'Dava takibi: davalar denetleniyor...';
+      this._ensureBackgroundPort();
+      this._emitStateUpdate();
+      let reloading = false;
+      try {
+        await bridge.prepare().catch(() => {});
+        for (;;) {
+          if (signal.aborted) throw new DOMException('İşlem durduruldu.', 'AbortError');
+          const st = await this._watchState();
+          const run = st && st.run;
+          if (!run || run.id !== runId || run.tabId !== st.tabId) break;
+          // The list of cases is read first: one yargı türü after another, then compared.
+          if (run.list && !run.list.ended) {
+            const key = caseWatch.nextListKey(run) || (!run.list.told ? FIRST_LIST_KEY : '');
+            const outcome = key ? await this._readCaseListType(st, run, key, signal) : await this._finishCaseList(run);
+            if (outcome === 'stop') break;
+            continue;
+          }
+          const c = caseWatch.nextCaseOfRun(run, st.watch);
+          // Cases not found leave the watch.
+          if (!c && !run.goneEnded && caseWatch.goneOfRun(run, st.watch).length) {
+            if ((await this._endGoneCases()) === 'stop') break;
+            continue;
+          }
+          if (!c) {
+            const ended = await this._watchAction({ type: 'end' });
+            if (ended.ok) this._endWatchCheck(st.watch, ended.watch, run, inPlace);
+            break;
+          }
+          // With the page refresh setting on, a long check reloads the page on the way (1.10); the
+          // reloaded page goes on. Off: never (the check stops when the session ends).
+          if (!inPlace && this.settings.pageRefresh && (run.done.length > 0 || (run.list && run.list.done.length > 0)) && Date.now() - performance.timeOrigin >= this._refreshIntervalMs()) {
+            this.currentActionText = 'Dava takibi: sayfa yenileme ayarı gereği sayfa yenileniyor...';
+            this._emitStateUpdate();
+            reloading = true;
+            await this._sendBgMessage(MSG.QUEUE_RELOAD).catch(() => null);
+            await sleep(30000, signal);
+            reloading = false;
+            continue;
+          }
+          if ((await this._checkWatchCase(st.watch, c, signal, inPlace)) === 'stop') break;
+        }
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') this._log('error', `Dava takibi: ${(err && err.message) || err}`, { general: true });
+      } finally {
+        this.watchRun = null;
+        if (!reloading) {
+          this.runStatus = RUN_STATUS.IDLE;
+          this.currentActionText = '';
+          this.abortController = null;
+          this._closeBackgroundPortIfIdle();
+          this._emitStateUpdate();
+          if (inPlace) await this.refreshCurrentPageScan(false).catch(() => {});
+        }
+      }
+    }
+
+    /** Opens one case of the check and notes what its list holds. Gives 'stop' when the check must end. */
+    async _checkWatchCase(w, c, signal, inPlace) {
+      const S = caseWatch.CASE_STATUS;
+      const began = await this._watchAction({ type: 'caseBegin', h: c.h });
+      if (!began.ok || !began.run) return began.run ? 'next' : 'stop';
+      const tries = Number(began.run.tries && began.run.tries[c.h]) || 0;
+      const end = (outcome, extra = {}) => this._watchAction({ type: 'caseEnd', h: c.h, outcome, ...extra });
+      const place = `${began.run.done.length + 1} / ${began.run.hs.length}`;
+      const prefix = `Dava takibi (dava ${place}): `;
+      if (tries > caseWatch.MAX_CASE_TRIES) {
+        this._log('warn', 'Dava takibi: sayfa bir davanın denetimi sırasında birkaç kez yeniden yüklendi; dava bu denetimde atlandı.', { general: true });
+        await end(S.UNREACHED, { error: 'Sayfa bu davanın denetimi sırasında birkaç kez yeniden yüklendi.' });
+        return 'next';
+      }
+      if (!inPlace) {
+        this.caseInfo = null;
+        this.caseHash = '';
+        this.lastScanHashes = null;
+        this._resetSessionStateForNewCase();
+        this.runStatus = RUN_STATUS.RUNNING;
+        this.currentActionText = `${prefix}dava dosyası açılıyor...`;
+        this._emitStateUpdate();
+        try {
+          await this._openWatchedCase(c, w, signal, prefix);
+        } catch (err) {
+          if (err && err.name === 'AbortError') throw err;
+          const msg = this._withoutCaseName((err && err.message) || String(err));
+          if (err && err.code === 'SESSION_EXPIRED') {
+            this._sendBgMessage(MSG.WATCH_PORTAL, { ended: true }).catch(() => {});
+            await this._watchAction({ type: 'stop' });
+            this._log('warn', 'Dava takibi: UYAP oturumu sona erdiği için denetim durduruldu. Denetlenmeyen davalar, yeniden giriş yapıldığında sorulur.', { general: true });
+            this._sendBgMessage(MSG.SESSION_ENDED_NOTICE, { text: 'Takip denetimi durdu. Denetlenmeyen davalar, portala yeniden giriş yapıldığında sorulur.' }).catch(() => {});
+            return 'stop';
+          }
+          this._logPageState('takip edilen dava açılamadı');
+          if (err && err.code === 'REFRESH_CASE_NOT_FOUND') {
+            this._log('warn', 'Dava takibi: bir dava, sorgu sonucunda ve esas numarasıyla (açık ve kapalı) yapılan aramada bulunamadı; denetimin sonunda takipten çıkarılır.', { general: true });
+            await end(S.MISSING, { error: 'Dava, sorgu sonucunda ve esas numarasıyla yapılan aramada bulunamadı.' });
+          } else {
+            this._log('warn', `Dava takibi: bir dava açılamadı: ${msg}`, { general: true });
+            await end(S.UNREACHED, { error: msg });
+          }
+          return 'next';
+        }
+      }
+      await this._readWatchedCase(c, end, signal, prefix);
+      return 'next';
+    }
+
+    /** Reads every page of the open case's list and notes the new documents (and its baseline). */
+    async _readWatchedCase(c, end, signal, prefix) {
+      const S = caseWatch.CASE_STATUS;
+      this.currentActionText = `${prefix}evrak listesi okunuyor...`;
+      this.runStatus = RUN_STATUS.IDLE;
+      await this.scanAllPagesPreStart();
+      if (signal.aborted) throw new DOMException('İşlem durduruldu.', 'AbortError');
+      const scanned = this.runStatus === RUN_STATUS.IDLE && Array.isArray(this.lastScanHashes);
+      this.runStatus = RUN_STATUS.RUNNING;
+      // A full scan leaves the identities it read; a case without documents tells so instead.
+      const status = scanned ? PORTAL_STATUS.READY : this.portalStatus;
+      if (this.lastError || (status !== PORTAL_STATUS.READY && status !== PORTAL_STATUS.EMPTY_CASE) || this.caseHash !== c.h) {
+        const msg = this._withoutCaseName(this.lastError || this.portalMessage || (this.caseHash !== c.h ? 'Açık olan dava dosyası takip edilen dava değil.' : 'Davanın evrak listesi okunamadı.'));
+        this._log('warn', `Dava takibi: evrak listesi okunamadı: ${msg}`);
+        await end(S.UNREACHED, { error: msg });
+        return;
+      }
+      const empty = status === PORTAL_STATUS.EMPTY_CASE;
+      const hashes = empty ? [] : this.lastScanHashes || [];
+      const attachments = empty ? {} : this.lastScanAttachments || {};
+      // Documents counted as the extension window counts them: attachments behind unopened
+      // “Ekleri Göster” links included.
+      const pending = Object.values(attachments).reduce((n, e) => n + (Number(e.pending) || 0), 0);
+      const r = await this._newHashesFor(hashes);
+      let newCount = 0;
+      let baseline = false;
+      if (r.baseline !== selectionLib.BASELINE.KNOWN) {
+        // No list of a finished download: the list read now is what later documents are compared with.
+        await this._saveKnownDocs(hashes, null, attachments);
+        baseline = true;
+      } else {
+        newCount = r.newHashes.size + selectionLib.newAttachmentCount(attachments, r.known, r.newHashes);
+      }
+      const rec = await this._watchState().then((st) => (st ? caseWatch.findCase(st.watch, c.h) : null)).catch(() => null);
+      if (baseline) {
+        this._log('info', `Dava takibi: davanın bu tarayıcıda tamamlanmış bir indirmesi olmadığı için şimdiki evrak listesi (${hashes.length + pending} evrak) taban alındı; bundan sonra eklenenler yeni sayılır.`);
+      } else if (!rec || rec.status !== S.CHECKED || rec.newCount !== newCount) {
+        this._log(newCount ? 'warn' : 'info', newCount ? `Dava takibi: son tamamlanan indirmeden bu yana ${newCount} yeni evrak var.` : 'Dava takibi: yeni evrak yok.');
+      }
+      // The case's title goes with it: a watched case of an earlier build gets its name
+      await end(S.CHECKED, { newCount, total: hashes.length + pending, baseline, title: (this.caseInfo && this.caseInfo.title) || '' });
+    }
+
+    /** Leads the page to the case through its query; a case not listed is looked up by its esas no. */
+    async _openWatchedCase(c, w, signal, prefix) {
+      const query = w.queries[c.q];
+      const queries = [query, ...portalQuery.esasNoQueries(query, c.esas)];
+      let lastErr = null;
+      for (let i = 0; i < queries.length; i += 1) {
+        if (i > 0) this.currentActionText = `${prefix}dava sorgu sonucunda bulunamadı; esas numarasıyla aranıyor...`;
+        const hooks = this._navigationHooks(prefix);
+        // The statuses of the watched cases this query lists: read once per query and check.
+        if (this.watchRun && i === 0 && !this.watchRun.lists.has(c.q)) hooks.onList = () => this._readWatchedStates(c.q);
+        // A case looked up by its esas no: that list shows its status (e.g. closed).
+        if (this.watchRun && i > 0) hooks.onList = () => this._readWatchedStates(`esas:${c.h}:${i}`);
+        try {
+          await navigation.navigateToCase({ caseHash: c.h, query: queries[i], signal, hooks, timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS });
+          this.lastQuery = queries[i];
+          if (i > 0) this._log('info', 'Dava takibi: dava, esas numarasıyla yapılan aramada bulundu.');
+          return;
+        } catch (err) {
+          if (!err || err.code !== 'REFRESH_CASE_NOT_FOUND') throw err;
+          lastErr = err;
+        }
+      }
+      throw lastErr;
+    }
+
+    /**
+     * The rows of a list as the extension keeps them: by the case's hash (a case is listed once for
+     * every role of the user in it), with its status and whether it is closed.
+     */
+    async _hashListRows(rows) {
+      const byHash = new Map();
+      for (const row of rows) {
+        const h = await sha256Hex(buildCaseSignature(row.title));
+        const prev = byHash.get(h);
+        if (prev) {
+          if (row.role && !prev.role.split(', ').includes(row.role)) prev.role = [prev.role, row.role].filter(Boolean).join(', ');
+          continue;
+        }
+        byHash.set(h, { ...row, h, closed: caseList.isClosedStatus(row.status) });
+      }
+      return Array.from(byHash.values());
+    }
+
+    /** Statuses of the watched cases a query's list shows; a changed status is told. */
+    async _readWatchedStates(q) {
+      if (!this.watchRun || this.watchRun.lists.has(q)) return;
+      this.watchRun.lists.add(q);
+      try {
+        const shown = caseList.visibleCaseList();
+        if (!shown) return;
+        await this._noteWatchedStates(await this._hashListRows(await caseList.readAllRows(shown)));
+      } catch (err) {
+        this._log('warn', `Dava takibi: sorgunun dava listesi okunamadı: ${(err && err.message) || err}`, { general: true });
+      }
+    }
+
+    /** Puts the statuses of watched cases among rows into the watch and logs the changes. */
+    async _noteWatchedStates(rows) {
+      const st = await this._watchState();
+      const w = st && st.watch;
+      if (!w) return;
+      const items = rows.filter((r) => caseWatch.findCase(w, r.h) && r.status).map((r) => ({ h: r.h, state: r.status }));
+      if (!items.length) return;
+      const resp = await this._watchAction({ type: 'states', items });
+      if (!resp.ok || !resp.watch) return;
+      for (const it of items) {
+        const before = caseWatch.findCase(w, it.h);
+        const after = caseWatch.findCase(resp.watch, it.h);
+        if (!before || !after || !before.state || before.state === after.state) continue;
+        const row = rows.find((r) => r.h === it.h);
+        this._log('warn', `Dava takibi: ${(row && row.title) || 'takip edilen dava'}: durumu değişti: “${before.state}” → “${after.state}”.`, { general: true });
+      }
+    }
+
+    /**
+     * One yargı türü of the list of cases: Dosya Sorgulama with every court; the rows are kept
+     * by the background (session memory) and the type is marked read. Gives 'stop' when the session
+     * ended.
+     */
+    async _readCaseListType(st, run, key, signal) {
+      const name = typeNameOf(key);
+      const prefix = `Dava listesi (${name}): `;
+      this.currentActionText = `${prefix}sorgulanıyor...`;
+      this.runStatus = RUN_STATUS.RUNNING;
+      this._emitStateUpdate();
+      let rows = null;
+      let more = false;
+      try {
+        if (key === 'danistay') {
+          rows = await this._readDanistayList(prefix, signal);
+        } else {
+          const res = await navigation.navigateToCase({ caseHash: null, query: portalQuery.generalQuery(key), signal, hooks: this._navigationHooks(prefix), timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS, untilList: true });
+          if (!run.list.told) {
+            // “Hepsi”: every yargı türü the form offers now, and Danıştay
+            const offered = portalQuery.typeOptions();
+            const keys = caseWatch.listKeysOf(st.caseList, offered.length ? offered : DEFAULT_LIST_KEYS);
+            await this._watchAction({ type: 'listKeys', keys });
+          }
+          let got = [];
+          if (res && res.list) {
+            const shown = caseList.visibleCaseList();
+            got = shown ? await caseList.readAllRows(shown) : [];
+            const beyond = await caseList.readBeyondLimit(got, { signal });
+            got = beyond.rows;
+            more = beyond.more;
+          }
+          rows = await this._hashListRows(got);
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') throw err;
+        if (err && err.code === 'SESSION_EXPIRED') {
+          this._sendBgMessage(MSG.WATCH_PORTAL, { ended: true }).catch(() => {});
+          await this._watchAction({ type: 'stop' });
+          this._log('warn', 'Dava takibi: UYAP oturumu sona erdiği için denetim durduruldu. Denetlenmeyenler, yeniden giriş yapıldığında sorulur.', { general: true });
+          this._sendBgMessage(MSG.SESSION_ENDED_NOTICE, { text: 'Takip denetimi durdu. Denetlenmeyenler, portala yeniden giriş yapıldığında sorulur.' }).catch(() => {});
+          return 'stop';
+        } else {
+          this._logPageState('dava listesi sorgulanamadı');
+          this._log('warn', `Dava listesi: ${name} sorgulanamadı: ${this._withoutCaseName((err && err.message) || String(err))}`, { general: true });
+        }
+      }
+      if (rows) {
+        const closed = rows.filter((r) => r.closed).length;
+        await this._sendBgMessage(MSG.CASE_LIST_ACTION, { action: { type: 'rows', key, rows, more, listed: rows.length, query: key === 'danistay' ? null : portalQuery.generalQuery(key) } }).catch(() => null);
+        this._log('info', `Dava listesi: ${name}: ${rows.length} dava (${rows.length - closed} açık, ${closed} kapalı).`, { general: true });
+        if (more) this._log('warn', `Dava listesi: ${name}: ${LIST_LIMIT_WARNING}`, { general: true });
+      }
+      await this._watchAction({ type: 'listDone', key, ok: Boolean(rows) });
+      return 'next';
+    }
+
+    /**
+     * Danıştay Dosya Sorgulama has no “Tümü”: its form lists only the daireler holding a case of the
+     * user; each is queried in turn. Every row carries the query of its dairesi (a case taken into
+     * the watch is found by it).
+     */
+    async _readDanistayList(prefix, signal) {
+      const hooks = this._navigationHooks(prefix);
+      const nav = (query, opts) => navigation.navigateToCase({ caseHash: null, query, signal, hooks, timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS, ...opts });
+      await nav(portalQuery.danistayQuery(''), { untilForm: true });
+      // The daireler come a moment after the form opens.
+      let units = null;
+      for (let i = 0; i < 60 && units === null; i += 1) {
+        units = portalQuery.danistayUnits();
+        if (units === null) await sleep(250, signal);
+      }
+      const all = [];
+      for (const unit of units || []) {
+        const query = portalQuery.danistayQuery(unit);
+        const res = await nav(query, { untilList: true });
+        if (!res || !res.list) continue;
+        const shown = caseList.visibleCaseList();
+        const got = shown ? await caseList.readAllRows(shown) : [];
+        for (const row of await this._hashListRows(got)) all.push({ ...row, query });
+      }
+      return all;
+    }
+
+    /** The reading of the list is compared with the last one: new, closed and no longer listed cases. */
+    async _finishCaseList(run) {
+      const resp = await this._sendBgMessage(MSG.CASE_LIST_ACTION, { action: { type: 'finish', keys: run.list.ok || [] } }).catch(() => null);
+      const parts = [];
+      if (resp && resp.ok) {
+        const sum = resp.summary || {};
+        const d = resp.diff || { fresh: [], closed: [], gone: [], baseline: [] };
+        for (const x of d.fresh) this._log('warn', `Dava listesi: yeni dava${x.closed ? ' (kapalı)' : ''}: ${x.title || 'adı okunamadı'}.`, { general: true });
+        for (const x of d.closed) this._log('warn', `Dava listesi: kapandı: ${x.title || 'adı okunamadı'}.`, { general: true });
+        for (const x of d.gone) this._log('warn', `Dava listesi: listede artık görünmüyor: ${x.title || 'adı bu oturumda bilinmiyor'}.`, { general: true });
+        for (const x of resp.changed || []) this._log('warn', `Dava takibi: ${x.title || 'takip edilen dava'}: durumu değişti: “${x.from}” → “${x.to}”.`, { general: true });
+        const removed = resp.removed || [];
+        // Named on the card of this tab only (the stored result holds counts only).
+        this._removedNames = removed.map((x) => caseWatch.removedText({ ...x, why: 'list' }));
+        for (const x of removed) {
+          const name = x.title || caseWatch.partialName(x.kind, x.no);
+          this._log('warn', `Dava takibi: ${name}: dava listesinde artık görünmediği için takipten çıkarıldı.`, { general: true });
+        }
+        if (d.baseline.length) this._log('info', `Dava listesi: ${d.baseline.map(typeNameOf).join(', ')} için ilk liste taban alındı; bundan sonraki değişiklikler bildirilir.`, { general: true });
+        const read = (run.list.ok || []).map(typeNameOf);
+        const kept = sum.keep === 'open' ? `${sum.open || 0} açık dava` : sum.keep === 'closed' ? `${sum.closed || 0} açık olmayan dava` : `${sum.open || 0} açık, ${sum.closed || 0} kapalı dava`;
+        parts.push(`dava listesinde ${kept} (okunan: ${read.length ? read.join(', ') : 'yok'})`);
+        if (removed.length) parts.push(`${removed.length} dava listede artık görünmediği için takipten çıkarıldı (adları işlem kaydında)`);
+        if (d.fresh.length) parts.push(`${d.fresh.length} yeni dava`);
+        if (d.closed.length) parts.push(`${d.closed.length} dava kapandı`);
+        if (d.gone.length) parts.push(`${d.gone.length} dava listede artık görünmüyor`);
+        if (sum.more && sum.more.length) parts.push(`${sum.more.map(typeNameOf).join(', ')}: ${LIST_LIMIT_WARNING.replace(/\.$/, '')}`);
+      } else {
+        parts.push('dava listesi alınamadı');
+      }
+      const failed = (run.list.done || []).filter((k) => !(run.list.ok || []).includes(k));
+      if (failed.length) parts.push(`${failed.map(typeNameOf).join(', ')} sorgulanamadı`);
+      await this._watchAction({ type: 'listEnd', text: parts.join('; ') });
+      return 'next';
+    }
+
+    /** What the check found: written into the log and shown on the page (“Yenileri indir”). */
+    _endWatchCheck(before, after, run, inPlace) {
+      const w = after || before;
+      const cases = run.hs.map((h) => caseWatch.findCase(w, h)).filter(Boolean);
+      const S = caseWatch.CASE_STATUS;
+      const withNew = cases.filter((c) => c.newCount > 0);
+      const newDocs = withNew.reduce((n, c) => n + c.newCount, 0);
+      const unreached = cases.filter((c) => c.status === S.UNREACHED).length;
+      const missing = cases.filter((c) => c.status === S.MISSING).length;
+      const removed = Array.isArray(run.gone) ? run.gone.length : 0;
+      const since = Number(run.startedAt) || 0;
+      const changed = w && Array.isArray(w.cases) ? w.cases.filter((c) => c.stateChange && c.stateChange.at >= since).length : 0;
+      const parts = [
+        cases.length ? (newDocs ? `${withNew.length} davada toplam ${newDocs} yeni evrak var` : 'yeni evrak yok') : '',
+        unreached ? `${unreached} davanın evrak listesi okunamadı` : '',
+        missing ? `${missing} dava bulunamadı` : '',
+        removed ? `${removed} dava dosyası artık portal üzerinden görüntülenemediği için takipten çıkarıldı (adları takip sayfasında ve işlem kaydında)` : '',
+        changed ? `takip edilen ${changed} davanın durumu değişti (ayrıntılar takip sayfasında ve işlem kaydında)` : '',
+        run.list && run.list.text ? run.list.text : ''
+      ].filter(Boolean);
+      const text = `Dava takibi: ${cases.length + removed ? `${cases.length + removed} dava denetlendi` : 'dava listesi alındı'}; ${parts.join('; ')}.`;
+      this._log(unreached || missing ? 'warn' : 'info', text, { general: true });
+      // The activity log: counts only; the check is of many cases, so no case is named
+      this._activity({
+        k: 'takip',
+        o: 'takip-denetimi-bitti',
+        m: 'Takip denetimi bitti',
+        dava: '',
+        a: { dava: cases.length, yeni_evrakli_dava: withNew.length, yeni_evrak: newDocs, ulasilamayan: unreached || undefined, bulunamayan: missing || undefined, takipten_cikan: removed || undefined, durumu_degisen: changed || undefined, liste: run.list ? true : undefined },
+        s: unreached || missing ? 'hata' : 'tamam'
+      });
+      // Told on the extension's pages too (and by a desktop notification when this tab is not in view).
+      const told = text.replace(/^Dava takibi: /, '').replace(/^./, (x) => x.toLocaleUpperCase('tr-TR'));
+      this._sendBgMessage(MSG.WATCH_DONE, { text: told, newDocs, hidden: document.hidden === true }).catch(() => {});
+      if (inPlace) return;
+      const buttons = newDocs
+        ? [{ id: 'page', label: 'Takip sayfası' }, { id: 'close', label: 'Kapat' }, { id: 'download', label: 'Yenileri indir', primary: true }]
+        : [{ id: 'page', label: 'Takip sayfası' }, { id: 'close', label: 'Tamam', primary: true }];
+      this.watchNotice.show({
+        title: 'Kâtip: dava takibi',
+        text: `${told}${newDocs ? ' Yeni evraklar, dava kuyruğuyla ve o anki ayarlarla indirilebilir.' : ''}${this._removedNames && this._removedNames.length ? `\n\nTakipten çıkarılan davalar:\n${this._removedNames.join('\n')}` : ''}`,
+        buttons
+      }).then(async (choice) => {
+        if (choice === 'page') await this._sendBgMessage(MSG.WATCH_REMIND, { open: true }).catch(() => null);
+        if (choice === 'download') {
+          if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return;
+          const resp = await this._sendBgMessage(MSG.WATCH_DOWNLOAD_NEW, {}).catch((err) => ({ ok: false, error: err && err.message }));
+          if (!resp || !resp.ok) this._log('error', `Dava takibi: yeni evraklar indirilemedi: ${(resp && resp.error) || 'bilinmeyen hata'}`, { general: true });
+        }
+      }).catch(() => {});
     }
 
     async retryFailedItems() {
@@ -2057,23 +6949,32 @@
       }
 
       const toRetry = this.failedItems.splice(0, this.failedItems.length);
+      this.finishSummary = null;
+      // A new attempt: three error pages in a row pause it again (the user may go on anyway).
+      this.errorPageStreak = 0;
+      this.errorStreakGuardOff = false;
+      this.deniedGuardOff = false;
+      // The documents retried here are reported again by this run.
+      this.typeChecks = this.typeChecks.filter((t) => t.outcome !== TYPE_CHECK.FAILED);
       this.abortController = new AbortController();
       const signal = this.abortController.signal;
 
       this.runStatus = RUN_STATUS.RUNNING;
       this.warningBanner = '';
       this.lastError = '';
+      this.folderPresence = null;
       this.progress.failed = 0;
       this.progress.total = this.progress.completed + this.progress.skipped + toRetry.length;
       this.currentActionText = `${toRetry.length} başarısız evrak yeniden deneniyor...`;
+      this.runLogSince = Date.now();
+      this._log('info', this.currentActionText);
+      this._logRunSettings();
+      this._beginCaseLog(this.lastRunItems);
       this._ensureBackgroundPort();
       this._emitStateUpdate();
 
       try {
-        const bridgeResp = await this._sendBgMessage(MSG.PREPARE_MAIN_BRIDGE);
-        if (bridgeResp && bridgeResp.nonce) {
-          this.bridgeNonce = bridgeResp.nonce;
-        }
+        await bridge.prepare();
 
         // Group failed items by pageNumber ascending
         const byPage = new Map();
@@ -2089,10 +6990,14 @@
         for (const page of sortedPages) {
           await this._waitIfPausedOrAborted(signal);
           this.progress.currentPage = page;
-          await navigateToPage(page, document, signal, (el) => this._triggerMainWorldClick(el));
-          await expandAllFoldersOnCurrentPage(document, signal);
+          await navigateToPage(page, signal);
+          await expandAllFoldersOnCurrentPage(signal);
           await this._runItemsPool(byPage.get(page), signal, statsTracker);
         }
+
+        const outputs = this.lastRunItems ? await this._writeCaseOutputs(this.lastRunItems) : null;
+        if (outputs) await this._noteDownloadedCase(this._runTarget(), this._caseFolderNamesOf(this.lastRunItems), outputs.indexDownloadId);
+        if (this._holdingOn()) await this._afterCaseOutputs(outputs);
 
         if (this.failedItems.length > 0) {
           this.runStatus = RUN_STATUS.COMPLETED_WITH_ERRORS;
@@ -2101,6 +7006,14 @@
           this.runStatus = RUN_STATUS.COMPLETED;
           this.currentActionText = 'Yeniden denenen tüm evraklar başarıyla indirildi!';
         }
+        this._log(this.failedItems.length > 0 ? 'warn' : 'ok', this.currentActionText);
+        const typeNotice = this._typeCheckEndNotice();
+        if (typeNotice) {
+          this.warningBanner = typeNotice;
+          this._log('warn', typeNotice);
+        }
+        if (this.lastRunItems) this.finishSummary = this._buildFinishSummary(outputs);
+        this._alreadyCache = null;
       } catch (err) {
         if (err && err.name === 'AbortError') {
           this.runStatus = RUN_STATUS.STOPPED;
@@ -2108,19 +7021,56 @@
           this.runStatus = RUN_STATUS.ERROR;
           this.lastError = err && err.message ? err.message : String(err);
           this.currentActionText = `Hata: ${this.lastError}`;
+          this._log('error', this.currentActionText);
         }
+        // Stopped or failed: the originals waiting for a merged PDF are written into the folder.
+        await this._flushHeld();
       } finally {
         this.abortController = null;
         this._closeBackgroundPortIfIdle();
+        this._saveCaseLog();
         this._emitStateUpdate();
       }
 
       return this.getPublicState();
     }
 
+    /**
+     * A run (also while paused or waiting for a decision) keeps the settings it started with: its
+     * files are planned, converted and merged by them to the end. Only its pace and the options of
+     * the page itself follow a change; the rest applies to the next run.
+     */
+    _settingsForRun(next) {
+      if (!this._isRunActive() && this.runStatus !== RUN_STATUS.SCANNING && !this.queueRun) return next;
+      const out = { ...this.settings };
+      for (const k of LIVE_SETTING_KEYS) if (k in next) out[k] = next[k];
+      return out;
+    }
+
+    /** The user's settings as stored, with a change put over them; what a run uses is apart. */
+    async _storeSettings(change) {
+      let stored = null;
+      try {
+        const got = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+        stored = got && got[STORAGE_KEYS.SETTINGS];
+      } catch {
+        // Not readable now: what this tab holds is the base
+      }
+      const next = sanitizeSettings({ ...(stored || this.settings), ...(change || {}) });
+      await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next }).catch(() => {});
+      return next;
+    }
+
     async updateSettings(nextSettings) {
-      this.settings = sanitizeSettings({ ...this.settings, ...(nextSettings || {}) });
-      await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: this.settings }).catch(() => {});
+      // A run goes on with its own settings; the choice itself is stored whole for the next one.
+      // Without settings: the popup has stored them already (written here again, two quick choices
+      // could put each other back).
+      if (nextSettings) {
+        this.settings = this._settingsForRun(await this._storeSettings(nextSettings));
+      } else {
+        const got = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS).catch(() => null);
+        if (got && got[STORAGE_KEYS.SETTINGS]) this.settings = this._settingsForRun(sanitizeSettings(got[STORAGE_KEYS.SETTINGS]));
+      }
       if (this.runStatus === RUN_STATUS.IDLE) {
         await this.refreshCurrentPageScan(false);
       } else {
@@ -2129,9 +7079,25 @@
       return this.getPublicState();
     }
 
-    async clearCurrentCaseHistory() {
+    /** Only the history of the case open now, and only while nothing runs (never of a closed one). */
+    async clearCurrentCaseHistory(caseHash = '') {
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || this.runStatus === RUN_STATUS.STOPPING || this.queueRun || this.queueWaiting) {
+        throw new Error('İndirme ya da tarama sürerken indirme geçmişi sıfırlanamaz.');
+      }
+      const info = caseWindow.openCaseInfo();
+      const openHash = info && info.title ? await sha256Hex(buildCaseSignature(info.title)) : '';
+      if (!openHash) throw new Error('Açık bir dava dosyası olmadığı için hiçbir indirme geçmişi silinmedi.');
+      if (caseHash && caseHash !== openHash) throw new Error('Portalda bu arada başka bir dava dosyası açıldı; hiçbir indirme geçmişi silinmedi.');
+      if (this.caseHash !== openHash) await this.refreshCurrentPageScan(false);
       this.sessionCompletedHashes.clear();
       this.sessionSeenEvrakIds.clear();
+      // The case starts over: the last run's progress, summary and "interrupted" notice go too.
+      if (!this._isRunActive() && this.runStatus !== RUN_STATUS.SCANNING && this.runStatus !== RUN_STATUS.STOPPING) {
+        this.runStatus = RUN_STATUS.IDLE;
+        this._resetRunView();
+      }
+      this.sessionCheckpoint = null;
+      this._alreadyCache = null;
       if (this.caseHash) {
         await this._sendBgMessage(MSG.CLEAR_CASE_HISTORY, { caseHash: this.caseHash }).catch(() => {});
         // A stored long-path decision belongs to the history: the next run asks again if needed.
@@ -2156,12 +7122,88 @@
           if (!alwaysAllowed && !isAgreementAccepted(await readAgreementRecord())) {
             throw new Error(AGREEMENT_REQUIRED_MESSAGE);
           }
+          if (this.watchRun && HEARING_BLOCKED.has(message.type)) {
+            throw new Error('Bu sekmede dava takibinin denetimi sürüyor. İndirme ve dava listesi işlemleri, denetim bittikten sonra yapılabilir.');
+          }
+          if (this._hearingsRunning() && HEARING_BLOCKED.has(message.type)) {
+            throw new Error('Bu sekmede duruşmalar sorgulanıyor. İndirme ve dava listesi işlemleri, sorgu bittikten ya da durdurulduktan sonra yapılabilir.');
+          }
           switch (message.type) {
+            case MSG.HEARINGS_STEP:
+              return this.hearingStep(message);
+
+            case MSG.HEARINGS_STOP:
+              return this.stopHearings(message);
+
+            case MSG.HEARINGS_LOG:
+              return this.hearingLog(message);
+
+            case MSG.READ_CASE_LIST:
+              return this.readCaseList();
+
+            case MSG.WATCH_OPEN_CASE:
+              return this.watchOpenCase();
+
+            case MSG.OPEN_CASE_FOR_SYNC:
+              return this.openCaseForSync();
+
+            case MSG.WATCH_CHECK:
+              return this.startWatchCheck(message.hs, { list: message.list === 'only' || message.list === true ? message.list : null, types: Array.isArray(message.types) ? message.types : null });
+
+            case MSG.WATCH_CHANGED:
+              return this.onWatchChanged(message.run);
+
+            case MSG.WATCH_TIME:
+              this._watchTimeCame().catch(() => {});
+              return { ok: true };
+
+            case MSG.HIDE_JOB_RUN:
+              return this.runHideJob();
+
+            case MSG.QUEUE_START:
+              return this.startQueue(message.cases, message.queries, { onlyNew: message.onlyNew === true });
+
+            case MSG.QUEUE_RESUME:
+              return this.resumeQueue();
+
+            case MSG.QUEUE_RETRY:
+              return this.retryQueueCases(message.hs);
+
+            case MSG.QUEUE_LEAVE_CASE:
+              return this.leaveQueueCase(message.how);
+
+            case MSG.PORTAL_SESSION:
+              // Whether the portal of this tab is logged in, and the settings a run here goes on with
+              // (the Ayarlar page locks what shapes its files); nothing of the page or the case is sent.
+              return {
+                ok: true,
+                loggedIn: !pageState.isSessionEndedPage() && portalQuery.isMenuShown(),
+                runStatus: this.runStatus,
+                runSettings: this.runStatus === RUN_STATUS.IDLE ? null : this.settings
+              };
+
+            case MSG.CASE_TAB_CASE: {
+              // Kâtip's tabs in the case window: only which case is open, read without a scan
+              const info = caseWindow.openCaseInfo();
+              const title = info && info.title ? info.title : '';
+              return { title, caseHash: title ? await sha256Hex(buildCaseSignature(title)) : '' };
+            }
+
             case MSG.GET_STATE:
+              if (!this._isRunActive()) {
+                this.caseList = caseList.visibleCaseList();
+                await this._loadQueue();
+              }
               if (this.runStatus === RUN_STATUS.IDLE) {
                 return this.refreshCurrentPageScan(false);
               }
-              return this.getPublicState();
+              await this._followCaseWindow();
+              {
+                // The page's progress card shows the same counts as the popup.
+                const snapshot = this.getPublicState();
+                this.overlay.update(snapshot);
+                return snapshot;
+              }
 
             case MSG.SCAN_CURRENT_PAGE:
               return this.refreshCurrentPageScan(Boolean(message.expandFolders));
@@ -2170,7 +7212,7 @@
               return this.scanAllPagesPreStart();
 
             case MSG.ACTIVATE_EVRAK_TAB:
-              await activateEvrakTab(document, null);
+              await activateEvrakTab();
               return this.refreshCurrentPageScan(false);
 
             case MSG.START_BATCH:
@@ -2179,7 +7221,10 @@
                 this.writeTarget = await this._resolveWriteTarget(message.writeTarget || '');
               }
               // Fire batch asynchronously and return initial running state immediately so popup never times out
-              this.startBatch(message.settings || null);
+              this.startBatch(message.settings || null, {
+                selection: Array.isArray(message.selection) ? message.selection : undefined,
+                onlyNew: Boolean(message.onlyNew)
+              });
               await sleep(60);
               return this.getPublicState();
 
@@ -2187,7 +7232,7 @@
               return this.pauseBatch();
 
             case MSG.RESUME_BATCH:
-              return this.resumeBatch();
+              return this.resumeBatch({ skipFailing: message.skipFailing === true });
 
             case MSG.CANCEL_SCAN:
               if (this.runStatus === RUN_STATUS.SCANNING && this.abortController) {
@@ -2201,6 +7246,9 @@
             case MSG.RESOLVE_NAMING:
               return this.resolveNamingChoice(message.choice);
 
+            case MSG.RESOLVE_PRECHECK:
+              return this.resolvePreCheck(String(message.choice || ''));
+
             case MSG.RETRY_FAILED:
               if (!this._isRunActive()) {
                 this.writeTarget = await this._resolveWriteTarget(this.writeTarget === 'sync' ? 'sync' : '');
@@ -2213,13 +7261,27 @@
               return this.updateSettings(message.settings);
 
             case MSG.CLEAR_CASE_HISTORY:
-              return this.clearCurrentCaseHistory();
+              return this.clearCurrentCaseHistory(String(message.caseHash || ''));
 
             case MSG.BUILD_SYNC_MANIFEST:
               return this.buildSyncManifest();
 
+            case MSG.BUILD_SELECTION_LIST:
+              return this.buildSelectionList();
+
             case MSG.FOLDER_SYNC_APPLIED:
-              return this.afterFolderSyncApplied();
+              return this.afterFolderSyncApplied(typeof message.folderKey === 'string' ? message.folderKey : '');
+
+            case MSG.GET_MERGE_JOB:
+              return this.getMergeJob();
+
+            case MSG.APPROVE_ARCHIVES:
+              return this.approveArchives(message.paths);
+
+            case MSG.DOWNLOAD_HISTORY_CHANGED:
+              // A downloaded file was deleted: counts and the start button follow (when idle).
+              this._forgetStale(message);
+              return this.refreshCurrentPageScan(false);
 
             case MSG.DOWNLOAD_EVENT:
               this._handleDownloadEvent(message.payload);
@@ -2237,6 +7299,23 @@
         return true; // keep sendResponse channel open
       });
     }
+  }
+
+  // How long other work stays refused after a step of a hearings run (the page sends the next one
+  // well before; it ends the lease itself when the run is over).
+  const HEARING_LEASE_MS = 3 * 60 * 1000;
+
+  // Messages refused while hearings are being queried: they would lead the page elsewhere.
+  const HEARING_BLOCKED = new Set([
+    MSG.READ_CASE_LIST, MSG.QUEUE_START, MSG.QUEUE_RESUME, MSG.QUEUE_RETRY, MSG.SCAN_ALL_PAGES, MSG.ACTIVATE_EVRAK_TAB,
+    MSG.START_BATCH, MSG.RESUME_BATCH, MSG.RETRY_FAILED, MSG.BUILD_SYNC_MANIFEST, MSG.BUILD_SELECTION_LIST, MSG.WATCH_CHECK, MSG.WATCH_OPEN_CASE,
+    MSG.OPEN_CASE_FOR_SYNC
+  ]);
+
+  /** Choices of the watch page (shared with the popup and the queue page). */
+  async function readWatchPrefs() {
+    const got = await chrome.storage.local.get(STORAGE_KEYS.WATCH_PREFS).catch(() => ({}));
+    return caseWatch.cleanPrefs(got && got[STORAGE_KEYS.WATCH_PREFS]);
   }
 
   ns.controller = new UyapContentController();

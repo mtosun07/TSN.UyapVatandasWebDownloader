@@ -1,0 +1,85 @@
+/* Dosya gizliliği: a page of the menu (ui/shell.css): hidden cases and hiding cases, a panel each. */
+
+.main {
+  max-width: 1120px;
+}
+
+.notice {
+  margin: 0 0 var(--s4);
+}
+
+/* The result of the last work, one line per case */
+#statusBox {
+  white-space: pre-line;
+}
+
+.panel-head {
+  align-items: flex-start;
+}
+
+.panel-head > div:first-child {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.head-note {
+  margin: 4px 0 0;
+  max-width: 80ch;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+.panel-head .toolbar {
+  flex: none;
+}
+
+.table-wrap {
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.rows-table {
+  font-size: var(--fs-sm);
+}
+
+.rows-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.empty-line {
+  margin: 0;
+  padding: var(--s4);
+}
+
+.foot-note {
+  flex: 1 1 420px;
+  margin: 0;
+  color: var(--ink-3);
+}
+
+.search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  border-bottom: 1px solid var(--line);
+}
+
+.search {
+  display: flex;
+  flex: 0 1 32rem;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--ink-3);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+}
+
+[hidden] {
+  display: none !important;
+}

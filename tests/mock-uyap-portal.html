@@ -79,9 +79,59 @@
     .evrak-action-buttons { display: flex; gap: 8px; justify-content: flex-end; }
     .btn { padding: 6px 12px; border-radius: 4px; border: 1px solid #cbd5e1; cursor: pointer; background: #f8fafc; }
     .btn-primary { background: #0284c7; color: #fff; border-color: #0284c7; }
+
+    /* portal=1: home page, left menu, query pages, result list and Bootstrap-like windows */
+    /* (the portal's evrak error dialog is a "bootbox modal" and keeps its own look) */
+    .modal:not(.bootbox) { display: none; position: fixed; inset: 0; overflow-y: auto; z-index: 1050; background: rgba(15,23,42,0.25); }
+    /* Bootstrap 3: a window fades in. In a tab reloaded while hidden Chrome's animation clock stands
+       still, so the window stays fully transparent until the tab is looked at. */
+    .modal.fade { opacity: 0; transition: opacity .15s linear; }
+    .modal.fade.in { opacity: 1; }
+    #portalShell { display: flex; gap: 16px; margin-bottom: 16px; }
+    #menuUL { list-style: none; padding: 8px; margin: 0; width: 220px; background: #1e293b; border-radius: 6px; }
+    #menuUL a { color: #e2e8f0; text-decoration: none; display: block; padding: 6px 8px; }
+    #menuUL .sub-menu { list-style: none; padding-left: 12px; }
+    #pageContent { flex: 1; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; min-height: 120px; }
+    .info-modal { position: fixed; inset: 40px 20%; background: #fff; border: 1px solid #94a3b8; border-radius: 8px; padding: 16px; z-index: 2000; box-shadow: 0 14px 32px rgba(0,0,0,0.25); }
+    #dosya_listesi_table td, #dosya_listesi_table th { border: 1px solid #ddd; padding: 3px 6px; font-size: 12px; }
   </style>
 </head>
 <body>
+  <div id="portalShell" style="display: none;">
+    <div class="pace pace-inactive" id="mockPace"></div>
+    <ul id="menuUL">
+      <li id="li_15360"><a id="a_15360" href="javascript:menuButtonClick(&quot;15360&quot;);">Sorgulama İşlemleri</a>
+        <ul class="sub-menu" id="sub_15360" style="display: none;">
+          <li id="li_12573"><a id="a_12573" class="menu-link" href="javascript:menuButtonClick(&quot;12573&quot;);">Dosya Sorgulama</a></li>
+          <li id="li_28934"><a id="a_28934" class="menu-link" href="javascript:menuButtonClick(&quot;28934&quot;);">Danıştay Dosya Sorgulama</a></li>
+          <li id="li_12577"><a id="a_12577" class="menu-link" href="javascript:menuButtonClick(&quot;12577&quot;);">Duruşma Sorgulama</a></li>
+        </ul>
+      </li>
+      <li id="li_30209"><a id="a_30209" href="javascript:menuButtonClick(&quot;30209&quot;);">UYAP İşlemlerim</a>
+        <ul class="sub-menu" id="sub_30209" style="display: none;">
+          <li id="li_15104"><a id="a_15104" class="menu-link" href="javascript:menuButtonClick(&quot;15104&quot;);">Dosya Gizleme</a></li>
+          <li id="li_21250"><a id="a_21250" class="menu-link" href="javascript:menuButtonClick(&quot;21250&quot;);">Dosya Gizliliği Kaldırma</a></li>
+        </ul>
+      </li>
+    </ul>
+    <div id="pageContent"></div>
+  </div>
+  <!-- As on the portal: the KVKK window keeps the "in" class while it is hidden. -->
+  <div id="kvk_acik_onay_metni_modal" class="modal fade bs-modal-lg in" role="dialog" aria-hidden="false" data-backdrop="static">
+    <div class="info-modal"><h4>KVKK Aydınlatma Metni</h4><label><input type="checkbox" id="mesajiOnayla"> Okudum</label>
+      <button type="button" class="btn" id="btnCloseTrialOk" data-dismiss="modal">Kapat</button></div>
+  </div>
+  <div class="modal fade bs-modal-lg" id="haberDuyuruModal" tabindex="-1" role="dialog" aria-hidden="true" style="display: none;">
+    <div class="info-modal">
+      <div class="modal-header"><button type="button" class="btn btn-xs red" id="btnClose" data-dismiss="modal">Kapat</button><h4 id="modalTitle">ÖRNEK DUYURU</h4></div>
+      <div class="modal-body"><p>Duyuru metni (test ortamı).</p></div>
+      <div class="modal-footer">
+        <button type="button" class="btn green" id="btnTekrarGosterme" data-dismiss="modal">Tekrar Gösterme</button>
+        <button type="button" class="btn red" id="btnHaberKapat" data-dismiss="modal">Kapat</button>
+      </div>
+    </div>
+  </div>
+  <div id="caseModalWrap">
   <div class="modal-dialog modal-lg" id="modal-dialog">
     <div class="modal-content modal-lg" id="modal-content">
       <div class="modal-header">
@@ -94,6 +144,9 @@
             <li id="li_dosya_ayrinti_bilgileri">
               <a href="#dosya_ayrinti_bilgileri_tab" id="linkInfoTab">Dosya Bilgileri</a>
             </li>
+            <li id="li_dosya_taraf_bilgileri" style="display: none;">
+              <a href="#dosya_taraf_bilgileri_tab" id="linkTarafTab">Taraf Bilgileri</a>
+            </li>
             <li id="li_dosya_evrak_bilgileri" class="active">
               <a href="#dosya_evrak_bilgileri_tab" id="linkEvrakTab">Evrak</a>
             </li>
@@ -105,6 +158,10 @@
           <div class="tab-content" id="dosya_goruntule_tab">
             <div class="tab-pane" id="dosya_ayrinti_bilgileri_tab">
               <p>Dava Türü: Örnek Alacak Davası (Test Ortamı)</p>
+            </div>
+
+            <div class="tab-pane" id="dosya_taraf_bilgileri_tab">
+              <div id="dosya_taraf_bilgileri_result"></div>
             </div>
 
             <div class="tab-pane active" id="dosya_evrak_bilgileri_tab">
@@ -121,6 +178,8 @@
     </div>
   </div>
 
+  </div>
+
   <div id="actionModalHost"></div>
 
   <script>
@@ -132,6 +191,18 @@
       const singlePage = params.get('singlePage') === '1';
       // Two different evrak (different evrak_id) with identical visible metadata, as they occur on the portal.
       const twinDoc = params.get('twin') === '1';
+      // rekey=1: like the portal, every drawing of the tree issues new evrak_id values (suffix _RK<n>);
+      // window.__mockRedraw() draws the tree again.
+      const rekeyOn = params.get('rekey') === '1';
+      let rekeySeq = 0;
+      const rk = (id) => (rekeyOn ? `${id}_RK${rekeySeq}` : id);
+      const unRk = (id) => String(id || '').replace(/_RK\d+$/, '');
+      // The same evrak listed in several places (as on the portal): a main document in its folder,
+      // an attachment of other documents and an entry of "Son 20 Evrak". shared=1 and shared=2 list
+      // the entries with the same date in a different order, as the portal does on each opening.
+      const sharedOrder = params.get('shared') || '';
+      // The tree is drawn late, without a loading indicator, after the Evrak tab opens: treeLate=<ms>.
+      let treeLateMs = Number.parseInt(params.get('treeLate') || '0', 10) || 0;
       // A court name long enough that the default layout exceeds the path limit.
       const COURT = params.get('longCourt') === '1'
         ? 'İstanbul Anadolu Cumhuriyet Başsavcılığı Bünyesindeki 12. Asliye Ticaret Mahkemesi (Deniz İhtisas Mahkemesi Sıfatıyla) Ek Görevli'
@@ -141,7 +212,151 @@
       // Session-timeout simulation: after N successful saves the portal answers Kaydet with a
       // 437-byte Hata.html until window.__uyapRelogin() is called (user logs in again).
       const sessionExpireAfter = Number.parseInt(params.get('sessionExpireAfter') || '0', 10) || 0;
+      // UYAP's error pages ("Hata.html"): the same page, only the "Hata Mesajı" text differs. The
+      // texts are the ones UYAP sent (session end; a document it could not give).
+      const uyapErrorPage = (message) => '\n\n\n\n\n\n<html>\n<head>\n<title>UYAP Internet Adli Bilgi Sistemi</title>\n</head>\n\n<body>\n<h1>Hata Oluştu</h1>\n' +
+        '<table width="100%" border="1">\n\n<tr>\n\t<a href="/">Ana Sayfa</a>\n\t<a href="/kill_session.uyap">Güvenli Çıkış</a>\n</tr>\n<tr valign="top">\n' +
+        `\t<td width="20%"><b>Hata Mesajı:</b></td>\n\t<td>\n\t\t\n\t\t\t${message}\n\t\t\n\t</td>\n</tr>\n<tr>\n\t\n</tr>\n\n</table>\n</body>\n\n</html>\n`;
+      // sessionError=403: the other text UYAP sent when the session was over.
+      const SESSION_ERROR_MESSAGE = params.get('sessionError') === '403'
+        ? 'http://avukatic.uyap.gov.tr/AVUKATWeb/exec returned Http.status:403 ***************Inner Throwable for tr.com.havelsan.uyap.system.comm.CommException:*************** none'
+        : 'Doğrulama hatası.Lütfen tekrar deneyiniz.';
+      const DOCUMENT_ERROR_MESSAGE = 'Birkaç defa denemenize ragmen sorun devam ediyorsa TC Kimlik ve telefon numaranız, yapılan isleme ait ekran görüntüsü ve girilen tum bilgilerin detayları ile birlikte vatandas@adalet.gov.tr ye mail gonderebilirsiniz. ';
+      // docError=<evrak_id>,...: UYAP cannot give these documents (e.g. a broken e-Yazışma package)
+      // and answers with its error page, while the session stays open.
+      const docErrorIds = new Set(String(params.get('docError') || '').split(',').filter(Boolean));
+      // storeError=<evrak_id>:<n>,...: the first n requests of the document are answered with UYAP's
+      // document store error page (DSSReadException), the next ones with the document.
+      const storeErrors = new Map(String(params.get('storeError') || '').split(',').filter(Boolean).map((p) => [p.split(':')[0], Number(p.split(':')[1]) || 1]));
+      const STORE_ERROR_MESSAGE = 'Döküman saklama sistemine ulaşırken hata oluştu: tr.com.havelsan.uyap.system.dss.DSSReadException: Belge alma isleminde hata olustu. pid:96 3 ICM9 ÖRNEK 24 1132';
+      if (params.get('storeWaitMs')) document.documentElement.setAttribute('data-katip-test-depo-ms', params.get('storeWaitMs'));
       let successfulSaves = 0;
+      // Documents sent without an extension, as some are on the portal: noExt=<evrak_id>:<xls|xlsx|bin>,...
+      // The portal names them "evrak_<no>" and sends them as application/octet-stream. The bytes are the
+      // synthetic samples of tests/synthetic-files.mjs (kept equal by a unit test).
+      const NO_EXT_SAMPLES = {
+        xls: '0M8R4KGxGuEAAAAAAAAAAAAAAAAAAAAAPgADAP7/CQAGAAAAAAAAAAAAAAABAAAAAQAAAAAAAAAAEAAA/v///wAAAAD+////AAAAAAAAAAD////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////9/////v///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////1IAbwBvAHQAIABFAG4AdAByAHkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWAAUA//////////8BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/v///wAAAAAAAAAABQBTAHUAbQBtAGEAcgB5AEkAbgBmAG8AcgBtAGEAdABpAG8AbgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACgAAgD/////AgAAAP////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD+////AAAAAAAAAABXAG8AcgBrAGIAbwBvAGsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEgACAP////8DAAAA/////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP7///8AAAAAAAAAAAUARABvAGMAdQBtAGUAbgB0AFMAdQBtAG0AYQByAHkASQBuAGYAbwByAG0AYQB0AGkAbwBuAAAAAAAAAAAAAAA4AAIA////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/v///wAAAAAAAAAA',
+        xlsx: 'UEsDBAAAAAgAAAAAAAAAAAAAAQAAAAEAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbHhQSwMEAAAACAAAAAAAAAAAAAABAAAAAQAAAAsAAABfcmVscy8ucmVsc3hQSwMEAAAACAAAAAAAAAAAAAABAAAAAQAAAA8AAAB4bC93b3JrYm9vay54bWx4UEsDBAAAAAgAAAAAAAAAAAAAAQAAAAEAAAAYAAAAeGwvd29ya3NoZWV0cy9zaGVldDEueG1seFBLAQIAAAAAAAgAAAAAAAAAAAAAAQAAAAEAAAATAAAAAAAAAAAAAAAAAAAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAgAAAAAACAAAAAAAAAAAAAABAAAAAQAAAAsAAAAAAAAAAAAAAAAAMgAAAF9yZWxzLy5yZWxzUEsBAgAAAAAACAAAAAAAAAAAAAABAAAAAQAAAA8AAAAAAAAAAAAAAAAAXAAAAHhsL3dvcmtib29rLnhtbFBLAQIAAAAAAAgAAAAAAAAAAAAAAQAAAAEAAAAYAAAAAAAAAAAAAAAAAIoAAAB4bC93b3Jrc2hlZXRzL3NoZWV0MS54bWxQSwUGAAAAAAQABAD9AAAAwQAAAAAA',
+        bin: 'ABM3AEKZAAECAwQF'
+      };
+      const noExtDocs = new Map(String(params.get('noExt') || '').split(',').filter(Boolean).map((pair) => pair.split(':')));
+      // UYAP documents (UDF): udfDoc=<evrak_id>:<udf|zip>,... sends the synthetic UDF of
+      // tests/synthetic-files.mjs (invented content) as "evrak_<no>.udf", or as "evrak_<no>.zip"
+      // (a UYAP document sent under ".zip"; its content is still a UDF).
+      const UDF_SAMPLES = {
+        udf: 'UEsDBBQAAAgAAAAAAAAvjObF2AAAANgAAAAWAAAAZG9jdW1lbnRwcm9wZXJ0aWVzLnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04Ij8+CjwhRE9DVFlQRSBwcm9wZXJ0aWVzIFNZU1RFTSAiaHR0cDovL2phdmEuc3VuLmNvbS9kdGQvcHJvcGVydGllcy5kdGQiPgo8cHJvcGVydGllcz4KPGVudHJ5IGtleT0idXlhcGRvZ3J1bGFtYWtvZHUiPlRzdEtvZDEyPC9lbnRyeT4KPGVudHJ5IGtleT0idXlhcHNpY2lsIj4wPC9lbnRyeT4KPC9wcm9wZXJ0aWVzPlBLAwQUAAAIAAAAAAAA+LfASbERAACxEQAACwAAAGNvbnRlbnQueG1sPD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiID8+IAoKPHRlbXBsYXRlIGZvcm1hdF9pZD0iMS44IiA+Cjxjb250ZW50PjwhW0NEQVRBW1QuQy4gw5ZSTkVLIDEuIEFTTMSwWUUgSFVLVUsgTUFIS0VNRVPEsAlFc2FzIE5vOiAyMDI0Lzk5OSBFc2FzClQuQy4Kw5ZSTkVLIDEuIEFTTMSwWUUgSFVLVUsgTUFIS0VNRVPEsApUQVLEsEgJOiB0YXJpaApCdSBwYXJhZ3JhZiwgc2F0xLFyIGvEsXJtYSB2ZSBpa2kgeWFuYSB5YXNsYW1hIGRhdnJhbsSxxZ/EsW7EsW4gZGVuZXRsZW5tZXNpIGnDp2luIHlhesSxbG3EscWfIMO2cm5layBiaXIgbWV0aW5kaXI7IGnDp2luZGUgaGnDp2JpciBracWfaSwga3VydW0geWEgZGEgZ2Vyw6dlayBkYXZhIGJpbGdpc2kgYnVsdW5tYXouIFTDvHJrw6dlIGthcmFrdGVybGVyICjDpywgxJ8sIMSxLCDEsCwgw7YsIMWfLCDDvCkgZG/En3J1IGfDtnLDvG5tZWxpZGlyLiBCdSBwYXJhZ3JhZiwgc2F0xLFyIGvEsXJtYSB2ZSBpa2kgeWFuYSB5YXNsYW1hIGRhdnJhbsSxxZ/EsW7EsW4gZGVuZXRsZW5tZXNpIGnDp2luIHlhesSxbG3EscWfIMO2cm5layBiaXIgbWV0aW5kaXI7IGnDp2luZGUgaGnDp2JpciBracWfaSwga3VydW0geWEgZGEgZ2Vyw6dlayBkYXZhIGJpbGdpc2kgYnVsdW5tYXouIFTDvHJrw6dlIGthcmFrdGVybGVyICjDpywgxJ8sIMSxLCDEsCwgw7YsIMWfLCDDvCkgZG/En3J1IGfDtnLDvG5tZWxpZGlyLiBCdSBwYXJhZ3JhZiwgc2F0xLFyIGvEsXJtYSB2ZSBpa2kgeWFuYSB5YXNsYW1hIGRhdnJhbsSxxZ/EsW7EsW4gZGVuZXRsZW5tZXNpIGnDp2luIHlhesSxbG3EscWfIMO2cm5layBiaXIgbWV0aW5kaXI7IGnDp2luZGUgaGnDp2JpciBracWfaSwga3VydW0geWEgZGEgZ2Vyw6dlayBkYXZhIGJpbGdpc2kgYnVsdW5tYXouIFTDvHJrw6dlIGthcmFrdGVybGVyICjDpywgxJ8sIMSxLCDEsCwgw7YsIMWfLCDDvCkgZG/En3J1IGfDtnLDvG5tZWxpZGlyLiAKQmlyaW5jaSBtYWRkZQpCaXJpbmNpIGFsdCBtYWRkZQrEsGtpbmNpIGFsdCBtYWRkZQrDnMOnw7xuY8O8IGFsdCBtYWRkZQpEw7ZyZMO8bmPDvCBhbHQgbWFkZGUKxLBraW5jaSBtYWRkZQrEsMWfYXJldGxpIHNhdMSxcgpaYWLEsXQga8OidGliaQogwrgKSMOia2ltCsSwa2luY2kgc2F5ZmFuxLFuIG1ldG5pLgoKXV0+PC9jb250ZW50Pjxwcm9wZXJ0aWVzPjxwYWdlRm9ybWF0IG1lZGlhU2l6ZU5hbWU9IjEiIGxlZnRNYXJnaW49IjQyLjUiIHJpZ2h0TWFyZ2luPSI0Mi41IiB0b3BNYXJnaW49IjQyLjUiIGJvdHRvbU1hcmdpbj0iNDIuNSIgcGFwZXJPcmllbnRhdGlvbj0iMSIgaGVhZGVyRk9mZnNldD0iMjAuMCIgZm9vdGVyRk9mZnNldD0iMjAuMCIgLz48L3Byb3BlcnRpZXM+CjxlbGVtZW50cyByZXNvbHZlcj0iaHZsLWRlZmF1bHQiPgo8aGVhZGVyIHN0YXJ0UGFnZT0iMiI+PHBhcmFncmFwaCBUYWJTZXQ9IjMwMC4wOjA6MCI+PGNvbnRlbnQgYm9sZD0idHJ1ZSIgc2l6ZT0iMTEiIHN0YXJ0T2Zmc2V0PSIwIiBsZW5ndGg9IjM2IiAvPjxjb250ZW50IHNpemU9IjExIiBzdGFydE9mZnNldD0iMzYiIGxlbmd0aD0iMjQiIC8+PC9wYXJhZ3JhcGg+PC9oZWFkZXI+CjxwYXJhZ3JhcGggQWxpZ25tZW50PSIxIj48Y29udGVudCBib2xkPSJ0cnVlIiBzdGFydE9mZnNldD0iNjAiIGxlbmd0aD0iNSIgLz48L3BhcmFncmFwaD4KPHBhcmFncmFwaCBBbGlnbm1lbnQ9IjEiPjxjb250ZW50IGJvbGQ9InRydWUiIHN0YXJ0T2Zmc2V0PSI2NSIgbGVuZ3RoPSIzMiIgLz48L3BhcmFncmFwaD4KPHBhcmFncmFwaD48Y29udGVudCBib2xkPSJ0cnVlIiB1bmRlcmxpbmU9InRydWUiIHN0YXJ0T2Zmc2V0PSI5NyIgbGVuZ3RoPSI4IiAvPjxmaWVsZCBmaWVsZE5hbWU9InRhcmloIiBmaWVsZFR5cGU9IjEiIGlzTGlzdD0iZmFsc2UiIHN0YXJ0T2Zmc2V0PSIxMDUiIGxlbmd0aD0iNSIgLz48Y29udGVudCBzdGFydE9mZnNldD0iMTEwIiBsZW5ndGg9IjEiIC8+PC9wYXJhZ3JhcGg+CjxwYXJhZ3JhcGggQWxpZ25tZW50PSIzIiBGaXJzdExpbmVJbmRlbnQ9IjM1LjQzNzUiPjxjb250ZW50IHN0YXJ0T2Zmc2V0PSIxMTEiIGxlbmd0aD0iNjg1IiAvPjwvcGFyYWdyYXBoPgo8cGFyYWdyYXBoIE51bWJlcmVkPSJ0cnVlIiBMaXN0SWQ9IjEiIExpc3RMZXZlbD0iMSIgTnVtYmVyVHlwZT0iTlVNQkVSX1RZUEVfTlVNQkVSX1BBUkFOVEhFU0VfMiIgTGVmdEluZGVudD0iMjUuMCI+PGNvbnRlbnQgc3RhcnRPZmZzZXQ9Ijc5NiIgbGVuZ3RoPSIxNCIgLz48L3BhcmFncmFwaD4KPHBhcmFncmFwaCBOdW1iZXJlZD0idHJ1ZSIgTGlzdElkPSIxIiBMaXN0TGV2ZWw9IjIiIE51bWJlclR5cGU9Ik5VTUJFUl9UWVBFX05VTUJFUl9QQVJBTlRIRVNFXzIiIExlZnRJbmRlbnQ9IjUwLjAiPjxjb250ZW50IHN0YXJ0T2Zmc2V0PSI4MTAiIGxlbmd0aD0iMTgiIC8+PC9wYXJhZ3JhcGg+CjxwYXJhZ3JhcGggTnVtYmVyZWQ9InRydWUiIExpc3RJZD0iMSIgTGlzdExldmVsPSIyIiBOdW1iZXJUeXBlPSJOVU1CRVJfVFlQRV9OVU1CRVJfUEFSQU5USEVTRV8yIiBMZWZ0SW5kZW50PSI1MC4wIj48Y29udGVudCBzdGFydE9mZnNldD0iODI4IiBsZW5ndGg9IjE3IiAvPjwvcGFyYWdyYXBoPgo8cGFyYWdyYXBoIE51bWJlcmVkPSJ0cnVlIiBMaXN0SWQ9IjEiIExpc3RMZXZlbD0iMiIgTnVtYmVyVHlwZT0iTlVNQkVSX1RZUEVfTlVNQkVSX1BBUkFOVEhFU0VfMiIgTGVmdEluZGVudD0iNTAuMCI+PGNvbnRlbnQgc3RhcnRPZmZzZXQ9Ijg0NSIgbGVuZ3RoPSIxNyIgLz48L3BhcmFncmFwaD4KPHBhcmFncmFwaCBOdW1iZXJlZD0idHJ1ZSIgTGlzdElkPSIxIiBMaXN0TGV2ZWw9IjIiIE51bWJlclR5cGU9Ik5VTUJFUl9UWVBFX05VTUJFUl9QQVJBTlRIRVNFXzIiIExlZnRJbmRlbnQ9IjUwLjAiPjxjb250ZW50IHN0YXJ0T2Zmc2V0PSI4NjIiIGxlbmd0aD0iMTkiIC8+PC9wYXJhZ3JhcGg+CjxwYXJhZ3JhcGggTnVtYmVyZWQ9InRydWUiIExpc3RJZD0iMSIgTGlzdExldmVsPSIxIiBOdW1iZXJUeXBlPSJOVU1CRVJfVFlQRV9OVU1CRVJfUEFSQU5USEVTRV8yIiBMZWZ0SW5kZW50PSIyNS4wIj48Y29udGVudCBzdGFydE9mZnNldD0iODgxIiBsZW5ndGg9IjEzIiAvPjwvcGFyYWdyYXBoPgo8cGFyYWdyYXBoIEJ1bGxldGVkPSJ0cnVlIiBMaXN0SWQ9IjIiIExpc3RMZXZlbD0iMSIgQnVsbGV0VHlwZT0iQlVMTEVUX1RZUEVfRUxMSVBTRSIgTGVmdEluZGVudD0iMjUuMCI+PGNvbnRlbnQgc3RhcnRPZmZzZXQ9Ijg5NCIgbGVuZ3RoPSIxNSIgLz48L3BhcmFncmFwaD4KPHRhYmxlIGJvcmRlcj0iYm9yZGVyQ2VsbCI+PHJvdyBoZWlnaHQ9IjAuMCI+PGNlbGw+PHBhcmFncmFwaCBBbGlnbm1lbnQ9IjEiIExlZnRJbmRlbnQ9IjMuMCIgUmlnaHRJbmRlbnQ9IjEuMCI+PGNvbnRlbnQgc3RhcnRPZmZzZXQ9IjkwOSIgbGVuZ3RoPSIxMyIgLz48L3BhcmFncmFwaD4KPHBhcmFncmFwaCBBbGlnbm1lbnQ9IjEiPjxjb250ZW50IHN0YXJ0T2Zmc2V0PSI5MjIiIGxlbmd0aD0iMSIgLz48aW1hZ2Ugd2lkdGg9IjY1LjAiIGhlaWdodD0iMzAuMCIgaW1hZ2VEYXRhPSJpVkJPUncwS0dnb0FBQUFOU1VoRVVnQUFBQUVBQUFBQkNBQUFBQUE2ZnB0VkFBQUFDa2xFUVZSNG5HTm9BQUFBZ2dDQjNROHlaZ0FBQUFCSlJVNUVya0pnZ2c9PSIgc3RhcnRPZmZzZXQ9IjkyMyIgbGVuZ3RoPSIxIiAvPjxjb250ZW50IHN0YXJ0T2Zmc2V0PSI5MjQiIGxlbmd0aD0iMSIgLz48L3BhcmFncmFwaD48L2NlbGw+PGNlbGw+PHBhcmFncmFwaCBBbGlnbm1lbnQ9IjEiIExlZnRJbmRlbnQ9IjMuMCIgUmlnaHRJbmRlbnQ9IjEuMCI+PGNvbnRlbnQgc3RhcnRPZmZzZXQ9IjkyNSIgbGVuZ3RoPSI2IiAvPjwvcGFyYWdyYXBoPjwvY2VsbD48L3Jvdz48L3RhYmxlPgo8cGFnZS1icmVhayAvPgo8cGFyYWdyYXBoIEFsaWdubWVudD0iMCI+PGNvbnRlbnQgc3RhcnRPZmZzZXQ9IjkzMSIgbGVuZ3RoPSIyMyIgLz48L3BhcmFncmFwaD4KPGZvb3RlciBwYWdlTnVtYmVyLXNwZWM9IkJTUDMyXzIxMjAiIHBhZ2VOdW1iZXItc2VwZXJhdG9yPSIvIiBwYWdlTnVtYmVyLWZvcmVTdHI9IlNheWZhICIgcGFnZU51bWJlci1mb250RmFjZT0iQXJpYWwiIHBhZ2VOdW1iZXItZm9udFNpemU9IjExIj48cGFyYWdyYXBoPjxjb250ZW50IHN0YXJ0T2Zmc2V0PSI5NTQiIGxlbmd0aD0iMSIgLz48L3BhcmFncmFwaD48L2Zvb3Rlcj4KPC9lbGVtZW50cz4KPHN0eWxlcz48c3R5bGUgbmFtZT0iZGVmYXVsdCIgZGVzY3JpcHRpb249Ikdlw6dlcmxpIiBmYW1pbHk9IkRpYWxvZyIgc2l6ZT0iMTIiIGJvbGQ9ImZhbHNlIiBpdGFsaWM9ImZhbHNlIiBmb3JlZ3JvdW5kPSItMTM0MjE3NzMiIC8+PHN0eWxlIG5hbWU9Imh2bC1kZWZhdWx0IiBmYW1pbHk9IlRpbWVzIE5ldyBSb21hbiIgc2l6ZT0iMTIiIGRlc2NyaXB0aW9uPSJHw7Z2ZGUiIC8+PC9zdHlsZXM+PGRhdGE+PHRhcmloPjAxLzAyLzIwMjY8L3RhcmloPjx0YXJpaD4wMy8wNC8yMDI2PC90YXJpaD48L2RhdGE+PHdlYklEIGlkPSJBQkNERUZHICAtICBISUpLTE1OICAtICBPUFFSU1RVICAtICBWV1hZWjA9IiAvPgo8L3RlbXBsYXRlPgpQSwMEFAAACAAAAAAAAB8j3B8EAAAABAAAAAgAAABzaWduLnNnbjCABglQSwECFAAUAAAIAAAAAAAAL4zmxdgAAADYAAAAFgAAAAAAAAAAAAAAAAAAAAAAZG9jdW1lbnRwcm9wZXJ0aWVzLnhtbFBLAQIUABQAAAgAAAAAAAD4t8BJsREAALERAAALAAAAAAAAAAAAAAAAAAwBAABjb250ZW50LnhtbFBLAQIUABQAAAgAAAAAAAAfI9wfBAAAAAQAAAAIAAAAAAAAAAAAAAAAAOYSAABzaWduLnNnblBLBQYAAAAAAwADALMAAAAQEwAAAAA='
+      };
+      const udfDocs = new Map(String(params.get('udfDoc') || '').split(',').filter(Boolean).map((pair) => pair.split(':')));
+      // Other file types (invented content, tests/synthetic-files.mjs): fileDoc=<evrak_id>:<type>,...
+      //   tif    a scanned document of two pages (CCITT G4 in strips, uncompressed)
+      //   sheet  an Excel workbook that can be read, as "evrak_<no>.xlsx"
+      //   html   an HTML document with nested layout tables
+      //   eyp    an e-Yazışma package (covering letter, one attachment, metadata, signature)
+      //   uyap   a UYAP evrak paketi, as "evrak_<no>.zip": ana_evrak.pdf, "(Ek 1)(1)_….eyp", "(ek evrak 2)….html.html"
+      const FILE_SAMPLES = {
+        tif: 'SUkqADIAAAAvf+Avf+Avf+AACAAAAAsAAAAOAAAAAwAAAAMAAAADAAAAyAAAAAEAAAAMAAABBAABAAAACAAAAAEBBAABAAAADAAAAAIBAwABAAAAAQAAAAMBAwABAAAABAAAAAYBAwABAAAAAAAAABEBBAADAAAAEgAAABUBAwABAAAAAQAAABYBBAABAAAABAAAABcBBAADAAAAHgAAABoBBQABAAAAKgAAABsBBQABAAAAKgAAACgBAwABAAAAAgAAANwAAADHx8fHx8fHx8fHx8fIAAAAAQAAAAwAAAEEAAEAAAAIAAAAAQEEAAEAAAAMAAAAAgEDAAEAAAABAAAAAwEDAAEAAAABAAAABgEDAAEAAAABAAAAEQEEAAEAAADIAAAAFQEDAAEAAAABAAAAFgEEAAEAAAAMAAAAFwEEAAEAAAAMAAAAGgEFAAEAAADUAAAAGwEFAAEAAADUAAAAKAEDAAEAAAACAAAAAAAAAA==',
+        sheet: 'UEsDBBQAAAgAAAAAAADFLx19LgIAAC4CAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04IiBzdGFuZGFsb25lPSJ5ZXMiPz4KPFR5cGVzIHhtbG5zPSJodHRwOi8vc2NoZW1hcy5vcGVueG1sZm9ybWF0cy5vcmcvcGFja2FnZS8yMDA2L2NvbnRlbnQtdHlwZXMiPjxEZWZhdWx0IEV4dGVuc2lvbj0icmVscyIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1wYWNrYWdlLnJlbGF0aW9uc2hpcHMreG1sIi8+PERlZmF1bHQgRXh0ZW5zaW9uPSJ4bWwiIENvbnRlbnRUeXBlPSJhcHBsaWNhdGlvbi94bWwiLz48T3ZlcnJpZGUgUGFydE5hbWU9Ii94bC93b3JrYm9vay54bWwiIENvbnRlbnRUeXBlPSJhcHBsaWNhdGlvbi92bmQub3BlbnhtbGZvcm1hdHMtb2ZmaWNlZG9jdW1lbnQuc3ByZWFkc2hlZXRtbC5zaGVldC5tYWluK3htbCIvPjxPdmVycmlkZSBQYXJ0TmFtZT0iL3hsL3dvcmtzaGVldHMvc2hlZXQxLnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC5zcHJlYWRzaGVldG1sLndvcmtzaGVldCt4bWwiLz48L1R5cGVzPlBLAwQUAAAIAAAAAAAABlnHgigBAAAoAQAACwAAAF9yZWxzLy5yZWxzPD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9InllcyI/Pgo8UmVsYXRpb25zaGlwcyB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3BhY2thZ2UvMjAwNi9yZWxhdGlvbnNoaXBzIj48UmVsYXRpb25zaGlwIElkPSJySWQxIiBUeXBlPSJodHRwOi8vc2NoZW1hcy5vcGVueG1sZm9ybWF0cy5vcmcvb2ZmaWNlRG9jdW1lbnQvMjAwNi9yZWxhdGlvbnNoaXBzL29mZmljZURvY3VtZW50IiBUYXJnZXQ9InhsL3dvcmtib29rLnhtbCIvPjwvUmVsYXRpb25zaGlwcz5QSwMEFAAACAAAAAAAADoq4o0gAQAAIAEAAA8AAAB4bC93b3JrYm9vay54bWw8P3htbCB2ZXJzaW9uPSIxLjAiIGVuY29kaW5nPSJVVEYtOCIgc3RhbmRhbG9uZT0ieWVzIj8+Cjx3b3JrYm9vayB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3NwcmVhZHNoZWV0bWwvMjAwNi9tYWluIiB4bWxuczpyPSJodHRwOi8vc2NoZW1hcy5vcGVueG1sZm9ybWF0cy5vcmcvb2ZmaWNlRG9jdW1lbnQvMjAwNi9yZWxhdGlvbnNoaXBzIj48c2hlZXRzPjxzaGVldCBuYW1lPSJIYXJla2V0bGVyIiBzaGVldElkPSIxIiByOmlkPSJySWQxIi8+PC9zaGVldHM+PC93b3JrYm9vaz5QSwMEFAAACAAAAAAAAJpvPHwpAQAAKQEAABoAAAB4bC9fcmVscy93b3JrYm9vay54bWwucmVsczw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04IiBzdGFuZGFsb25lPSJ5ZXMiPz4KPFJlbGF0aW9uc2hpcHMgeG1sbnM9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy9wYWNrYWdlLzIwMDYvcmVsYXRpb25zaGlwcyI+PFJlbGF0aW9uc2hpcCBJZD0icklkMSIgVHlwZT0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL29mZmljZURvY3VtZW50LzIwMDYvcmVsYXRpb25zaGlwcy93b3Jrc2hlZXQiIFRhcmdldD0id29ya3NoZWV0cy9zaGVldDEueG1sIi8+PC9SZWxhdGlvbnNoaXBzPlBLAwQUAAAIAAAAAAAA0++MQBwDAAAcAwAAGAAAAHhsL3dvcmtzaGVldHMvc2hlZXQxLnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04IiBzdGFuZGFsb25lPSJ5ZXMiPz4KPHdvcmtzaGVldCB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3NwcmVhZHNoZWV0bWwvMjAwNi9tYWluIj48c2hlZXREYXRhPjxyb3cgcj0iMSI+PGMgcj0iQTEiIHQ9ImlubGluZVN0ciI+PGlzPjx0Pkhlc2FwIGhhcmVrZXRsZXJpICjDtnJuZWspPC90PjwvaXM+PC9jPjwvcm93Pjxyb3cgcj0iMiI+PGMgcj0iQTIiIHQ9ImlubGluZVN0ciI+PGlzPjx0PlRhcmloPC90PjwvaXM+PC9jPjxjIHI9IkIyIiB0PSJpbmxpbmVTdHIiPjxpcz48dD5Bw6fEsWtsYW1hPC90PjwvaXM+PC9jPjxjIHI9IkMyIiB0PSJpbmxpbmVTdHIiPjxpcz48dD5UdXRhcjwvdD48L2lzPjwvYz48L3Jvdz48cm93IHI9IjMiPjxjIHI9IkEzIiB0PSJpbmxpbmVTdHIiPjxpcz48dD4wMS4wMi4yMDI2PC90PjwvaXM+PC9jPjxjIHI9IkIzIiB0PSJpbmxpbmVTdHIiPjxpcz48dD7DlnJuZWsgacWfbGVtIMSwPC90PjwvaXM+PC9jPjxjIHI9IkMzIj48dj4xMjUwLjU8L3Y+PC9jPjwvcm93Pjxyb3cgcj0iNCI+PGMgcj0iQTQiIHQ9ImlubGluZVN0ciI+PGlzPjx0PjAyLjAyLjIwMjY8L3Q+PC9pcz48L2M+PGMgcj0iQjQiIHQ9ImlubGluZVN0ciI+PGlzPjx0PsOWcm5layBpxZ9sZW0gxZ48L3Q+PC9pcz48L2M+PGMgcj0iQzQiPjx2Pi03NTwvdj48L2M+PC9yb3c+PC9zaGVldERhdGE+PG1lcmdlQ2VsbHMgY291bnQ9IjEiPjxtZXJnZUNlbGwgcmVmPSJBMTpDMSIvPjwvbWVyZ2VDZWxscz48L3dvcmtzaGVldD5QSwECFAAUAAAIAAAAAAAAxS8dfS4CAAAuAgAAEwAAAAAAAAAAAAAAAAAAAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLAQIUABQAAAgAAAAAAAAGWceCKAEAACgBAAALAAAAAAAAAAAAAAAAAF8CAABfcmVscy8ucmVsc1BLAQIUABQAAAgAAAAAAAA6KuKNIAEAACABAAAPAAAAAAAAAAAAAAAAALADAAB4bC93b3JrYm9vay54bWxQSwECFAAUAAAIAAAAAAAAmm88fCkBAAApAQAAGgAAAAAAAAAAAAAAAAD9BAAAeGwvX3JlbHMvd29ya2Jvb2sueG1sLnJlbHNQSwECFAAUAAAIAAAAAAAA0++MQBwDAAAcAwAAGAAAAAAAAAAAAAAAAABeBgAAeGwvd29ya3NoZWV0cy9zaGVldDEueG1sUEsFBgAAAAAFAAUARQEAALAJAAAAAA==',
+        html: 'PGh0bWw+PGhlYWQ+PG1ldGEgY2hhcnNldD0idXRmLTgiPjx0aXRsZT7DlnJuZWsgbWFrYnV6PC90aXRsZT48c2NyaXB0PmRvY3VtZW50LnRpdGxlID0gIsOnYWzEscWfdMSxIjs8L3NjcmlwdD48L2hlYWQ+PGJvZHk+PHRhYmxlIHdpZHRoPSIxMDAlIj48dHI+PHRkPjx0YWJsZT48dHI+PHRkPjxiPsOWUk5FSyBNQUtCVVo8L2I+PC90ZD48L3RyPjx0cj48dGQ+TWFrYnV6IG5vPC90ZD48dGQ+MDAwMDwvdGQ+PC90cj48L3RhYmxlPjwvdGQ+PC90cj48dHI+PHRkPjxwPkJ1IG1ha2J1eiBkZW5lbWUgacOnaW5kaXI7IGdlcsOnZWsgYmlyIGnFn2xlbWkgZ8O2c3Rlcm1lei48L3A+PC90ZD48L3RyPjwvdGFibGU+PC9ib2R5PjwvaHRtbD4=',
+        eyp: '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',
+        uyap: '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'
+      };
+      const FILE_SAMPLE_EXT = { sheet: 'xlsx', uyap: 'zip' };
+      const fileDocs = new Map(String(params.get('fileDoc') || '').split(',').filter(Boolean).map((pair) => pair.split(':')));
+      // Archives (invented content): archiveDoc=<evrak_id>:<mixed|repeat|text>,... sends "evrak_<no>.zip":
+      //   mixed   a text file (goes into a PDF) and a file of unknown type named "video.mp4" (cannot)
+      //   repeat  the files this page has already sent for the same document (its main document and
+      //           its other attachments), byte for byte: an archive that only repeats them
+      const archiveDocs = new Map(String(params.get('archiveDoc') || '').split(',').filter(Boolean).map((pair) => pair.split(':')));
+      const servedBytes = new Map(); // evrak_id → bytes sent (for "repeat")
+      const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        return c >>> 0;
+      });
+      const crc32 = (u8) => {
+        let c = 0xffffffff;
+        for (const b of u8) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      // A ZIP of stored (uncompressed) entries.
+      function storedZip(entries) {
+        const enc = new TextEncoder();
+        const chunks = [];
+        const central = [];
+        let offset = 0;
+        const u16 = (v) => [v & 0xff, (v >>> 8) & 0xff];
+        const u32 = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+        for (const [name, data] of entries) {
+          const nameBytes = enc.encode(name);
+          const crc = crc32(data);
+          const local = new Uint8Array([...u32(0x04034b50), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nameBytes.length), ...u16(0)]);
+          chunks.push(local, nameBytes, data);
+          central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nameBytes.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset)]), nameBytes);
+          offset += local.length + nameBytes.length + data.length;
+        }
+        const centralSize = central.reduce((n, c) => n + c.length, 0);
+        const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(entries.length), ...u16(entries.length), ...u32(centralSize), ...u32(offset), ...u16(0)]);
+        return new Blob([...chunks, ...central, end], { type: 'application/zip' });
+      }
+      function archiveBlob(kind, evrakId) {
+        if (kind === 'mixed') {
+          return storedZip([
+            ['dilekce-metni.txt', new TextEncoder().encode('Örnek dilekçe metni (deneme içeriği).')],
+            ['video.mp4', new Uint8Array([0x00, 0x13, 0x37, 0x00, 0x42, 0x99, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05])]
+          ]);
+        }
+        // "text": everything in it can be turned into PDF.
+        if (kind === 'text') return storedZip([['dilekce-metni.txt', new TextEncoder().encode('Örnek dilekçe metni (deneme içeriği).')]]);
+        // "repeat": the main document and the other attachments of the same document, as sent.
+        const m = /^MOCK_ATT_(P\d+_\d+)_\d+$/.exec(evrakId);
+        const family = m ? [`MOCK_DOC_${m[1]}`, ...[1, 2, 3, 4, 5].map((i) => `MOCK_ATT_${m[1]}_${i}`)] : [];
+        const entries = family.filter((id) => id !== evrakId && servedBytes.has(id) && !archiveDocs.has(id)).map((id, i) => [`belge-${i + 1}.pdf`, servedBytes.get(id)]);
+        return storedZip(entries);
+      }
+      // Real HTML documents can be a few hundred bytes (a KEP İletisi notice of 571 bytes has been
+      // seen): smallHtml=<evrak_id>,... sends such a document (invented text) as "evrak_<no>.html".
+      const smallHtmlDocs = new Set(String(params.get('smallHtml') || '').split(',').filter(Boolean));
+      const SMALL_HTML_DOC = "<html ><meta http-equiv='Content-Type' content='text/html; charset=utf-8' /><body>" +
+        "<div style='padding-left:100px'><div class=\"REM\">KEP İletisi:<br>2026-01-01T10:00:00+0300 tarihinde " +
+        "ornek@hs01.kep.tr kullanıcısı tarafından gönderilen <span>&lt;ornek-ileti@hs01.kep.tr&gt;</span> numaralı " +
+        've "Örnek yanıt" konulu ileti ekte yer almaktadır.<br></div></div></body></html>';
+      // Global evrak no: every evrak has one number (the same wherever it is listed). UYAP writes the
+      // number of a main document in the "ana_evrak_id" attribute of its attachments and names a
+      // saved document "evrak_<no>.<uzantı>". plainNames=1: the portal sends names without a number.
+      const plainNames = params.get('plainNames') === '1';
+      const SAME_EVRAK = { MOCK_REC_310: 'MOCK_TRANSIENT_ERR' };
+      // sameDoc=1: three "Kapalı E-Tebliğ Mazbatası" entries of the same day, name and type, each
+      // with its own birim evrak no and its own document.
+      const sameDocOn = params.get('sameDoc') === '1';
+      // dblclick=1: as on the real portal, a double click on a document downloads exactly that
+      // document ($('.file').dblclick(… downloadDoc($(this).attr('evrak_id') …))).
+      const dblclickOn = params.get('dblclick') === '1';
+      // askMulti=1: as Chrome does before a page's second download without a press, a document asked by
+      // double click after the first one waits until __allowMulti() (“İzin ver”), then begins.
+      let askMulti = params.get('askMulti') === '1';
+      let askedFirst = false;
+      let askWaiting = null;
+      window.__allowMulti = () => { askMulti = false; if (askWaiting) askWaiting(); askWaiting = null; return true; };
+      // staleMenu=1: the click menu's "Kaydet" keeps downloading the row the menu was first opened
+      // on (a menu attached to another row), whichever row was clicked since.
+      const staleMenuOn = params.get('staleMenu') === '1';
+      // wrongDoc=1: the portal answers the third same-day entry with the first one's document (as a
+      // menu attached to the wrong row would); the extension must not save it as that entry.
+      if (params.get('wrongDoc') === '1') SAME_EVRAK.MOCK_KEP_C = 'MOCK_KEP_A';
+      // wrongAtt=1 (with twin=1): the portal answers the twin's "Ek 1" with the other main document's
+      // "Ek 1" (as the click menu staying on the first row named "Ek 1" does on the real portal).
+      if (params.get('wrongAtt') === '1') SAME_EVRAK.MOCK_ATT_P1_2_TWIN_1 = 'MOCK_ATT_P1_2_1';
+      function globalNoOf(evrakId) {
+        const base = unRk(evrakId).replace(/_RE\d+$/, '');
+        const id = SAME_EVRAK[base] || base;
+        let h = 0x811c9dc5;
+        for (let i = 0; i < id.length; i += 1) {
+          h ^= id.charCodeAt(i);
+          h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return `4${String(h % 1000000000).padStart(9, '0')}`;
+      }
+      window.__globalNoOf = globalNoOf;
       let sessionExpired = false;
       window.__uyapRelogin = () => { sessionExpired = false; successfulSaves = -100000; };
 
@@ -155,8 +370,129 @@
       const paneInfo = document.getElementById('dosya_ayrinti_bilgileri_tab');
       const paneEvrak = document.getElementById('dosya_evrak_bilgileri_tab');
 
-      function switchTab(tabName) {
+      // Taraf Bilgileri, as on the portal (parties=N): a DataTables table, 10 rows per page, with a
+      // hidden column holding an internal number. Unless noApi=1, the page's table data can be read
+      // as through DataTables (window.jQuery(table).DataTable().rows().data()).
+      const partyCount = params.has('parties') ? Math.max(0, Number.parseInt(params.get('parties'), 10) || 0) : -1;
+      const partiesNoApi = params.get('noApi') === '1';
+      const liTaraf = document.getElementById('li_dosya_taraf_bilgileri');
+      const paneTaraf = document.getElementById('dosya_taraf_bilgileri_tab');
+      if (partyCount >= 0) liTaraf.style.display = '';
+      const PARTY_ROLES = ['Davacı', 'Dahili Davalı', 'Davalı', 'Asli Müdahil'];
+      const partyRows = [];
+      for (let i = 0; i < Math.max(0, partyCount); i += 1) {
+        const rol = PARTY_ROLES[i % PARTY_ROLES.length];
+        const tipi = i % 9 === 8 ? 'Kurum' : 'Kişi';
+        const adi = tipi === 'Kurum' ? `ÖRNEK ŞİRKETİ ${i + 1} A.Ş.` : `ÇİĞDEM ÖZTÜRK ${i + 1}`;
+        const vekil = i % 3 === 0 ? `[AV. İLKER ŞAHİN, AV. GÜL ÇAKIR ${i % 5}]` : (i % 3 === 1 ? '[]' : `[AV. ÜMİT IŞIK ${i % 7}]`);
+        // [Rol, Tipi, hidden internal number, Adı, Vekil, İşlem]
+        partyRows.push([rol, tipi, String(900000000 + i), adi, vekil, '']);
+      }
+      window.__partiesRendered = 0;
+      let partyPage = 1;
+      let partyLength = 10;
+      const fmtCount = (n) => n.toLocaleString('en-US');
+      function renderPartiesTable() {
+        const total = partyRows.length;
+        const len = partyLength === -1 ? Math.max(total, 1) : partyLength;
+        const pages = Math.max(1, Math.ceil(total / len));
+        partyPage = Math.min(Math.max(1, partyPage), pages);
+        const from = total === 0 ? 0 : (partyPage - 1) * len + 1;
+        const to = Math.min(total, partyPage * len);
+        const slice = partyRows.slice(from ? from - 1 : 0, to);
+        window.__partiesRendered += slice.length;
+        const body = slice.length === 0
+          ? '<tr class="odd"><td valign="top" colspan="6" class="dataTables_empty">Kayıt bulunamadı</td></tr>'
+          : slice.map((r, i) => `<tr class="${i % 2 ? 'even' : 'odd'}" role="row">${r.map((c, ci) => `<td${ci === 2 ? ' class="hidden"' : ''}>${c}</td>`).join('')}</tr>`).join('');
+        const opts = ['10', '15', '20', '50', '100', '-1'].map((v) => `<option value="${v}"${String(partyLength) === v ? ' selected' : ''}>${v === '-1' ? 'Tümü' : v}</option>`).join('');
+        document.getElementById('dosya_taraf_bilgileri_result').innerHTML =
+          `<div id="taraf_listesi_table_wrapper" class="dataTables_wrapper">` +
+          `<div class="dataTables_length" id="taraf_listesi_table_length"><label><select name="taraf_listesi_table_length" aria-controls="taraf_listesi_table">${opts}</select> Kayıt Göster</label></div>` +
+          `<table class="table dataTable" id="taraf_listesi_table"><thead><tr role="row"><th>Rol</th><th>Tipi</th><th class="hidden"></th><th>Adı</th><th>Vekil</th><th>İşlem</th></tr></thead><tbody>${body}</tbody></table>` +
+          `<div class="dataTables_info" id="taraf_listesi_table_info" role="status">${fmtCount(total)} Kayıttan ${fmtCount(from)} - ${fmtCount(to)} Arası Kayıtlar</div>` +
+          `<div class="dataTables_paginate" id="taraf_listesi_table_paginate"><ul class="pagination">` +
+          `<li class="paginate_button previous${partyPage <= 1 ? ' disabled' : ''}" id="taraf_listesi_table_previous"><a href="#">Önceki</a></li>` +
+          `<li class="paginate_button active"><a href="#">${partyPage}</a></li>` +
+          `<li class="paginate_button next${partyPage >= pages ? ' disabled' : ''}" id="taraf_listesi_table_next"><a href="#">Sonraki</a></li>` +
+          `</ul></div></div>`;
+        const sel = document.querySelector('select[name="taraf_listesi_table_length"]');
+        sel.addEventListener('change', () => {
+          // Drawing every row is slow, as on the portal; a page of the table follows after a moment.
+          partyLength = Number(sel.value);
+          partyPage = 1;
+          setTimeout(renderPartiesTable, 150);
+        });
+        const nextLi = document.getElementById('taraf_listesi_table_next');
+        nextLi.querySelector('a').addEventListener('click', (e) => {
+          e.preventDefault();
+          if (nextLi.classList.contains('disabled')) return;
+          partyPage += 1;
+          setTimeout(renderPartiesTable, 120);
+        });
+        document.querySelector('#taraf_listesi_table_previous a').addEventListener('click', (e) => e.preventDefault());
+      }
+      if (partyCount >= 0 && !partiesNoApi) {
+        // Just what the DataTables API offers for this table; trigger() stands in for jQuery events.
+        const api = {
+          rows: () => ({ data: () => ({ toArray: () => partyRows.map((r) => r.slice()) }) }),
+          row: (i) => ({ node: () => null }),
+          settings: () => [{ oFeatures: { bServerSide: false } }]
+        };
+        const $ = function fakeJquery(el) {
+          return {
+            DataTable: () => api,
+            trigger: (evt) => {
+              const e = typeof evt === 'string' ? { type: evt } : evt;
+              el.dispatchEvent(new MouseEvent(e.type, { bubbles: true, cancelable: true, view: window, clientX: e.clientX || 0, clientY: e.clientY || 0 }));
+            }
+          };
+        };
+        $.fn = { DataTable: function DataTable() {}, dataTable: { isDataTable: (t) => Boolean(t && t.id === 'taraf_listesi_table') } };
+        window.jQuery = $;
+      }
+      if (dblclickOn) {
+        // Just enough of jQuery for the double-click binding: trigger() and the events registry.
+        if (!window.jQuery) {
+          const $ = function fakeJquery(el) {
+            return {
+              trigger: (evt) => {
+                const e = typeof evt === 'string' ? { type: evt } : evt;
+                el.dispatchEvent(new MouseEvent(e.type, { bubbles: true, cancelable: true, view: window, clientX: e.clientX || 0, clientY: e.clientY || 0 }));
+              }
+            };
+          };
+          $.fn = {};
+          window.jQuery = $;
+        }
+        window.jQuery._data = (el, what) => (what === 'events' && el && el.matches && el.matches('span.file') ? { dblclick: [{}] } : undefined);
+      }
+
+      // A click changes aria-expanded as Bootstrap does. Opening a case does not (byPortal): the portal
+      // goes back to the first tab but leaves aria-expanded="true" on the tab that was open before.
+      function switchTab(tabName, byPortal = false) {
+        if (!byPortal) {
+          const to = document.getElementById({ info: 'linkInfoTab', taraf: 'linkTarafTab' }[tabName] || 'linkEvrakTab');
+          for (const a of document.querySelectorAll('#dosya_goruntule_ul a[aria-expanded]')) a.setAttribute('aria-expanded', 'false');
+          to.setAttribute('aria-expanded', 'true');
+        }
+        liTaraf.classList.remove('active');
+        paneTaraf.classList.remove('active');
+        if (tabName === 'taraf') {
+          liInfo.classList.remove('active');
+          liEvrak.classList.remove('active');
+          paneInfo.classList.remove('active');
+          paneEvrak.classList.remove('active');
+          liTaraf.classList.add('active');
+          paneTaraf.classList.add('active');
+          document.getElementById('dosya_taraf_bilgileri_result').innerHTML = '';
+          // The portal takes a while to show the parties, the longer the more there are.
+          partyPage = 1;
+          partyLength = 10;
+          setTimeout(renderPartiesTable, 400 + Math.min(3000, partyRows.length));
+          return;
+        }
         if (tabName === 'info') {
+          fillDetailsIfEmpty();
           liInfo.classList.add('active');
           liEvrak.classList.remove('active');
           paneInfo.classList.add('active');
@@ -172,11 +508,43 @@
         }
       }
 
+      // Dosya Ayrıntı Bilgileri as on Danıştay cases: a table of bold labels, each followed by its
+      // value, two pairs per row (fictional values).
+      //   details=1     the table is in the tab from the start
+      //   details=lazy  the tab is empty until it is opened, then filled after a moment
+      //   (danistay=1 in portal mode behaves as details=lazy: the tab is filled when the case opens)
+      const detailsMode = params.get('details') || (params.get('portal') === '1' && params.get('danistay') === '1' ? 'lazy' : '');
+      const DETAILS_HTML = (() => {
+        const lab = (t) => `<td style="border: none; text-align: right; font-weight: bold;">${t}</td>`;
+        const val = (t) => `<td style="border: none;">${t}</td>`;
+        const rows = [
+          [['Dosya Türü', 'Örnek Yargılama'], ['YD Talebi', 'Yok']],
+          [['Dava Konusu', '1234'], ['Duruşma Talebi', 'Yok']],
+          [['Karar Tarihi', '01/02/2023'], ['Adli Yardım Talebi', 'Var']],
+          [['Karar No', '2023/9876']],
+          [['Karar Sonucu', 'ÖRNEK SONUÇ']],
+          [['Dosya Durumu', 'İNCELEMEDE']]
+        ];
+        return `<table class="table table-bordered table-striped"><tbody>${rows.map((r) => `<tr>${r.map(([l, v]) => lab(l) + val(v)).join('')}</tr>`).join('')}</tbody></table>`;
+      })();
+      window.__detailsOpened = 0;
+      if (detailsMode) paneInfo.innerHTML = detailsMode === '1' ? DETAILS_HTML : '';
+      function fillDetailsIfEmpty() {
+        if (detailsMode !== 'lazy' || paneInfo.innerHTML.trim()) return;
+        window.__detailsOpened += 1;
+        setTimeout(() => { paneInfo.innerHTML = DETAILS_HTML; }, 300);
+      }
+
       document.getElementById('linkInfoTab').addEventListener('click', (e) => {
         e.preventDefault();
         switchTab('info');
       });
+      document.getElementById('linkTarafTab').addEventListener('click', (e) => {
+        e.preventDefault();
+        switchTab('taraf');
+      });
       document.getElementById('linkEvrakTab').addEventListener('click', (e) => {
+        if (liEvrak.style.display === 'none') sessionStorage.setItem('mockHiddenTabPressed', '1');
         e.preventDefault();
         switchTab('evrak');
       });
@@ -191,20 +559,66 @@
         );
       }
 
-      const totalPages = singlePage ? 1 : 2;
+      let totalPages = singlePage ? 1 : 2;
+      // multi=1: the case of the list now open (each has a small tree of its own), or null
+      let multiCase = null;
 
       // Tree layout as observed on the real portal:
       //   "<Mahkeme> <Esas>" > ["Dosyaya Eklenen Son 20 Evrak", "Tüm Evraklar" > ["<Esas> (<Dosya türü>)" > "<Tür> (N)" > evrak > ekler]]
       // The recent folder is repeated on every page with re-issued evrak_id values.
+      // ekLink=1: as on the portal since its update, the attachments of a main document are listed
+      // only after its "Ekleri Göster (N)" link (span.ek_yukle) is clicked; the answer replaces the
+      // link's <li>.
+      //   ekYok=<ids>    these documents answer that they have no attachment that can be shown
+      //   ekFail=<ids>   these documents' links are not answered (until window.__mockEkFailOff())
+      //   ekPart=1       the first answer holds one attachment and a further link
+      const ekLinkOn = params.get('ekLink') === '1';
+      const ekYok = new Set(String(params.get('ekYok') || '').split(',').filter(Boolean));
+      const ekFail = new Set(String(params.get('ekFail') || '').split(',').filter(Boolean));
+      const ekPart = params.get('ekPart') === '1';
+      const attsOfMain = new Map();
+      window.__mockEkFailOff = () => { ekFail.clear(); return true; };
+      window.__ekClicks = 0;
+      const attLi = (mainId, attId, i) =>
+        `<li><span class="file" ana_evrak_id="${globalNoOf(mainId)}" evrak_id="&quot;${rk(attId)}&quot;">Ek ${i + 1}</span></li>`;
+      const ekLinkLi = (mainId, count, from) =>
+        `<li class="last"><span class="ek_yukle" style="cursor:pointer;color:#337ab7;" evrak_id="&quot;${rk(mainId)}&quot;" ek_sayfa="1" ek_sayisi="${count}" ek_sira="${from}">Ekleri Göster (${count})</span></li>`;
+      if (ekLinkOn) {
+        document.getElementById('dosya_evrak_bilgileri_result').addEventListener('click', (e) => {
+          const link = e.target.closest ? e.target.closest('.ek_yukle') : null;
+          if (!link) return;
+          window.__ekClicks += 1;
+          const mainId = unRk((link.getAttribute('evrak_id') || '').replace(/"/g, ''));
+          const overlay = document.createElement('div');
+          overlay.className = 'blockUI blockOverlay';
+          overlay.textContent = 'Ekler Getirilirken Lütfen Bekleyiniz.';
+          document.getElementById('modalBody').appendChild(overlay);
+          setTimeout(() => {
+            overlay.remove();
+            if (ekFail.has(mainId)) return;
+            const atts = attsOfMain.get(mainId) || [];
+            const from = Number(link.getAttribute('ek_sira')) || 0;
+            const upTo = ekPart && from === 0 ? 1 : atts.length;
+            const html = ekYok.has(mainId)
+              ? '<li><span style="color:#999;">Bu evrakın portalda görüntülenebilir eki bulunmamaktadır.</span></li>'
+              : atts.slice(from, upTo).map((id, i) => attLi(mainId, id, from + i)).join('') + (upTo < atts.length ? ekLinkLi(mainId, atts.length, upTo) : '');
+            const holder = document.createElement('ul');
+            holder.innerHTML = html;
+            bindTreeEvents(holder);
+            link.closest('li').replaceWith(...holder.children);
+          }, 150);
+        });
+      }
+
       function fileLi(id, label, tip, atts) {
         const tipAttr = tip ? makeTooltip(tip[0], tip[1], tip[2], tip[3]) : '';
         if (!atts || atts.length === 0) {
-          return `<li><span class="file" evrak_id="&quot;${id}&quot;" data-original-title="${tipAttr}">${label}</span></li>`;
+          return `<li><span class="file" evrak_id="&quot;${rk(id)}&quot;" data-original-title="${tipAttr}">${label}</span></li>`;
         }
-        const inner = atts.map((attId, i) =>
-          `<li><span class="file" ana_evrak_id="9${i}" evrak_id="&quot;${attId}&quot;">Ek ${i + 1}</span></li>`).join('');
+        attsOfMain.set(id, atts);
+        const inner = ekLinkOn ? ekLinkLi(id, atts.length, 0) : atts.map((attId, i) => attLi(id, attId, i)).join('');
         return `<li class="expandable"><div class="hitarea expandable-hitarea">+</div>` +
-          `<span class="file" evrak_id="&quot;${id}&quot;" data-original-title="${tipAttr}">${label}</span>` +
+          `<span class="file" evrak_id="&quot;${rk(id)}&quot;" data-original-title="${tipAttr}">${label}</span>` +
           `<ul style="display: none;">${inner}</ul></li>`;
       }
 
@@ -218,6 +632,18 @@
       const TIP_MUZEKKERE = ['205', '14/05/2025', 'Genel Müzekkere', 'GDN'];
       const TIP_BILIRKISI = ['310', '19/02/2026', 'Bilirkişi Raporu', 'DOSYA'];
       const TIP_ARA_KARAR = ['400', '20/11/2026', 'Ara Karar', 'GDN'];
+      // newDoc=1: a document added to the case since an earlier download (a main document with one
+      // attachment). window.__mockAddNewDoc() adds it to the open case and draws the tree again.
+      const TIP_CEVAP = ['600', '01/12/2026', 'Cevap Dilekçesi', 'GLN'];
+      let newDocOn = params.get('newDoc') === '1';
+      // __mockRevise(): the portal's list later on: the documents of "gone" are not listed any more
+      // and there is a new one with an attachment; kept across reloads of the tab
+      const revisedGone = JSON.parse(sessionStorage.getItem('mockRevised') || 'null');
+      if (revisedGone) newDocOn = true;
+      window.__mockRevise = (gone) => {
+        sessionStorage.setItem('mockRevised', JSON.stringify(gone));
+        return true;
+      };
 
       function recentFolderHtml(pageNumber) {
         const sfx = pageNumber === 1 ? '' : `_RE${pageNumber}`;
@@ -245,13 +671,42 @@
           </ul>`;
       }
 
+      const TIP_SERH_A = ['512', '09/01/2019', 'Kesinleşme Şerhleri', 'GDN'];
+      const TIP_SERH_B = ['513', '09/01/2019', 'Kesinleşme Şerhleri', 'GDN'];
+      const TIP_BILDIRIM_1 = ['524', '09/01/2019', 'Kesinleşmiş Karar Bildirimi Yazısı', 'GDN'];
+      const TIP_BILDIRIM_2 = ['525', '09/01/2019', 'Kesinleşmiş Karar Bildirimi Yazısı', 'GDN'];
+      const TIP_GEREKCELI = ['530', '28/11/2018', 'Gerekçeli Karar', 'GDN'];
+
+      function buildSharedTreeHtml() {
+        const order = (list) => (sharedOrder === '2' ? list.slice().reverse() : list);
+        const serhA = () => fileLi('MOCK_SHARED_SERH_A', 'Kesinleşme Şerhleri 09/01/2019', TIP_SERH_A);
+        const serhB = () => fileLi('MOCK_SHARED_SERH_B', 'Kesinleşme Şerhleri 09/01/2019', TIP_SERH_B);
+        const bildirim1 = () => fileLi('MOCK_SHARED_BILDIRIM_1', 'Kesinleşmiş Karar Bildirimi Yazısı 09/01/2019', TIP_BILDIRIM_1,
+          order(['MOCK_SHARED_SERH_A', 'MOCK_SHARED_SERH_B']));
+        const bildirim2 = () => fileLi('MOCK_SHARED_BILDIRIM_2', 'Kesinleşmiş Karar Bildirimi Yazısı 09/01/2019', TIP_BILDIRIM_2,
+          ['MOCK_SHARED_SERH_A', 'MOCK_SHARED_SERH_B', 'MOCK_SHARED_GEREKCELI']);
+        const gerekceli = () => fileLi('MOCK_SHARED_GEREKCELI', 'Gerekçeli Karar 28/11/2018', TIP_GEREKCELI);
+        const recent = folderLi('Dosyaya Eklenen Son 20 Evrak', order([bildirim2, serhB, bildirim1, serhA]).map((f) => f()).join(''), 'color: red;');
+        const esas =
+          folderLi('Gerekçeli Karar (1)', gerekceli()) +
+          folderLi('Kesinleşme Şerhleri (2)', order([serhA, serhB]).map((f) => f()).join('')) +
+          folderLi('Kesinleşmiş Karar Bildirimi Yazısı (2)', order([bildirim1, bildirim2]).map((f) => f()).join(''));
+        return caseRoot(recent + folderLi('Tüm Evraklar', folderLi('2024/999 (Hukuk Dava Dosyası)', esas)));
+      }
+
       function buildPage1TreeHtml() {
+        if (sharedOrder) return buildSharedTreeHtml();
         const muzekkereCount = twinDoc ? 2 : 1;
         const esas =
           folderLi('Dava Dilekçesi (1)', fileLi('MOCK_DOC_P1_1', 'Dava Dilekçesi 10/03/2025', TIP_DILEKCE)) +
           folderLi(`Genel Müzekkere (${muzekkereCount})`,
             fileLi('MOCK_DOC_P1_2', 'Genel Müzekkere 14/05/2025', TIP_MUZEKKERE, ['MOCK_ATT_P1_2_1', 'MOCK_ATT_P1_2_2', 'MOCK_ATT_P1_2_3']) +
-            (twinDoc ? fileLi('MOCK_DOC_P1_2_TWIN', 'Genel Müzekkere 14/05/2025', TIP_MUZEKKERE, ['MOCK_ATT_P1_2_TWIN_1']) : ''));
+            (twinDoc ? fileLi('MOCK_DOC_P1_2_TWIN', 'Genel Müzekkere 14/05/2025', TIP_MUZEKKERE, ['MOCK_ATT_P1_2_TWIN_1']) : '')) +
+          (newDocOn ? folderLi('Cevap Dilekçesi (1)', fileLi('MOCK_DOC_NEW_1', 'Cevap Dilekçesi 01/12/2026', TIP_CEVAP, ['MOCK_ATT_NEW_1_1'])) : '') +
+          (sameDocOn ? folderLi('Kapalı E-Tebliğ Mazbatası (3)',
+            fileLi('MOCK_KEP_A', 'Kapalı E-Tebliğ Mazbatası 04/05/2026', ['1786642', '04/05/2026', 'Kapalı E-Tebliğ Mazbatası', 'GDN']) +
+            fileLi('MOCK_KEP_B', 'Kapalı E-Tebliğ Mazbatası 04/05/2026', ['1786127', '04/05/2026', 'Kapalı E-Tebliğ Mazbatası', 'GDN']) +
+            fileLi('MOCK_KEP_C', 'Kapalı E-Tebliğ Mazbatası 04/05/2026', ['1777351', '04/05/2026', 'Kapalı E-Tebliğ Mazbatası', 'GDN'])) : '');
         return caseRoot(
           recentFolderHtml(1) +
           folderLi('Tüm Evraklar', folderLi('2024/999 (Hukuk Dava Dosyası)', esas))
@@ -268,6 +723,28 @@
           recentFolderHtml(2) +
           folderLi('Tüm Evraklar', folderLi('2024/999 (Hukuk Dava Dosyası)', esas))
         );
+      }
+
+      /**
+       * A case of multi=1: `docs` main documents. With `repeats`, the second page shows the whole
+       * tree again under newly issued ids.
+       */
+      function buildMultiTreeHtml(pageNumber) {
+        const c = multiCase;
+        const sfx = pageNumber === 1 ? '' : `_RE${pageNumber}`;
+        const key = c.esas.replace('/', '_');
+        const li = (n, recent) => fileLi(`MOCK_M${key}_${n}${recent ? '_SON' : ''}${sfx}`, `Ara Karar 0${n}/02/2024`, [String(700 + n), `0${n}/02/2024`, 'Ara Karar', 'GDN']);
+        // __mockGrow(esas): one more document in the case, kept across reloads of the tab (watch)
+        const grown = Number(JSON.parse(sessionStorage.getItem('mockGrow') || '{}')[c.esas]) || 0;
+        const list = Array.from({ length: (c.docs || 2) + grown }, (_, i) => i + 1);
+        return `
+          <ul id="browser" class="filetree treeview-gray treeview">
+            <li class="collapsable lastCollapsable">
+              <div class="hitarea collapsable-hitarea">-</div>
+              <span class="folder">${c.mahkeme} ${c.esas}</span>
+              <ul>${folderLi('Dosyaya Eklenen Son 20 Evrak', list.map((n) => li(n, true)).join(''), 'color: red;')}${folderLi('Tüm Evraklar', folderLi(`${c.esas} (${c.tur})`, folderLi(`Ara Karar (${list.length})`, list.map((n) => li(n, false)).join(''))))}</ul>
+            </li>
+          </ul>`;
       }
 
       function renderEvrakPage(pageNumber, withDelay = false) {
@@ -289,7 +766,11 @@
           }
           pageLis += `<li data-lp="${nextLp}" class="next ${nextDisabled}"><a href="javascript:void(0);">Sonraki</a></li>`;
 
-          const treeHtml = pageNumber === 1 ? buildPage1TreeHtml() : buildPage2TreeHtml();
+          if (multiCase && multiCase.empty) {
+            resultDiv.innerHTML = '<div class="alert alert-info">Dosyaya ait evrak bulunamadı.</div>';
+            return;
+          }
+          const treeHtml = multiCase ? buildMultiTreeHtml(pageNumber) : pageNumber === 1 ? buildPage1TreeHtml() : buildPage2TreeHtml();
 
           resultDiv.innerHTML = `
             <div class="row">
@@ -306,9 +787,21 @@
             ${treeHtml}
           `;
 
+          for (const span of revisedGone ? resultDiv.querySelectorAll('span.file') : []) {
+            if (revisedGone.includes((span.getAttribute('evrak_id') || '').replace(/"/g, ''))) span.closest('li').remove();
+          }
+
           bindTreeEvents(resultDiv);
           bindPaginationEvents(resultDiv);
         };
+
+        if (treeLateMs > 0) {
+          const delay = treeLateMs;
+          treeLateMs = 0;
+          resultDiv.innerHTML = '';
+          setTimeout(finishRender, delay);
+          return;
+        }
 
         if (withDelay) {
           const overlay = document.createElement('div');
@@ -353,6 +846,21 @@
           };
           fileSpan.addEventListener('click', onSelectEvrak);
           fileSpan.addEventListener('contextmenu', onSelectEvrak);
+          if (dblclickOn) {
+            fileSpan.addEventListener('dblclick', (e) => {
+              e.preventDefault();
+              const begin = () => {
+                pendingDblClick = { evrakId: (fileSpan.getAttribute('evrak_id') || '').replace(/"/g, ''), label: fileSpan.textContent.trim() };
+                document.getElementById('cmKaydetItem').click();
+              };
+              if (askMulti && askedFirst) {
+                askWaiting = begin;
+                return;
+              }
+              askedFirst = true;
+              begin();
+            });
+          }
         });
       }
 
@@ -406,6 +914,8 @@ startxref
 
       let currentMenuContext = null;
       let kaydetFocusedByHover = false;
+      // Set by a double click: the document to download, whatever the menu is attached to.
+      let pendingDblClick = null;
 
       // Dismiss menu when clicking outside .b-m-mpanel
       document.addEventListener('mousedown', (e) => {
@@ -432,13 +942,18 @@ startxref
       });
 
       cmKaydetItem.addEventListener('click', () => {
-        if (!currentMenuContext || !kaydetFocusedByHover) return;
-        const { evrakId, label } = currentMenuContext;
+        const ctx = pendingDblClick || (kaydetFocusedByHover ? currentMenuContext : null);
+        pendingDblClick = null;
+        if (!ctx) return;
+        const { label } = ctx;
+        const evrakId = unRk(ctx.evrakId);
         if (sessionExpireAfter > 0 && !sessionExpired && successfulSaves >= sessionExpireAfter) {
           sessionExpired = true;
         }
-        if (sessionExpired) {
-          const errHtml = '<html><head><title>Hata</title></head><body><h3>Hata</h3><p>Oturumunuz sonlanmıştır. Lütfen sisteme yeniden giriş yapınız.</p></body></html>' + ' '.repeat(300);
+        const storeFails = !sessionExpired && (storeErrors.get(evrakId) || 0) > 0;
+        if (storeFails) storeErrors.set(evrakId, storeErrors.get(evrakId) - 1);
+        if (sessionExpired || docErrorIds.has(evrakId) || storeFails) {
+          const errHtml = uyapErrorPage(sessionExpired ? SESSION_ERROR_MESSAGE : storeFails ? STORE_ERROR_MESSAGE : DOCUMENT_ERROR_MESSAGE);
           const errUrl = URL.createObjectURL(new Blob([errHtml], { type: 'text/html' }));
           const ea = document.createElement('a');
           ea.href = errUrl;
@@ -451,8 +966,22 @@ startxref
           return;
         }
         successfulSaves += 1;
-        const pdfBytes = createMinimalPdfBytes(label, evrakId);
-        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+        // rekey=1: the tree is drawn again (new evrak_id values) after every document handed over.
+        if (rekeyOn) setTimeout(() => window.__mockRedraw(), 200);
+        const noExtKind = noExtDocs.get(evrakId);
+        const sample = noExtKind && NO_EXT_SAMPLES[noExtKind];
+        const smallHtml = smallHtmlDocs.has(evrakId);
+        const udfExt = udfDocs.get(evrakId) || '';
+        const archiveKind = archiveDocs.get(evrakId) || '';
+        const fileKind = fileDocs.get(evrakId) || '';
+        const blob = archiveKind
+          ? archiveBlob(archiveKind, evrakId)
+          : sample || udfExt || fileKind
+          ? new Blob([Uint8Array.from(atob(sample || FILE_SAMPLES[fileKind] || UDF_SAMPLES.udf), (c) => c.charCodeAt(0))], { type: 'application/octet-stream' })
+          : smallHtml
+            ? new Blob([SMALL_HTML_DOC], { type: 'text/html' })
+            : new Blob([createMinimalPdfBytes(label, evrakId)], { type: 'application/pdf' });
+        if (!archiveKind) blob.arrayBuffer().then((b) => servedBytes.set(evrakId, new Uint8Array(b)));
         const blobUrl = URL.createObjectURL(blob);
 
         if (viewerNoAutoClick) {
@@ -464,7 +993,8 @@ startxref
 
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = 'evrak.pdf';
+        const stem = plainNames ? 'evrak' : `evrak_${globalNoOf(evrakId)}`;
+        a.download = sample ? stem : `${stem}.${archiveKind ? 'zip' : udfExt || FILE_SAMPLE_EXT[fileKind] || fileKind || (smallHtml ? 'html' : 'pdf')}`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -497,7 +1027,7 @@ startxref
           return;
         }
 
-        currentMenuContext = { evrakId, label };
+        if (!(staleMenuOn && currentMenuContext)) currentMenuContext = { evrakId, label };
         kaydetFocusedByHover = false;
         cmKaydetItem.classList.remove('b-m-ifocus');
         floatingMenu.style.left = `${Math.max(20, pageX)}px`;
@@ -505,10 +1035,628 @@ startxref
         floatingMenu.style.display = 'block';
       }
 
-      if (startOnInfoTab) {
-        switchTab('info');
-      } else {
+      // ===================================================================================
+      // portal=1: the portal around the case window, as observed on the real portal
+      // (home page, left menu, query pages, a paged result list, information windows), for
+      // keeping the session alive by reloading the page. The page remembers in sessionStorage
+      // how often it was loaded and which query page was used last.
+      //   danistay=1     the case is a Danıştay case (Danıştay Dosya Sorgulama)
+      //   reloadTo=home|query   page shown after a reload (default home)
+      //   popupOn=home|query|list|case|none   where the announcement window appears after a reload
+      //   listMissing=1  after a reload the case is not in the result list (until __mockShowCase())
+      //   multi=1        the list for a queue of cases: cases with trees of their own, closed cases, a
+      //                  case without documents, one whose tree is repeated on a second page, two with
+      //                  the same number and court, one listed for two roles; choosing a radio loads
+      //                  the court list again and clears the choice, as on the portal
+      //   gone=<esas no> cases not in the list once the page was reloaded
+      //   esas=1         the “Esas No İle Sorgula” fields and button (year, number; DosyaSorgula.dosyaSorgula(1))
+      //   menuReload=1   Dosya Sorgulama in the menu loads the page anew, as Duruşma Sorgulama does
+      //   (window.__mockGrow(esas) adds a document to a case of multi=1; window.__mockClose(esas) closes
+      //   a case from the next load on, so that only a query of closed cases lists it. Both are kept
+      //   across reloads of the tab.)
+      //   (Duruşma Sorgulama is always in the menu; its hearings lie around today: 10 days ago, in
+      //   3, 20 and 40 days, and in 400 days. Its menu link loads the page anew, as on the portal. Every
+      //   query is kept in window.__mockHearingQueries, across reloads.)
+      //   refreshMs=<ms> shortens Kâtip's reload interval (test only)
+      //   allStatus=1    as the portal today: the form has no Açık/Kapalı choice and a query lists open
+      //                  and closed cases together, with the portal's status texts ("Kapalı ( … )")
+      //   bigList=<n>    n more İcra cases (every tenth closed); one answer holds at most 1000 records
+      //                  and the portal's own pager (bootpag, #dynamic_page) is drawn under the list
+      //   pager=live|dead  live: a page of the pager brings the next 1000; dead (default): it queries
+      //                  the same records again, as the portal's pager does (its page is not sent)
+      //   (window.__mockAddCase(esas) adds an open Hukuk case, window.__mockState(esas, text) gives a
+      //   case another status text; both are kept across reloads of the tab.)
+      //   real=1         the frame of the portal's pages as seen on 2026-12-19, where Kâtip's additions
+      //                  go: the content area (.page-content), the home page's announcements
+      //                  (#duyuruPanelMainContainer), every page in a panel (.portlet: its title in
+      //                  .caption-subject, its body .portlet-body holding the page's form), the general
+      //                  query in #tab_genel_sorgula, and every list in #dosya_listesi_table_wrapper,
+      //                  which stays while a page of the list is drawn (only a new query draws it anew)
+      // ===================================================================================
+      const portalMode = params.get('portal') === '1';
+      const realFrame = params.get('real') === '1';
+      if (params.get('refreshMs')) {
+        document.documentElement.setAttribute('data-katip-test-yenileme-ms', params.get('refreshMs'));
+      }
+      window.__mockRedraw = () => {
+        rekeySeq += 1;
         renderEvrakPage(1, false);
+        return true;
+      };
+      window.__mockAddNewDoc = () => {
+        newDocOn = true;
+        renderEvrakPage(1, false);
+        return true;
+      };
+      if (!portalMode) {
+        if (startOnInfoTab) {
+          switchTab('info');
+        } else {
+          renderEvrakPage(1, false);
+        }
+        return;
+      }
+
+      const danistay = params.get('danistay') === '1';
+      const reloadTo = params.get('reloadTo') || 'home';
+      const popupOn = params.get('popupOn') || 'none';
+      let listMissing = params.get('listMissing') === '1';
+      const loads = Number(sessionStorage.getItem('mockLoads') || '0') + 1;
+      sessionStorage.setItem('mockLoads', String(loads));
+      window.__mockLoads = loads;
+      window.__mockPopupsShown = 0;
+      const reloaded = loads > 1;
+      let popupPending = reloaded && popupOn !== 'none';
+
+      const shell = document.getElementById('portalShell');
+      shell.style.display = '';
+      const content = document.getElementById('pageContent');
+      if (realFrame) content.classList.add('page-content');
+      // real=1: a page in the portal's panel (title, actions, body)
+      const portlet = (title, body, actions = '') => (realFrame
+        ? `<div class="row"><div class="col-md-12"><div class="portlet light"><div class="portlet-title"><div class="caption caption-md"><span class="caption-subject font-blue-madison bold uppercase">${title}</span></div><div class="actions">${actions}</div></div><div class="portlet-body">${body}</div></div></div></div>`
+        : `${actions}${body}`);
+      // real=1: a list in its DataTables frame, kept while a page of the list is drawn
+      const intoList = (host, html) => {
+        if (!realFrame) {
+          host.innerHTML = html;
+          return;
+        }
+        let w = host.querySelector('#dosya_listesi_table_wrapper');
+        if (!w) {
+          host.innerHTML = '<div id="dosya_listesi_table_wrapper" class="dataTables_wrapper"></div>';
+          w = host.querySelector('#dosya_listesi_table_wrapper');
+        }
+        w.innerHTML = html;
+      };
+      const pace = document.getElementById('mockPace');
+      const wrap = document.getElementById('caseModalWrap');
+      wrap.id = danistay ? 'dosya_goruntule' : 'dosya_goruntule_modal';
+      wrap.className = 'modal fade bs-modal-lg';
+      wrap.style.display = 'none';
+      // real=1: the case window is part of the query pages (and of Duruşma Sorgulama), inside their
+      // content; the home page and the hiding pages have none (taken out once the page is set up)
+      const withCaseWindow = () => { if (realFrame && !content.contains(wrap)) content.appendChild(wrap); };
+      const fadeIn = (m) => {
+        m.style.display = 'block';
+        void m.offsetWidth;
+        m.classList.add('in');
+      };
+      const titleEl = document.getElementById('dosyaTitle');
+      const OUR_TITLE = danistay ? 'Danıştay 19. Daire Başkanlığı 2022/9999' : titleEl.textContent;
+      titleEl.textContent = OUR_TITLE;
+
+      function maybePopup(where) {
+        if (!popupPending || (popupOn !== where && popupOn !== 'all')) return;
+        popupPending = popupOn === 'all';
+        window.__mockPopupsShown += 1;
+        const m = document.getElementById('haberDuyuruModal');
+        fadeIn(m);
+        document.body.classList.add('modal-open');
+      }
+      document.querySelectorAll('#haberDuyuruModal [data-dismiss="modal"]').forEach((b) => b.addEventListener('click', () => {
+        if (b.id === 'btnTekrarGosterme') window.__mockDontShowAgain = true;
+        const m = document.getElementById('haberDuyuruModal');
+        m.classList.remove('in');
+        m.style.display = 'none';
+        document.body.classList.remove('modal-open');
+      }));
+
+      function withPace(fn, ms = 350) {
+        pace.className = 'pace pace-active';
+        content.innerHTML = '';
+        if (window.jQuery) window.jQuery.active = (window.jQuery.active || 0) + 1;
+        setTimeout(() => {
+          fn();
+          if (window.jQuery) window.jQuery.active = Math.max(0, (window.jQuery.active || 0) - 1);
+          // pace.js moves on with the frames the page draws: in a hidden tab none is drawn and the
+          // indicator stays as it is until the tab is looked at.
+          requestAnimationFrame(() => { pace.className = 'pace pace-inactive'; });
+        }, ms);
+      }
+
+      function showHome() {
+        content.innerHTML = realFrame
+          ? '<div class="row"><div id="duyuruPanelMainContainer" class="col-lg-12 text-left"><div class="alert alert-block alert-info"><h4>Duyuru</h4><div>UYAP Vatandaş Portal ana sayfası (test ortamı).</div></div></div></div>'
+          : '<h3>Hoş geldiniz</h3><p>UYAP Vatandaş Portal ana sayfası (test ortamı).</p>';
+        maybePopup('home');
+      }
+
+      // Cases the queries list; ours is on the second page of the Hukuk list (all courts).
+      const OTHER_CASES = [];
+      for (let i = 1; i <= 11; i += 1) {
+        OTHER_CASES.push({ yargi: '1', court: i % 2 ? '9001' : '9002', esas: `2023/${100 + i}`, mahkeme: i % 2 ? 'Örnek 1. Asliye Hukuk Mahkemesi' : 'Örnek 2. Asliye Hukuk Mahkemesi', tur: 'Hukuk Dava Dosyası', durum: '1' });
+      }
+      OTHER_CASES.push({ yargi: '0', court: '8001', esas: '2022/7', mahkeme: 'Örnek 1. Asliye Ceza Mahkemesi', tur: 'Ceza Dava Dosyası', durum: '1' });
+      const multi = params.get('multi') === '1';
+      // gone=<esas>,…: cases no longer listed after the page is loaded again; also those set later in
+      // sessionStorage “mockGone” (a case that goes away after the list was read)
+      const gone = [...String(params.get('gone') || '').split(','), ...String(sessionStorage.getItem('mockGone') || '').split(',')].filter(Boolean);
+      const esasForm = params.get('esas') === '1';
+      const menuReload = params.get('menuReload') === '1';
+      const allStatus = params.get('allStatus') === '1';
+      const bigList = Math.max(0, Number(params.get('bigList')) || 0);
+      const pagerLive = params.get('pager') === 'live';
+      const PORTAL_LIMIT = 1000;
+      let portalPage = 1;
+      for (let i = 1; i <= bigList; i += 1) {
+        OTHER_CASES.push({ yargi: '2', court: '7001', esas: `2020/${i}`, mahkeme: 'Örnek 1. İcra Dairesi', tur: 'İcra Dosyası', durum: i % 10 === 0 ? '0' : '1' });
+      }
+      if (allStatus) {
+        for (const esas of JSON.parse(sessionStorage.getItem('mockAdded') || '[]')) {
+          OTHER_CASES.push({ yargi: '1', court: '9001', esas, mahkeme: 'Örnek 1. Asliye Hukuk Mahkemesi', tur: 'Hukuk Dava Dosyası', durum: '1' });
+        }
+        const closedNow = JSON.parse(sessionStorage.getItem('mockClosed') || '[]');
+        const states = JSON.parse(sessionStorage.getItem('mockStates') || '{}');
+        for (const c of OTHER_CASES) {
+          if (closedNow.includes(c.esas)) c.durum = '0';
+          if (states[c.esas]) c.state = states[c.esas];
+        }
+      }
+      window.__mockAddCase = (esas) => {
+        const added = JSON.parse(sessionStorage.getItem('mockAdded') || '[]');
+        sessionStorage.setItem('mockAdded', JSON.stringify([...added, esas]));
+        return true;
+      };
+      window.__mockState = (esas, text) => {
+        const states = JSON.parse(sessionStorage.getItem('mockStates') || '{}');
+        states[esas] = text;
+        sessionStorage.setItem('mockStates', JSON.stringify(states));
+        return true;
+      };
+      // The status text of a row, as the portal writes it
+      const statusText = (c) => (c.durum === '0' ? (allStatus ? 'Kapalı ( 17.11.2026 09:28:23 )' : 'Kapalı') : c.state || 'Açık');
+      window.__mockClose = (esas) => {
+        const closed = JSON.parse(sessionStorage.getItem('mockClosed') || '[]');
+        sessionStorage.setItem('mockClosed', JSON.stringify([...closed, esas]));
+        return true;
+      };
+      window.__mockGrow = (esas) => {
+        const grow = JSON.parse(sessionStorage.getItem('mockGrow') || '{}');
+        grow[esas] = (Number(grow[esas]) || 0) + 1;
+        sessionStorage.setItem('mockGrow', JSON.stringify(grow));
+        return grow[esas];
+      };
+      if (multi) {
+        const c = (i) => OTHER_CASES[i - 1];
+        c(2).empty = true;
+        c(3).repeats = true;
+        c(3).docs = 3;
+        OTHER_CASES.splice(11, 0,
+          { ...c(5), tur: 'Değişik İş Dosyası' },
+          { ...c(1), rol: 'Müdahil' });
+        OTHER_CASES.push({ yargi: '0', court: '8001', esas: '2021/5', mahkeme: 'Örnek 1. Asliye Ceza Mahkemesi', tur: 'Ceza Dava Dosyası', durum: '0' });
+        OTHER_CASES.push({ yargi: '0', court: '8002', esas: '2021/6', mahkeme: 'Örnek 2. Asliye Ceza Mahkemesi', tur: 'Ceza Dava Dosyası', durum: '0' });
+        const closedNow = JSON.parse(sessionStorage.getItem('mockClosed') || '[]');
+        for (const c of OTHER_CASES) if (closedNow.includes(c.esas)) c.durum = '0';
+      }
+      const OUR_CASE = { yargi: '1', court: '9001', esas: '2024/999', mahkeme: OUR_TITLE.split(' - ')[1] || '', tur: 'Hukuk Dava Dosyası', durum: '1', ours: true };
+      const COURTS = { '0': [['8001', 'Örnek 1. Asliye Ceza Mahkemesi (1)'], ...(multi ? [['8002', 'Örnek 2. Asliye Ceza Mahkemesi (1)']] : [])], '1': [['9001', 'Örnek 1. Asliye Hukuk Mahkemesi (7)'], ['9002', 'Örnek 2. Asliye Hukuk Mahkemesi (5)']] };
+
+      function showQueryPage(menu) {
+        sessionStorage.setItem('mockLastMenu', menu);
+        if (menu === 'danistay') {
+          const daire = '<select id="danistayDairesi" name="danistayDairesi"><option value="">Seçiniz</option><option value="230">Danıştay 19. Daire Başkanlığı</option><option value="231">Danıştay 2. Daire Başkanlığı</option></select>';
+          const ask = '<button class="btn btn-success" id="btnQueryDocDanistay" type="button" onclick="DosyaSorgula.dosyalariGetir();">Dosya Sorgula</button>';
+          content.innerHTML = realFrame
+            ? portlet('Danıştay Dosya Sorgulama', `<form action="#" class="form-horizontal form-row-seperated"><div class="form-body"><div class="form-group"><div class="col-md-3">${daire}</div></div><div class="form-group"><div class="col-md-2">${ask}</div></div></div></form><div id="listHost"></div>`)
+            : `<h3>Danıştay Dosya Sorgulama</h3>
+            ${daire}
+            ${ask}
+            <div id="listHost"></div>`;
+        } else {
+          const fields = `<select id="yargiTuru" name="yargiTuru"><option value="0" selected>Ceza</option><option value="1">Hukuk</option><option value="2">İcra</option></select>
+            <select id="yargiBirimi" name="yargiBirimi"></select>
+            <select id="mahkeme" name="mahkeme"><option value="">Tümü</option></select>
+            ${allStatus ? '' : '<label><input type="radio" value="1" name="dosyaDurumu" checked> Açık</label> <label><input type="radio" value="0" name="dosyaDurumu"> Kapalı</label>'}`;
+          const ask = '<button class="btn btn-success" id="btnQueryDoc" type="button" onclick="DosyaSorgula.dosyaSorgula(0);">Dosya Sorgula</button>';
+          const byEsas = esasForm ? '<input type="text" id="dosyaYil" style="width:60px"> <input type="text" id="dosyaSira" style="width:80px"> <button class="btn btn-success" id="btnQueryDoc1" type="button" onclick="DosyaSorgula.dosyaSorgula(1);">Dosya Sorgula</button>' : '';
+          // real=1: the general query is a pane of the form's tabs (its button inside), the list under the form
+          content.innerHTML = realFrame
+            ? portlet('Dosya Sorgulama', `<div class="row"><form action="#" class="form-horizontal form-row-seperated"><div class="form-body"><div class="form-group">${fields}</div>
+                <div class="tabbable-custom tabs-below"><div class="tab-content"><div class="tab-pane active" id="tab_genel_sorgula"><div class="form-group"><div class="col-md-2">${ask}</div></div></div></div></div>
+                ${byEsas ? `<div class="form-group">${byEsas}</div>` : ''}</div></form>
+                <div id="dosya_listesi_table_div" class="col-md-12"><p id="dynamic_page" class="col-md-4"></p><div id="listHost"></div></div></div>`)
+            : `<h3>Dosya Sorgulama</h3>
+            ${fields}
+            ${ask}
+            ${byEsas}
+            <div id="listHost"></div><p id="dynamic_page"></p>`;
+          const fillCourts = () => {
+            const sel = document.getElementById('mahkeme');
+            sel.innerHTML = '<option value="">Tümü</option>' + (COURTS[document.getElementById('yargiTuru').value] || [])
+              .map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+          };
+          fillCourts();
+          // The court list of a yargı türü arrives a moment after it is chosen.
+          const loadCourts = () => {
+            document.getElementById('mahkeme').innerHTML = '<option value="">Tümü</option>';
+            setTimeout(fillCourts, 400);
+          };
+          document.getElementById('yargiTuru').addEventListener('change', loadCourts);
+          if (multi) document.querySelectorAll('input[name="dosyaDurumu"]').forEach((r) => r.addEventListener('change', loadCourts));
+        }
+        withCaseWindow();
+        maybePopup('query');
+      }
+
+      let listRows = [];
+      let listPageNo = 1;
+      function renderList() {
+        const host = document.getElementById('listHost');
+        if (!host) return;
+        const per = 10;
+        const pages = Math.max(1, Math.ceil(listRows.length / per));
+        const slice = listRows.slice((listPageNo - 1) * per, listPageNo * per);
+        // The list of Danıştay Dosya Sorgulama has columns of its own.
+        const danList = danistay || sessionStorage.getItem('mockLastMenu') === 'danistay';
+        const head = danList
+          ? ['Birim', 'Dosya No', 'Dosya Türü', 'Dosya Durumu', 'Dosya Açılış Tarihi', 'Dosya Görüntüle']
+          : ['Taraf Rolü', 'Mahkeme Adı', 'Esas No', 'Dosya Türü', 'Dosya Açılış Tarihi', 'Dosya Durumu', 'Dosya Görüntüle'];
+        const cells = (c) => (danList
+          ? [c.mahkeme, c.esas, c.tur, c.durum ? statusText(c) : 'Açık', '01/02/2022']
+          : [c.rol || 'Davacı', c.mahkeme, c.esas, c.tur, '01/02/2024', statusText(c)]);
+        const body = slice.length === 0
+          ? '<tr class="odd"><td valign="top" colspan="7" class="dataTables_empty">Kayıt bulunamadı</td></tr>'
+          : slice.map((c, i) => `<tr role="row" class="${i % 2 ? 'even' : 'odd'}">${cells(c).map((t) => `<td>${t}</td>`).join('')}<td><button class="btn btn-default btn-sm pull-left" onclick="javascript: void(0);" data-row="${(listPageNo - 1) * per + i}">Dosya Görüntüle</button></td></tr>`).join('');
+        const from = slice.length ? (listPageNo - 1) * per + 1 : 0;
+        intoList(host, `<table id="dosya_listesi_table" role="grid"><thead><tr role="row">${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody id="dosya_listesi_result">${body}</tbody></table>
+          <div class="dataTables_info" id="dosya_listesi_table_info">${listRows.length} Kayıttan ${from} - ${from ? from + slice.length - 1 : 0} Arası Kayıtlar</div>
+          <div class="dataTables_paginate" id="dosya_listesi_table_paginate"><ul class="pagination">
+            <li class="paginate_button previous${listPageNo <= 1 ? ' disabled' : ''}" id="dosya_listesi_table_previous"><a href="#">Önceki</a></li>
+            <li class="paginate_button active"><a href="#">${listPageNo}</a></li>
+            <li class="paginate_button next${listPageNo >= pages ? ' disabled' : ''}" id="dosya_listesi_table_next"><a href="#">Sonraki</a></li>
+          </ul></div>`);
+        host.querySelectorAll('button[data-row]').forEach((b) => b.addEventListener('click', () => openCase(listRows[Number(b.getAttribute('data-row'))])));
+        const prev = document.getElementById('dosya_listesi_table_previous');
+        prev.querySelector('a').addEventListener('click', (e) => {
+          e.preventDefault();
+          if (prev.classList.contains('disabled')) return;
+          listPageNo -= 1;
+          setTimeout(renderList, 200);
+        });
+        const next = document.getElementById('dosya_listesi_table_next');
+        next.querySelector('a').addEventListener('click', (e) => {
+          e.preventDefault();
+          if (next.classList.contains('disabled')) return;
+          listPageNo += 1;
+          setTimeout(renderList, 200);
+        });
+        maybePopup('list');
+      }
+
+      if ((multi || allStatus) && !window.jQuery) {
+        // The list as the page's DataTables instance holds it; the date cell has a sort value of its own.
+        const $ = () => ({
+          DataTable: () => ({
+            settings: () => [{ oFeatures: { bServerSide: false } }],
+            rows: () => ({ data: () => ({ toArray: () => listRows.map((c) => (sessionStorage.getItem('mockLastMenu') === 'danistay'
+              ? [c.mahkeme, c.esas, c.tur, c.durum ? statusText(c) : 'Açık', '01/02/2022', '<button>Dosya Görüntüle</button>']
+              : [c.rol || 'Davacı', c.mahkeme, c.esas, c.tur, { display: '01/02/2024', '@data-order': '20240201' }, statusText(c), '<button>Dosya Görüntüle</button>'])) }) })
+          })
+        });
+        $.fn = { DataTable() {}, dataTable: { isDataTable: (t) => t.id === 'dosya_listesi_table' && !window.__mockNoListApi && sessionStorage.getItem('mockNoListApi') !== '1' } };
+        window.jQuery = $;
+      }
+
+      window.DosyaSorgula = {
+        dosyaSorgula(type, fromPager) {
+          // A query of the form begins at the first page; the pager asks for its own.
+          if (!fromPager) portalPage = 1;
+          const yargi = document.getElementById('yargiTuru').value;
+          const court = document.getElementById('mahkeme').value;
+          const durum = (document.querySelector('input[name="dosyaDurumu"]:checked') || {}).value || '1';
+          const esas = type === 1 ? `${document.getElementById('dosyaYil').value.trim()}/${document.getElementById('dosyaSira').value.trim()}` : '';
+          window.__mockLastQuery = { yargi, court, durum, ...(esas ? { esas } : {}) };
+          (window.__mockQueries = window.__mockQueries || []).push(window.__mockLastQuery);
+          const all = [...OTHER_CASES.slice(0, 11), ...(listMissing && reloaded ? [] : [OUR_CASE]), ...OTHER_CASES.slice(11)]
+            .filter((c) => !(reloaded && gone.includes(c.esas)) && !hiddenNow().includes(c.esas));
+          const found = all.filter((c) => c.yargi === yargi && (!court || c.court === court) && (allStatus || c.durum === durum) && (!esas || c.esas === esas));
+          // One answer holds at most 1000 records; the portal's pager shows the pages of the rest.
+          const pages = Math.max(1, Math.ceil(found.length / PORTAL_LIMIT));
+          if (portalPage > pages) portalPage = 1;
+          listRows = found.slice((portalPage - 1) * PORTAL_LIMIT, portalPage * PORTAL_LIMIT);
+          listPageNo = 1;
+          document.getElementById('listHost').innerHTML = '';
+          const pager = document.getElementById('dynamic_page');
+          if (pager) {
+            pager.innerHTML = pages > 1
+              ? `<ul class="pagination bootpag"><li data-lp="${Math.max(1, portalPage - 1)}" class="prev${portalPage === 1 ? ' disabled' : ''}"><a href="#">«</a></li>${
+                Array.from({ length: pages }, (_, i) => `<li data-lp="${i + 1}"${i + 1 === portalPage ? ' class="active"' : ''}><a href="#">${i + 1}</a></li>`).join('')
+              }<li data-lp="${Math.min(pages, portalPage + 1)}" class="next${portalPage === pages ? ' disabled' : ''}"><a href="#">»</a></li></ul>`
+              : '';
+            pager.querySelectorAll('li[data-lp] a').forEach((a) => a.addEventListener('click', (e) => {
+              e.preventDefault();
+              const li = a.parentElement;
+              if (li.classList.contains('disabled') || li.classList.contains('active')) return;
+              // live: the next page is asked for; dead: as on the portal, the same query again
+              if (pagerLive) portalPage = Number(li.getAttribute('data-lp'));
+              window.DosyaSorgula.dosyaSorgula(0, true);
+            }));
+          }
+          setTimeout(renderList, 300);
+        },
+        dosyalariGetir() {
+          const daire = document.getElementById('danistayDairesi').value;
+          window.__mockLastQuery = { daire };
+          (window.__mockQueries = window.__mockQueries || []).push({ daire });
+          // allStatus=1 (the list of cases): a closed case in the 1st Daire, an open one in the 2nd
+          listRows = allStatus && !danistay
+            ? (daire === '230' ? [{ mahkeme: 'Danıştay 19. Daire Başkanlığı', esas: '2024/999', tur: 'Memur Yargılama', durum: '0' }]
+              : daire === '231' ? [{ mahkeme: 'Danıştay 2. Daire Başkanlığı', esas: '2023/77', tur: 'İdari Dava', durum: '1' }] : [])
+            : daire === '230' && !(listMissing && reloaded)
+              ? [{ mahkeme: 'Danıştay 19. Daire Başkanlığı', esas: '2022/9999', tur: 'Memur Yargılama', ours: true }]
+              : [];
+          listPageNo = 1;
+          document.getElementById('listHost').innerHTML = '';
+          setTimeout(renderList, 300);
+        }
+      };
+
+      function openCase(c) {
+        fadeIn(wrap);
+        document.body.classList.add('modal-open');
+        document.getElementById('dosya_evrak_bilgileri_result').innerHTML = '';
+        if (multi) {
+          multiCase = c && !c.ours ? c : null;
+          totalPages = multiCase ? (c.repeats ? 2 : 1) : (singlePage ? 1 : 2);
+        }
+        if (c && c.ours) {
+          titleEl.textContent = OUR_TITLE;
+        } else {
+          titleEl.textContent = danistay ? `${c.mahkeme} ${c.esas}` : `${c.esas} - ${c.mahkeme} - ${c.tur}`;
+        }
+        // locked=<esas no>: the portal shows only the tabs the user may open for this case; the Evrak
+        // tab stays in the page, hidden, and pressing it is answered with "no permission".
+        const locked = Boolean(c && !c.ours && c.esas === params.get('locked'));
+        for (const el of [liInfo, liEvrak, paneInfo, paneEvrak]) el.style.display = locked ? 'none' : '';
+        if (locked) return;
+        // The case window opens on another tab than Evrak (as for some case types on the portal).
+        switchTab('info', true);
+        maybePopup('case');
+      }
+      window.__mockShowCase = () => { listMissing = false; openCase(danistay ? { ours: true } : OUR_CASE); };
+      document.getElementById('mainModalCloseBtn').setAttribute('data-dismiss', 'modal');
+      document.getElementById('mainModalCloseBtn').addEventListener('click', () => {
+        wrap.classList.remove('in');
+        wrap.style.display = 'none';
+        document.body.classList.remove('modal-open');
+      });
+
+      // Hiding cases (UYAP İşlemlerim, as seen on 2026-12-17): Dosya Gizleme has the form of Dosya
+      // Sorgulama under its own title, its general query button has no id and #btnQueryDoc queries by
+      // esas no; each row has “Dosyayı Gizle”. Dosya Gizliliği Kaldırma lists the hidden cases with a box
+      // each and #btnView. Both ask the portal's own question (a bootbox window with “İptal” and
+      // “Onayla”), answered by the extension as the user said on its page. Hidden cases: sessionStorage “mockHidden”
+      // (esas numbers); no query lists them.
+      function hiddenNow() { return JSON.parse(sessionStorage.getItem('mockHidden') || '[]'); }
+      const setHidden = (list) => sessionStorage.setItem('mockHidden', JSON.stringify(list));
+      window.__mockHide = (esas) => { setHidden([...new Set([...hiddenNow(), esas])]); return true; };
+      window.__mockHiddenList = () => hiddenNow();
+      window.__mockConfirms = Number(sessionStorage.getItem('mockConfirms') || 0);
+      function portalConfirm(text, onYes) {
+        const box = document.createElement('div');
+        box.className = 'bootbox modal fade bootbox-confirm in';
+        box.style.display = 'block';
+        box.innerHTML = `<div class="modal-dialog"><div class="modal-content"><div class="modal-body"><div class="bootbox-body">${text}</div></div>
+          <div class="modal-footer"><button data-bb-handler="cancel" type="button" class="btn btn-default">İptal</button><button data-bb-handler="confirm" type="button" class="btn btn-primary">Onayla</button></div></div></div>`;
+        document.body.append(box);
+        // Counted across loads of the tab (Kâtip may load the page again from the menu meanwhile)
+        window.__mockConfirms = Number(sessionStorage.getItem('mockConfirms') || 0) + 1;
+        sessionStorage.setItem('mockConfirms', String(window.__mockConfirms));
+        box.querySelector('[data-bb-handler="cancel"]').addEventListener('click', () => box.remove());
+        box.querySelector('[data-bb-handler="confirm"]').addEventListener('click', () => { box.remove(); setTimeout(onYes, 300); });
+      }
+      const everyCase = () => [...OTHER_CASES, OUR_CASE];
+      function showHidePage() {
+        const hideForm = `<select id="yargiTuru" name="yargiTuru"><option value="0" selected>Ceza</option><option value="1">Hukuk</option><option value="2">İcra</option></select>
+          <select id="mahkeme" name="mahkeme"><option value="">Tümü</option></select>
+          <label><input type="radio" value="1" name="dosyaDurumu" checked> Açık</label> <label><input type="radio" value="0" name="dosyaDurumu"> Kapalı</label>
+          <button class="btn btn-success" type="button" id="mockHideGeneral">Dosya Sorgula</button>
+          <input type="text" id="dosyaYil" style="width:60px"> <input type="text" id="dosyaSira" style="width:80px">
+          <button class="btn btn-success" type="button" id="btnQueryDoc">Dosya Sorgula</button>`;
+        content.innerHTML = realFrame
+          ? portlet('Dosya Gizleme', `<div class="row"><form action="#" class="form-horizontal form-row-seperated"><div class="form-body"><div class="tabbable-custom tabs-below"><div class="tab-content"><div class="tab-pane active" id="tab_genel_sorgula">${hideForm}</div></div></div></div></form><div id="dosya_listesi_table_div" class="col-md-12 table-scrollable"><div id="listHost"></div></div></div>`)
+          : `<span class="caption-subject">Dosya Gizleme</span>
+          ${hideForm}
+          <div id="listHost"></div>`;
+        const query = (byEsas) => {
+          const yargi = document.getElementById('yargiTuru').value;
+          const durum = document.querySelector('input[name="dosyaDurumu"]:checked').value;
+          const esas = byEsas ? `${document.getElementById('dosyaYil').value.trim()}/${document.getElementById('dosyaSira').value.trim()}` : '';
+          (window.__mockHideQueries = window.__mockHideQueries || []).push({ yargi, durum, esas });
+          const rows = everyCase().filter((c) => c.yargi === yargi && c.durum === durum && (!esas || c.esas === esas) && !hiddenNow().includes(c.esas));
+          document.getElementById('listHost').innerHTML = '';
+          setTimeout(() => {
+            const host = document.getElementById('listHost');
+            if (!host) return;
+            const body = rows.length
+              ? rows.map((c, i) => `<tr><td>${c.rol || 'Davacı'}</td><td>${c.mahkeme}</td><td>${c.esas}</td><td>01.02.2024 10:00</td><td>${statusText(c)}</td><td><button class="btn btn-danger btn-md" data-i="${i}">Dosyayı Gizle</button></td></tr>`).join('')
+              : '<tr class="odd"><td valign="top" colspan="6" class="dataTables_empty">Kayıt bulunamadı</td></tr>';
+            intoList(host, `<table id="dosya_listesi_table"><thead><tr><th>Taraf Rolü</th><th>Mahkeme Adı</th><th>Esas No</th><th>Dosya Açılış Tarihi</th><th>Dosya Durumu</th><th>Dosya Gizle</th></tr></thead><tbody id="dosya_listesi_result">${body}</tbody></table>
+              <div class="dataTables_info" id="dosya_listesi_table_info">${rows.length} Kayıttan 1 - ${rows.length} Arası Kayıtlar</div>`);
+            host.querySelectorAll('button[data-i]').forEach((b) => b.addEventListener('click', () => {
+              const c = rows[Number(b.getAttribute('data-i'))];
+              portalConfirm('Bu işlemi onayladığınız taktirde; ilgili dava dosyası, Vatandaş Portal Bilgi Sistemi ve E-Devlet üzerinden sorgulamalara KAPATILACAKTIR ve GÖRÜNTÜLENEMEYECEKTİR.', () => { window.__mockHide(c.esas); query(byEsas); });
+            }));
+          }, 300);
+        };
+        document.getElementById('mockHideGeneral').addEventListener('click', () => query(false));
+        document.getElementById('btnQueryDoc').addEventListener('click', () => query(true));
+      }
+      function showHiddenPage() {
+        content.innerHTML = realFrame
+          ? portlet('Vatandaş Gizli Dosya Sorgula', '<div class="row"><div id="result_table_div"><div id="listHost"></div><button id="btnView" class="btn btn-info" type="button">Seçili Dosyaları Göster</button></div></div>')
+          : '<span class="caption-subject">Vatandaş Gizli Dosya Sorgula</span><div id="listHost"></div><button id="btnView" class="btn btn-info" type="button">Seçili Dosyaları Göster</button>';
+        const draw = () => {
+          const host = document.getElementById('listHost');
+          if (!host) return;
+          const rows = everyCase().filter((c) => hiddenNow().includes(c.esas));
+          const body = rows.length
+            ? rows.map((c) => `<tr><td><div class="md-checkbox"><input type="checkbox" class="md-check checkboxes gizliDosyalar" value="${c.esas}"><label>Seç</label></div></td><td>${c.mahkeme}</td><td>${c.esas}</td><td>${c.tur}</td><td>01.02.2024</td></tr>`).join('')
+            : '<tr class="odd"><td valign="top" colspan="5" class="dataTables_empty">Kayıt bulunamadı</td></tr>';
+          intoList(host, `<table id="dosya_listesi_table"><thead><tr><th></th><th>Birim Adı</th><th>Dosya No</th><th>Dosya Türü</th><th>Açılış Tarihi</th></tr></thead><tbody id="dosya_listesi_result">${body}</tbody></table>
+            <div class="dataTables_info" id="dosya_listesi_table_info">${rows.length} Kayıttan</div>`);
+        };
+        setTimeout(draw, 400);
+        document.getElementById('btnView').addEventListener('click', () => {
+          const chosen = Array.from(document.querySelectorAll('input.gizliDosyalar:checked')).map((b) => b.value);
+          if (!chosen.length) return;
+          portalConfirm('Bu işlemi onayladığınız taktirde; ilgili dava dosyası, UYAP Vatandaş Portal Bilgi Sistemi ve E-Devlet üzerinden sorgulamalara açılacak ve görüntülenebilecektir. Onaylıyor musunuz?', () => {
+            setHidden(hiddenNow().filter((e) => !chosen.includes(e)));
+            (window.__mockShownAgain = window.__mockShownAgain || []).push(...chosen);
+            draw();
+          });
+        });
+      }
+
+      window.menuButtonClick = (id) => {
+        if (id === '15360' || id === '30209') {
+          const sub = document.getElementById(`sub_${id}`);
+          sub.style.display = sub.style.display === 'none' ? 'block' : 'none';
+          document.getElementById(`li_${id}`).classList.toggle('open', sub.style.display === 'block');
+          return;
+        }
+        // As on the portal, the pages of UYAP İşlemlerim are loaded anew.
+        if (id === '15104' || id === '21250') {
+          const url = new URL(window.location.href);
+          url.searchParams.set('menuId', id);
+          window.location.href = url.toString();
+          return;
+        }
+        if (id === '12573' && menuReload) {
+          const url = new URL(window.location.href);
+          url.searchParams.set('menuId', '12573');
+          window.location.href = url.toString();
+          return;
+        }
+        if (id === '12573') withPace(() => showQueryPage('dosya'));
+        if (id === '28934') withPace(() => showQueryPage('danistay'));
+        // As on the portal, Duruşma Sorgulama loads the whole page anew (index.jsp?menuId=12577).
+        if (id === '12577') {
+          const url = new URL(window.location.href);
+          url.searchParams.set('menuId', '12577');
+          window.location.href = url.toString();
+        }
+      };
+
+      // Duruşma Sorgulama, as seen on 2026-12-13: a date range ("dd.mm.yyyy"), ready ranges, the day
+      // count, and the list (#dosya_listesi_table) drawn again for every query.
+      const dayOffset = (n, h) => {
+        const d = new Date();
+        d.setHours(h, 0, 0, 0);
+        d.setDate(d.getDate() + n);
+        return d;
+      };
+      const HEARINGS = [
+        [-10, 10, 'Örnek 1. Asliye Hukuk Mahkemesi', '2023/101', 'Günü Verildi'],
+        [3, 9, 'Örnek 1. Asliye Hukuk Mahkemesi', '2024/999', 'Günü Verildi'],
+        [20, 11, 'Örnek 2. Asliye Hukuk Mahkemesi', '2023/102', 'Düştü'],
+        [40, 14, 'Örnek 1. Asliye Ceza Mahkemesi', '2022/7', 'Günü Verildi'],
+        [400, 10, 'Örnek 2. Asliye Hukuk Mahkemesi', '2023/104', 'Günü Verildi']
+      ].map(([n, h, birim, no, sonuc]) => ({ at: dayOffset(n, h), birim, no, sonuc }));
+      const pad2 = (n) => String(n).padStart(2, '0');
+      const trDay = (d) => `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`;
+      const parseTrDay = (t) => {
+        const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(String(t || ''));
+        return m ? new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])) : null;
+      };
+      function showHearingPage() {
+        const ranges = `<label><input type="radio" name="aralikSecenegi" value="1" id="aDay">Bir Gün</label>
+            <label><input type="radio" name="aralikSecenegi" value="4" id="aMonth">Bir Ay</label>`;
+        const dates = `<input type="text" id="baslangicTarihi" value="${trDay(new Date())}"> - <input type="text" id="bitisTarihi" value="${trDay(new Date())}">
+          <span id="secili_gun_sayisi">Toplam <strong>1 Gün </strong> Seçilidir.</span>`;
+        const ask = '<button class="btn btn-success" id="btnQueryDoc" type="button" onclick="DurusmaSorgula.durusmalariGetir();">Duruşma Sorgula</button>';
+        // real=1: the ready ranges in the panel's title, the form in its body, the list under the form
+        content.innerHTML = realFrame
+          ? portlet('Duruşma Sorgulama', `<form action="#" class="form-horizontal form-row-seperated"><div class="form-body"><div class="form-group"><div class="col-md-3">${dates}</div></div><div class="form-group"><div class="col-md-2">${ask}</div></div></div></form><div class="table-scrollable"><div id="hearingHost"></div></div>`, `<div class="btn-group btn-group-devided">${ranges}</div>`)
+          : `<h3>Duruşma Sorgulama</h3>
+          <div class="actions">
+            ${ranges}
+          </div>
+          ${dates}
+          ${ask}
+          <div id="hearingHost"></div>`;
+        withCaseWindow();
+        const count = () => {
+          const a = parseTrDay(document.getElementById('baslangicTarihi').value);
+          const b = parseTrDay(document.getElementById('bitisTarihi').value);
+          const n = a && b ? Math.round((b - a) / 86400000) + 1 : 0;
+          document.getElementById('secili_gun_sayisi').innerHTML = `Toplam <strong>${n} Gün </strong> Seçilidir.`;
+        };
+        document.getElementById('baslangicTarihi').addEventListener('change', count);
+        document.getElementById('bitisTarihi').addEventListener('change', count);
+        renderHearings([]);
+      }
+      function renderHearings(rows) {
+        const host = document.getElementById('hearingHost');
+        if (!host) return;
+        const head = ['Birim', 'Dosya No', 'Dosya Türü', 'Duruşma Tarihi', 'İşlem', 'Sonuç', ''];
+        const body = rows.length === 0
+          ? '<tr class="odd"><td valign="top" colspan="7" class="dataTables_empty">Gösterilecek kayıt bulunamadı.</td></tr>'
+          : rows.map((x, i) => `<tr role="row" class="${i % 2 ? 'even' : 'odd'}"><td>${x.birim}</td><td>${x.no}</td><td>Hukuk Dava Dosyası</td><td data-order="${x.at.getTime()}">${trDay(x.at)} ${pad2(x.at.getHours())}:00:00</td><td>Duruşma</td><td>${x.sonuc}</td><td></td></tr>`).join('');
+        intoList(host, `<table id="dosya_listesi_table" role="grid"><thead><tr role="row">${head.map((h, i) => `<th${i === 6 ? ' id="eDurusmaLabel"' : ''}>${h}</th>`).join('')}</tr></thead><tbody id="dosya_listesi_result">${body}</tbody></table>
+          <div class="dataTables_info" id="dosya_listesi_table_info">${rows.length ? `${rows.length} Kayıttan 1 - ${rows.length} Arası Kayıtlar` : 'Kayıt Yok'}</div>
+          <ul class="pagination"><li class="paginate_button previous disabled" id="dosya_listesi_table_previous"><a href="#">Önceki</a></li>
+          <li class="paginate_button next disabled" id="dosya_listesi_table_next"><a href="#">Sonraki</a></li></ul>`);
+      }
+      window.DurusmaSorgula = {
+        durusmalariGetir() {
+          const from = document.getElementById('baslangicTarihi').value;
+          const to = document.getElementById('bitisTarihi').value;
+          const a = parseTrDay(from);
+          const b = parseTrDay(to);
+          const days = a && b ? Math.round((b - a) / 86400000) + 1 : 0;
+          // Kept across the page's reloads (window.__mockHearingQueries reads them).
+          const asked = JSON.parse(sessionStorage.getItem('mockHearingQueries') || '[]');
+          asked.push({ from, to, days });
+          sessionStorage.setItem('mockHearingQueries', JSON.stringify(asked));
+          pace.className = 'pace pace-active';
+          setTimeout(() => {
+            const end = b ? new Date(b.getFullYear(), b.getMonth(), b.getDate() + 1) : null;
+            renderHearings(days > 0 && days <= 30 ? HEARINGS.filter((x) => x.at >= a && x.at < end) : []);
+            requestAnimationFrame(() => { pace.className = 'pace pace-inactive'; });
+          }, 300);
+        }
+      };
+
+      Object.defineProperty(window, '__mockHearingQueries', {
+        get: () => JSON.parse(sessionStorage.getItem('mockHearingQueries') || '[]'),
+        configurable: true
+      });
+      if (realFrame) wrap.remove();
+      if (params.get('menuId') === '12577') {
+        withPace(showHearingPage, 500);
+      } else if (params.get('menuId') === '15104') {
+        withPace(showHidePage, 500);
+      } else if (params.get('menuId') === '21250') {
+        withPace(showHiddenPage, 500);
+      } else if (params.get('menuId') === '12573') {
+        withPace(() => showQueryPage('dosya'), 500);
+      } else if (reloaded && reloadTo === 'query') {
+        withPace(() => showQueryPage(sessionStorage.getItem('mockLastMenu') || (danistay ? 'danistay' : 'dosya')), 500);
+      } else {
+        withPace(showHome, 500);
       }
     })();
   </script>

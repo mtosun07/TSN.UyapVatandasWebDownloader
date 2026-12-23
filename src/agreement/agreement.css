@@ -1,155 +1,218 @@
-.page {
-  max-width: 760px;
-  margin: 0 auto;
-  padding: var(--s8) var(--s6) 200px;
+/* Kullanıcı sözleşmesi: a task page (ui/shell.css); the text is a .doc-sheet. */
+
+/* Room for the reading bar under the page */
+.agreement-page {
+  padding-bottom: 72px;
 }
 
-.masthead {
-  margin-bottom: var(--s5);
+.agreement-page .page-head {
+  margin-bottom: var(--s4);
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  margin: 0 0 var(--s4);
-  font-family: var(--font-figure);
-  font-size: var(--fs-lg);
-  font-weight: 600;
-}
-
-.lead {
-  max-width: 64ch;
+.agreement-page .lead {
   margin: 0;
-  color: var(--ink-2);
-  font-size: 15px;
-  line-height: 1.6;
 }
 
-.muted {
-  color: var(--ink-3);
+/*
+ * The consent comes after the text, in the flow of the page: the whole window is for reading. It is a
+ * panel like the text above it.
+ */
+.agreement-end {
+  height: 1px;
 }
 
-.notice {
-  margin-bottom: var(--s5);
-}
-
-/* The agreement itself: a sheet of paper on the shelf */
-.agreement {
-  padding: var(--s8) var(--s8) var(--s6);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--paper);
-  font-size: 14.5px;
-  line-height: 1.65;
-}
-
-.agreement h1 {
-  margin: 0 0 var(--s4);
-  font-size: 24px;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
-}
-
-.agreement h2 {
-  margin: var(--s6) 0 var(--s2);
-  font-size: 16px;
-  line-height: 1.35;
-}
-
-.agreement p {
-  margin: 0 0 var(--s3);
-  max-width: 70ch;
-}
-
-.agreement ul {
-  margin: 0 0 var(--s3);
-  padding-left: var(--s6);
-  max-width: 68ch;
-}
-
-.agreement li {
-  margin-bottom: var(--s1);
-}
-
-.agreement blockquote {
-  margin: 0 0 var(--s5);
-  padding: var(--s3) var(--s4);
-  border-left: 4px solid var(--stamp);
-  border-radius: 4px;
-  background: var(--stamp-soft);
-}
-
-.agreement blockquote p:last-child {
-  margin-bottom: 0;
-}
-
-.agreement hr {
-  margin: var(--s5) 0;
-  border: 0;
-  border-top: 1px solid var(--line);
-}
-
-.agreement code {
-  padding: 0 3px;
-  border-radius: 3px;
-  background: var(--shelf);
-  font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 0.92em;
-}
-
-.agreement a {
-  color: var(--stamp);
-  text-underline-offset: 3px;
-}
-
-/* Consent bar stays in view while the text is read */
 .consent {
+  margin-top: var(--s5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-tab);
+  background: var(--paper);
+}
+
+.consent-inner {
+  padding: var(--s5) var(--s6);
+}
+
+:root[data-design="defter"] .consent {
+  border-width: 1px 0 0;
+  border-color: var(--ink);
+  border-radius: 0;
+  background: transparent;
+}
+
+:root[data-design="defter"] .consent-inner {
+  padding-right: 0;
+  padding-left: 0;
+}
+
+.read-hint {
+  margin: var(--s1) 0 var(--s3);
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+/* While the agreement is to be accepted: a thin bar telling how much of it has been read */
+.read-bar {
   position: fixed;
   right: 0;
   bottom: 0;
   left: 0;
   border-top: 1px solid var(--line-strong);
   background: var(--paper);
-  box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-pop);
 }
 
-.consent-inner {
-  max-width: 760px;
+.read-bar-inner {
+  display: flex;
+  gap: var(--s4);
+  align-items: center;
+  max-width: 820px;
   margin: 0 auto;
-  padding: var(--s4) var(--s6);
+  padding: var(--s3) 36px;
+  font-size: var(--fs-sm);
 }
 
-.check {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--s2);
-  font-size: 14px;
+.read-bar-inner > span:first-child {
+  flex: 1 1 auto;
+}
+
+.read-meter {
+  flex: 0 0 160px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--paper-3);
+}
+
+.read-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--stamp);
+}
+
+.consent-check {
   font-weight: 600;
-  cursor: pointer;
 }
 
-.check input {
-  width: 18px;
-  height: 18px;
-  margin: 2px 0 0;
+/* The portal question before the consent; the addition in bold, “Hiçbiri” plain */
+.portal-choice {
+  grid-template-columns: 1fr 1fr;
+  margin: 0 0 var(--s3);
+}
+
+.portal-choice legend {
+  grid-column: 1 / -1;
+  margin-bottom: var(--s2);
+  font-weight: 600;
+}
+
+.portal-choice .field-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+.portal-choice .choice-plain {
+  font-weight: 400;
+}
+
+@media (max-width: 700px) {
+  .portal-choice {
+    grid-template-columns: 1fr;
+  }
+}
+
+.consent-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
   accent-color: var(--stamp);
-  flex: none;
 }
 
-.consent-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
-  margin-top: var(--s3);
+.consent-check a {
+  color: var(--stamp);
 }
 
 .consent .notice {
   margin: var(--s3) 0 0;
 }
 
+/* Without ML-KEM the reason stands where the log's question would, spaced like it */
+#logUnsupported {
+  margin: 0 0 var(--s3);
+}
+
 .accepted {
   margin: 0;
   color: var(--ok);
   font-weight: 600;
+}
+
+/* The look for a new version, under the consent */
+.update-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-sm);
+}
+
+.update-pref {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.update-text,
+.update-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.update-text:empty {
+  display: none;
+}
+
+.update-note {
+  color: var(--ink-3);
+}
+
+.update-box .link:disabled {
+  color: var(--ink-3);
+  text-decoration: none;
+  cursor: default;
+}
+
+/* The same look as the fields of the other pages */
+.control {
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+:root[data-design="defter"] .read-bar {
+  border-top-color: var(--ink);
+  background: var(--shelf);
+}
+
+@media (max-width: 880px) {
+  .consent-inner {
+    padding: var(--s4);
+  }
+
+  .read-bar-inner {
+    padding: var(--s3) 18px;
+  }
+}
+
+[hidden] {
+  display: none !important;
 }

@@ -1,4 +1,5 @@
 // Builds the installable package katip-<version>.zip from the runtime files only (no tests or documents).
+// Every library under vendor/ must be listed in UCUNCU-TARAF-LISANSLAR.md and carry its licence text.
 // The package must not be written into the project root or into a folder that is itself packaged; it is
 // kept out of version control (*.zip is ignored).
 // Usage: node scripts/paketle.mjs [target-folder]   (default: ../katip-paket next to the project folder)
@@ -9,7 +10,11 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const INCLUDE = ['manifest.json', 'LICENSE', 'SOZLESME.md', '_locales', 'icons', 'src'];
+const INCLUDE = ['manifest.json', 'LICENSE', 'SOZLESME.md', 'GIZLILIK.md', 'CHANGELOG.md', 'UCUNCU-TARAF-LISANSLAR.md', '_locales', 'icons', 'src'];
+// Packaged when present: third-party libraries, one folder per library (see UCUNCU-TARAF-LISANSLAR.md).
+const OPTIONAL = ['vendor'];
+const NOTICE_FILE = 'UCUNCU-TARAF-LISANSLAR.md';
+const LICENSE_NAMES = /^(licen[cs]e|copying)(\.(md|txt))?$/i;
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -97,10 +102,45 @@ function buildZip(files) {
   return Buffer.concat([...locals, centralBuf, end]);
 }
 
+/** Each vendor/<library>/ folder needs its licence text and an entry in the notice file. */
+function checkThirdPartyNotices() {
+  const vendorDir = path.join(ROOT, 'vendor');
+  if (!fs.existsSync(vendorDir)) return [];
+  const notice = fs.readFileSync(path.join(ROOT, NOTICE_FILE), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+  const problems = [];
+  for (const entry of fs.readdirSync(vendorDir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    if (!entry.isDirectory()) {
+      problems.push(`vendor/${entry.name}: kütüphaneler vendor/<kütüphane-adı>/ klasörlerinde tutulmalıdır.`);
+      continue;
+    }
+    const files = fs.readdirSync(path.join(vendorDir, entry.name));
+    if (!files.some((f) => LICENSE_NAMES.test(f))) {
+      problems.push(`vendor/${entry.name}/: lisans metni (LICENSE) yok.`);
+    }
+    if (!notice.includes(`vendor/${entry.name}/`)) {
+      problems.push(`vendor/${entry.name}/: ${NOTICE_FILE} belgesinde listelenmemiş.`);
+    }
+  }
+  return problems;
+}
+
+const problems = checkThirdPartyNotices();
+if (problems.length > 0) {
+  console.error(`Üçüncü taraf kütüphane bildirimi eksik:\n- ${problems.join('\n- ')}`);
+  process.exit(1);
+}
+
+// The setting of the browser tests (src/shared/constants.js) lets the portal's page reach Kâtip's elements
+if (!/^\s*const TEST_BUILD = false;$/m.test(fs.readFileSync(path.join(ROOT, 'src/shared/constants.js'), 'utf8'))) {
+  console.error('src/shared/constants.js: TEST_BUILD kapalı (false) olmadan paket yapılmaz.');
+  process.exit(1);
+}
+
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-const files = INCLUDE.flatMap(listFiles).sort();
+const files = [...INCLUDE, ...OPTIONAL.filter((rel) => fs.existsSync(path.join(ROOT, rel)))].flatMap(listFiles).sort();
 const outDir = path.resolve(process.argv[2] || path.join(ROOT, '..', 'katip-paket'));
-const packagedDirs = INCLUDE.map((rel) => path.join(ROOT, rel));
+const packagedDirs = [...INCLUDE, ...OPTIONAL].map((rel) => path.join(ROOT, rel));
 if (outDir === ROOT || packagedDirs.some((dir) => outDir === dir || outDir.startsWith(dir + path.sep))) {
   console.error('Paket, proje kök klasörüne ya da pakete giren bir klasöre yazılamaz.');
   process.exit(1);

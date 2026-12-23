@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: Etkinlik kaydı</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="activity.css">
+</head>
+<body data-page="activity">
+  <main class="task task-wide">
+    <p class="topline">
+      <img src="../../icons/icon32.png" alt="" width="20" height="20">
+      <span>Kâtip</span>
+    </p>
+    <header class="page-head">
+      <div>
+        <h1>Etkinlik kaydı</h1>
+        <p class="lead">
+          Kâtip’te yapılan işlemler, şifreli olarak ve yalnızca eklenerek tutulan kayıttan. Kayıt bu sayfada,
+          Kâtip parolasıyla açılır; parola ve açılan anahtarlar yalnızca sayfa açıkken bellekte durur.
+        </p>
+      </div>
+    </header>
+    <p id="pageError" class="notice" data-tone="error" role="alert" hidden></p>
+    <div id="reader" class="ar"></div>
+  </main>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/activity-log.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="reader-ui.js"></script>
+  <script src="activity.js"></script>
+</body>
+</html>

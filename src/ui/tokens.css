@@ -1,42 +1,61 @@
 /*
  * Kâtip design tokens.
- * Palette: shelf grey (background), ink (text), manila (the case folder), stamp blue (actions).
+ * Two designs, each in a light and a dark mode; the page carries data-design ("sade" | "defter") and,
+ * unless the system decides, data-mode ("light" | "dark") on <html> (ui/theme.js).
+ *  - Sade: warm light grey and white, one blue accent, the manila case folder as signature.
+ *  - Defter: paper and ink; serif headings, ink-black primary buttons, oxblood accent.
+ * Token names are shared by both designs and every page: shelf (background), paper (surface),
+ * line (borders), ink (text), stamp (accent), primary (main button), manila (the case folder).
  * Contrast targets: body text >= 7:1, secondary text and controls >= 4.5:1 (WCAG 2.2 AA).
- * Type: Segoe UI Variable for reading; Bahnschrift (DIN family, ships with Windows) for figures,
- * case numbers and counters, as on a filed court folder.
+ * Type: Segoe UI Variable for reading; Bahnschrift for figures and case numbers; Defter sets its
+ * headings in Sitka.
  */
 :root {
-  --shelf: #eef0ec;
+  color-scheme: light;
+  --shelf: #f5f5f2;
   --paper: #ffffff;
-  --line: #d6d9d2;
-  --line-strong: #b9beb4;
+  --paper-2: #efefeb;
+  --paper-3: #e7e7e2;
+  --line: #e1e1dc;
+  --line-strong: #c9c9c3;
 
-  --ink: #1a1f2c;
-  --ink-2: #464d5e;
-  --ink-3: #5f6677;
+  --ink: #16171a;
+  --ink-2: #464951;
+  --ink-3: #686c75;
 
-  --manila: #ecdcae;
-  --manila-edge: #cfb878;
-  --manila-ink: #3d3110;
+  --manila: #f2e6c2;
+  --manila-edge: #d9c78f;
+  --manila-ink: #3a2f0f;
+  --manila-band: #d9b85f;
+  --manila-tag: #f7eed3;
+  --manila-tag-ink: #6b5314;
 
-  --stamp: #2b3fa0;
-  --stamp-hover: #23348a;
-  --stamp-soft: #e6e9f7;
+  --stamp: #2e44b0;
+  --stamp-hover: #24379a;
+  --stamp-soft: #e9ecfa;
+  --stamp-ink: #1f2f85;
   --on-stamp: #ffffff;
 
-  --ok: #24693f;
-  --warn-ink: #7a4800;
-  --warn-bg: #fff3d6;
+  --primary: var(--stamp);
+  --primary-hover: var(--stamp-hover);
+  --on-primary: var(--on-stamp);
+
+  --ok: #1d7444;
+  --ok-soft: #e4f3ea;
+  --warn-ink: #8f5300;
+  --warn-bg: #fdf1d8;
   --warn-line: #ecc779;
   --error: #b42318;
-  --error-bg: #fdecea;
+  --error-bg: #fdeceb;
   --error-line: #f2b8b2;
-  --info-bg: #e6e9f7;
+  --info-bg: #e9ecfa;
   --info-line: #b9c1ea;
 
-  --focus: #2b3fa0;
+  --focus: #2e44b0;
+  --shadow-pop: 0 1px 2px rgba(20, 22, 28, 0.06), 0 8px 24px rgba(20, 22, 28, 0.1);
 
   --font-text: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-heading: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --font-figure: Bahnschrift, "DIN Alternate", "DIN 2014", "Roboto Condensed", "Arial Narrow", var(--font-text);
 
   /* Modular scale (≈1.2) */
@@ -56,45 +75,131 @@
   --s6: 24px;
   --s8: 32px;
 
-  --r-control: 7px;
-  --r-tab: 10px;
+  --r-control: 8px;
+  --r-tab: 12px;
 
   --target: 36px;
   --target-lg: 44px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --shelf: #15171c;
-    --paper: #1e2128;
-    --line: #2f333c;
-    --line-strong: #444a55;
+/* Sade, dark */
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --shelf: #111215;
+  --paper: #191a1e;
+  --paper-2: #202227;
+  --paper-3: #282a30;
+  --line: #2a2c32;
+  --line-strong: #3a3d45;
+  --ink: #ebecef;
+  --ink-2: #b3b6bf;
+  --ink-3: #8c909a;
+  --manila: #2b2617;
+  --manila-edge: #50452a;
+  --manila-ink: #efe1b6;
+  --manila-band: #8a733a;
+  --manila-tag: #3a3220;
+  --manila-tag-ink: #efe1b6;
+  --stamp: #8d9fff;
+  --stamp-hover: #a6b4ff;
+  --stamp-soft: #222845;
+  --stamp-ink: #b9c4ff;
+  --on-stamp: #0c1130;
+  --ok: #6fd09a;
+  --ok-soft: #16281e;
+  --warn-ink: #f1c46d;
+  --warn-bg: #2c2312;
+  --warn-line: #6b5524;
+  --error: #ff958b;
+  --error-bg: #331a18;
+  --error-line: #6e3530;
+  --info-bg: #222845;
+  --info-line: #3b4677;
+  --focus: #8d9fff;
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.45);
+}
 
-    --ink: #e8e9ed;
-    --ink-2: #b8bcc7;
-    --ink-3: #9aa0ad;
+/* Defter, light */
+:root[data-design="defter"] {
+  color-scheme: light;
+  --shelf: #faf9f6;
+  --paper: #ffffff;
+  --paper-2: #f3f1ec;
+  --paper-3: #eae7e0;
+  --line: #e5e1d8;
+  --line-strong: #cdc8bc;
+  --ink: #1a1916;
+  --ink-2: #4d4a43;
+  --ink-3: #6e6a61;
+  --manila: #f7f3e8;
+  --manila-edge: #e5e1d8;
+  --manila-ink: #1a1916;
+  --manila-band: #1a1916;
+  --manila-tag: transparent;
+  --manila-tag-ink: #7a2a1e;
+  --stamp: #8b2f22;
+  --stamp-hover: #74271c;
+  --stamp-soft: #f6e9e5;
+  --stamp-ink: #7a2a1e;
+  --on-stamp: #ffffff;
+  --primary: #1a1916;
+  --primary-hover: #34322c;
+  --on-primary: #faf9f6;
+  --ok: #2c6a3f;
+  --ok-soft: #e6f1e8;
+  --warn-ink: #8a5200;
+  --warn-bg: #f9eed6;
+  --warn-line: #e3c27f;
+  --error: #b3261e;
+  --error-bg: #fbeae7;
+  --error-line: #efb9b1;
+  --info-bg: #f3f1ec;
+  --info-line: #cdc8bc;
+  --focus: #8b2f22;
+  --shadow-pop: 0 1px 2px rgba(26, 25, 22, 0.06), 0 8px 24px rgba(26, 25, 22, 0.1);
+  --font-heading: "Sitka Display", "Sitka Heading", Cambria, Georgia, serif;
+  --r-control: 5px;
+  --r-tab: 6px;
+}
 
-    --manila: #3b3324;
-    --manila-edge: #5c4f31;
-    --manila-ink: #f1e3bc;
-
-    --stamp: #8796ec;
-    --stamp-hover: #a3afff;
-    --stamp-soft: #262c47;
-    --on-stamp: #10153a;
-
-    --ok: #7fd19c;
-    --warn-ink: #f6d38a;
-    --warn-bg: #2f2716;
-    --warn-line: #6b5524;
-    --error: #ff9b91;
-    --error-bg: #351c1a;
-    --error-line: #6e3530;
-    --info-bg: #222842;
-    --info-line: #3b4677;
-
-    --focus: #9aaaff;
-  }
+/* Defter, dark */
+:root[data-design="defter"][data-mode="dark"] {
+  color-scheme: dark;
+  --shelf: #151412;
+  --paper: #1b1a17;
+  --paper-2: #23211d;
+  --paper-3: #2c2a25;
+  --line: #2e2c27;
+  --line-strong: #423f38;
+  --ink: #ede9e0;
+  --ink-2: #bdb8ad;
+  --ink-3: #918c81;
+  --manila: #211f1a;
+  --manila-edge: #3a372f;
+  --manila-ink: #ede9e0;
+  --manila-band: #ede9e0;
+  --manila-tag: transparent;
+  --manila-tag-ink: #f0b3a3;
+  --stamp: #e59a86;
+  --stamp-hover: #f0b09f;
+  --stamp-soft: #35221d;
+  --stamp-ink: #f0b3a3;
+  --on-stamp: #1b1210;
+  --primary: #ede9e0;
+  --primary-hover: #ffffff;
+  --on-primary: #151412;
+  --ok: #8fcf9f;
+  --ok-soft: #1a2a1e;
+  --warn-ink: #eac27a;
+  --warn-bg: #2d2414;
+  --warn-line: #5e4a22;
+  --error: #ff8f80;
+  --error-bg: #3a1c18;
+  --error-line: #6e3530;
+  --info-bg: #23211d;
+  --info-line: #423f38;
+  --focus: #e59a86;
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 *,
@@ -162,12 +267,12 @@ select {
 }
 
 .btn-primary {
-  background: var(--stamp);
-  color: var(--on-stamp);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--stamp-hover);
+  background: var(--primary-hover);
 }
 
 .btn-secondary {

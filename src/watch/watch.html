@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: dava takibi</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="watch.css">
+</head>
+<body data-page="watch">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main">
+    <header class="page-head">
+      <div>
+        <h1>Dava takibi</h1>
+        <p class="lead">
+          Takip edilen davalar, her biri kendi sıklığıyla ve saatiyle (varsayılan günde bir, saat 17:30) yeni evrak için
+          denetlenir. Denetim hiçbir zaman kendiliğinden başlamaz: takip süresi dolan dava varsa UYAP Vatandaş Portal’a
+          giriş yapıldığında ya da takip saati geldiğinde açık UYAP sekmesinde sorulur; buradan ya da eklenti penceresinden
+          de başlatılabilir.
+        </p>
+      </div>
+    </header>
+
+    <dl class="stats" id="watchStats" aria-label="Özet" hidden>
+      <div class="stat"><dt>Takipte</dt><dd><span id="statTotal">0</span><small>dava</small></dd></div>
+      <div class="stat" id="statDueBox"><dt>Süresi dolan</dt><dd id="statDue">0</dd></div>
+      <div class="stat" id="statNewBox"><dt>Yeni evrak</dt><dd><span id="statNew">0</span><small id="statNewSub"></small></dd></div>
+      <div class="stat"><dt>Sonraki denetim</dt><dd><span id="statNext">—</span><small id="statNextTime"></small></dd></div>
+    </dl>
+
+    <div class="tabs" role="tablist" aria-label="Dava takibi bölümleri" id="watchTabs">
+      <button role="tab" type="button" id="tab-takip" data-pane="takip" aria-controls="pane-takip" aria-selected="true">Takip edilen davalar<span class="n" id="tabTakipN"></span></button>
+      <button role="tab" type="button" id="tab-liste" data-pane="liste" aria-controls="pane-liste" aria-selected="false">Dava listesi<span class="n" id="tabListeN"></span></button>
+      <button role="tab" type="button" id="tab-ayarlar" data-pane="ayarlar" aria-controls="pane-ayarlar" aria-selected="false">Ayarlar</button>
+    </div>
+
+    <p class="notice" data-tone="warn" id="ownComputer">
+      Takip listesi bu bilgisayarda, tarayıcının eklenti deposunda saklanır ve Chrome kapatılınca silinmez. Dava
+      takibi yalnızca kendi kullanımınızdaki, başkalarıyla paylaşılmayan bir cihazda kullanılmalıdır: bilgisayar,
+      işletim sistemi kullanıcı hesabı ve tarayıcı profili size özel olmalıdır. Kendi güvenliğiniz için, portaldan “Güvenli Çıkış”
+      yapana kadar bilgisayarın başından ayrılmamanız önerilir. Kâtip dava bilgilerini dışarı göndermez.
+    </p>
+
+    <p id="globalError" class="notice" data-tone="error" role="alert" hidden></p>
+    <p id="resultNotice" class="notice" data-tone="info" role="status" hidden></p>
+    <p id="hideStatus" class="notice" data-tone="info" role="status" hidden></p>
+
+    <div id="pane-takip" class="tab-pane" role="tabpanel" aria-labelledby="tab-takip">
+    <!-- Cases taken out of the watch, by name; session memory only -->
+    <section id="removedBlock" class="card" aria-labelledby="removedTitle" hidden>
+      <h2 id="removedTitle" class="card-title">Takipten çıkarılan davalar</h2>
+      <p class="text muted small">
+        Sorgusunda ve esas numarasıyla (açık ve kapalı) yapılan aramada bulunamayan, gizlenen ya da dava listesinden düşen
+        davalar takipten kendiliğinden çıkarılır. İndirilmiş dosyalara dokunulmaz. Bu notlar tarayıcı kapatılınca silinir;
+        işlem kaydında da yer alır.
+      </p>
+      <ul id="removedList" class="watch-list"></ul>
+      <div class="button-row">
+        <button id="removedSeenBtn" class="btn btn-quiet" type="button">Gördüm</button>
+      </div>
+    </section>
+
+    <!-- No watched case -->
+    <section id="emptyBlock" class="card" aria-labelledby="emptyTitle" hidden>
+      <h2 id="emptyTitle" class="card-title">Takip edilen dava yok</h2>
+      <p class="text">Davalar üç yoldan takibe alınır:</p>
+      <ul class="text">
+        <li>UYAP sekmesinde dava dosyası açıkken eklenti penceresinde <strong>Davayı takip et</strong>;</li>
+        <li>aşağıdaki <strong>Dava listesi</strong> tablosunda davalar seçilip <strong>Seçilenleri takip et</strong>;</li>
+        <li><strong>Birden çok dava indir</strong> sayfasında listelerden davalar seçilip <strong>Seçilenleri takip et</strong> (farklı sorgulardan seçilebilir).</li>
+      </ul>
+    </section>
+
+    <!-- The watched cases -->
+    <section id="watchBlock" class="card" aria-labelledby="watchTitle" hidden>
+      <div class="card-head">
+        <h2 id="watchTitle" class="card-title">Takip edilen davalar</h2>
+        <p id="watchStatus" class="status" data-tone="neutral" role="status"></p>
+      </div>
+      <p id="watchSummary" class="summary-line"></p>
+      <p id="manyNote" class="notice" data-tone="warn" hidden></p>
+      <div class="button-row">
+        <button id="nowBtn" class="btn btn-primary" type="button">Şimdi denetle</button>
+        <button id="newBtn" class="btn btn-primary" type="button" hidden>Yenileri indir</button>
+        <button id="remindBtn" class="btn btn-secondary" type="button">Takip sürelerini denetle</button>
+        <button id="stopBtn" class="btn btn-secondary" type="button" hidden>Denetimi durdur</button>
+        <button id="logBtn" class="btn btn-quiet" type="button">İşlem kaydını aç</button>
+      </div>
+      <p id="nowNote" class="text muted small" hidden></p>
+      <div class="table-wrap">
+        <table class="data-table watch-table">
+          <thead>
+            <tr><th class="num-col">#</th><th>Dava</th><th>Sıklık ve saat</th><th>Son denetim ve durum</th><th>Yeni evrak</th><th class="row-actions"><span class="visually-hidden">İşlemler</span></th></tr>
+          </thead>
+          <tbody id="caseList"></tbody>
+        </table>
+      </div>
+      <div class="button-row">
+        <button id="clearBtn" class="btn btn-quiet btn-danger-text" type="button">Takip listesini kaldır</button>
+      </div>
+      <div id="clearAsk" class="notice" data-tone="warn" hidden>
+        <p class="text">Bütün davalar takipten çıkarılsın mı? İndirilmiş dosyalara ve indirme geçmişine dokunulmaz.</p>
+        <div class="button-row">
+          <button id="clearYesBtn" class="btn btn-secondary" type="button">Evet, listeyi kaldır</button>
+          <button id="clearNoBtn" class="btn btn-quiet" type="button">Vazgeç</button>
+        </div>
+      </div>
+      <p class="muted small">
+        Takip kaydı dava adı içermez: davalar, bu tarayıcı oturumunun işlem kaydında adları bulunduğu sürece
+        adlarıyla, bulunmadığında esas numaralarıyla gösterilir.
+      </p>
+    </section>
+
+    </div>
+
+    <div id="pane-liste" class="tab-pane" role="tabpanel" aria-labelledby="tab-liste" hidden>
+    <!-- The list of cases -->
+    <section id="listBlock" class="card" aria-labelledby="listTitle">
+      <div class="card-head">
+        <h2 id="listTitle" class="card-title">Dava listesi</h2>
+        <p id="listStatus" class="status" data-tone="neutral" role="status"></p>
+      </div>
+      <p class="text muted small">
+        Dosya Sorgulama’da seçilen her yargı türü için bütün mahkemeler, Danıştay Dosya Sorgulama’da davası bulunan
+        her daire sorgulanır (Anayasa Mahkemesi başvuruları kapsam dışıdır). Portal açık ve kapalı davaları birlikte
+        listeler; kapalı görünen davalara da evrak eklenebileceği için hiçbir dava kapalı göründüğü için takipten
+        çıkmaz. Liste satırları (dava adları) yalnızca Chrome kapanana kadar tutulur; kalıcı olarak yalnızca geri
+        çözülemeyen özetler, sayılar ve son alınış zamanı saklanır. Chrome yeniden açıldıktan sonra listeyi görmek
+        için liste yeniden alınmalıdır.
+      </p>
+      <p id="listSummary" class="summary-line"></p>
+      <p id="listNote" class="notice" data-tone="info" role="status" hidden></p>
+      <div class="setting-row">
+        <label class="field-label" for="listKeepSel">Listede tutulacak davalar</label>
+        <select id="listKeepSel" class="control">
+          <option value="all">Tümü</option>
+          <option value="open">Yalnızca açık davalar</option>
+          <option value="closed">Yalnızca açık olmayan davalar</option>
+        </select>
+      </div>
+      <p class="text muted small">
+        Portal açık ve kapalı davaları her zaman birlikte gönderir; seçim, listede sayılan, gösterilen ve yeni dava
+        olarak bildirilen davaları belirler. Takip edilen davanın kapanması ve durum değişikliği her
+        durumda bildirilir.
+      </p>
+      <div class="button-row">
+        <button id="listFetchBtn" class="btn btn-primary" type="button">Tüm davaların listesini al</button>
+        <button id="listSeenBtn" class="btn btn-secondary" type="button" hidden>Değişiklikleri gördüm</button>
+      </div>
+      <ul id="listChanges" class="watch-list"></ul>
+
+      <fieldset id="listPrefs" class="sub-card">
+        <legend class="sub-title">Düzenli yenileme</legend>
+        <div class="setting-row">
+          <label class="check" for="listOnChk">
+            <input id="listOnChk" type="checkbox">
+            <span>Listeyi düzenli olarak yenile</span>
+          </label>
+          <span class="every" id="listEvery"></span>
+        </div>
+        <p class="text muted small">
+          Yenileme süresi, seçilen gün sayısı geçtiğinde seçilen saatte dolar. Liste kendiliğinden alınmaz: UYAP Vatandaş
+          Portal’a giriş yapıldığında ya da saat geldiğinde açık UYAP sekmesinde sorulur; hatırlatma açıksa eklenti
+          simgesinde de gösterilir.
+        </p>
+        <fieldset id="listTypes" class="types">
+          <legend class="field-label">Listesi alınacak yargı türleri</legend>
+          <div id="listTypeList" class="types-list"></div>
+          <p id="listTypesNote" class="text muted small"></p>
+        </fieldset>
+      </fieldset>
+
+      <section id="listRowsBox" class="sub-card" aria-labelledby="listRowsTitle" hidden>
+        <h3 id="listRowsTitle" class="sub-title">Listedeki davalar</h3>
+        <div class="filters">
+          <label class="filter">
+            <span class="field-label">Durum</span>
+            <select id="listStatusSel" class="control">
+              <option value="all">Tümü</option>
+              <option value="open">Açık</option>
+              <option value="closed">Kapalı</option>
+            </select>
+          </label>
+          <label class="filter">
+            <span class="field-label">Yargı türü</span>
+            <select id="listKindSel" class="control">
+              <option value="">Tümü</option>
+            </select>
+          </label>
+          <label class="filter filter-wide">
+            <span class="field-label">Ara</span>
+            <input id="listSearch" class="control" type="search" placeholder="Mahkeme, esas no, dosya türü, durum…">
+          </label>
+        </div>
+        <p id="listShown" class="text muted small"></p>
+        <div class="table-wrap">
+          <table class="rows-table" id="listTable">
+            <thead>
+              <tr>
+                <th class="pick"><input id="listAllChk" type="checkbox" aria-label="Görünen davaların tümünü seç"></th>
+                <th><button class="sort" type="button" data-sort="kind">Yargı türü</button></th>
+                <th><button class="sort" type="button" data-sort="court">Mahkeme / daire</button></th>
+                <th><button class="sort" type="button" data-sort="no">Esas no</button></th>
+                <th><button class="sort" type="button" data-sort="type">Dosya türü</button></th>
+                <th><button class="sort" type="button" data-sort="opened">Açılış tarihi</button></th>
+                <th><button class="sort" type="button" data-sort="status">Durum</button></th>
+                <th><button class="sort" type="button" data-sort="role">Rol</button></th>
+                <th><button class="sort" type="button" data-sort="last">Son indirme</button></th>
+                <th><button class="sort" type="button" data-sort="watched">Takip</button></th>
+              </tr>
+            </thead>
+            <tbody id="listRows"></tbody>
+          </table>
+        </div>
+        <p class="text muted small">Danıştay listesinde taraf rolü sütunu bulunmadığı için Danıştay davalarında rol boş kalır.</p>
+        <div class="button-row">
+          <button id="listWatchBtn" class="btn btn-secondary" type="button" disabled>Seçilenleri takip et</button>
+          <button id="listUnwatchBtn" class="btn btn-quiet btn-danger-text" type="button" disabled>Seçilenleri takipten çıkar</button>
+          <button id="listHideBtn" class="btn btn-quiet btn-danger-text" type="button" disabled>Seçilenleri gizle…</button>
+        </div>
+        <p class="text muted small">
+          <strong>Seçilenleri gizle…</strong> dava dosyalarını UYAP sekmesinde portalın Dosya Gizleme sayfasında gizler: portalın
+          onay sorusu burada gösterilir ve onaylarsanız Kâtip soruyu sizin adınıza “Onayla” ile yanıtlar. Danıştay dava dosyaları
+          gizlenemez. Portal üzerinden gizlenmiş dava dosyaları ve gizliliğin kaldırılması (gizleme de yapılabilir):
+          <button id="hiddenPageBtn" class="link" type="button">Dosya gizliliği</button>.
+        </p>
+      </section>
+    </section>
+
+    </div>
+
+    <div id="pane-ayarlar" class="tab-pane" role="tabpanel" aria-labelledby="tab-ayarlar" hidden>
+    <!-- Settings -->
+    <section id="prefsBlock" class="card" aria-labelledby="prefsTitle">
+      <h2 id="prefsTitle" class="card-title">Ayarlar</h2>
+      <div class="setting-row">
+        <span class="field-label" id="everyLabel">Yeni eklenen davaların takip sıklığı</span>
+        <span class="every" id="everyDefault"></span>
+      </div>
+      <div class="setting-row">
+        <span class="field-label" id="timeLabel">Yeni eklenen davaların takip saati</span>
+        <span class="every" id="timeDefault"></span>
+      </div>
+      <div class="setting-row">
+        <label class="field-label" for="newCasesSel">Yeni açılan davaları bildir</label>
+        <select id="newCasesSel" class="control">
+          <option value="off">Bildirme</option>
+          <option value="all">Bütün yargı türlerinde</option>
+          <option value="some">Yalnızca seçilen yargı türlerinde</option>
+        </select>
+      </div>
+      <fieldset id="newCasesTypes" class="types" hidden>
+        <legend class="muted small">Yargı türleri</legend>
+        <div id="newCasesTypeList" class="types-list"></div>
+      </fieldset>
+      <p class="text muted small">
+        Yeni açılan dava, dava listesi alındığında önceki listede bulunmayan davadır; seçim yargı türüne göre uygulanır.
+        Kapanan ve listede artık görünmeyen davalar her durumda bildirilir. Takip edilen davaların her durum değişikliği
+        (ör. “Açık” → “Açık (Durdurulmuş : …)”, “Açık” → “Kapalı”) bildirilir.
+      </p>
+      <label class="check">
+        <input id="remindChk" type="checkbox">
+        <span>Takip süresi dolan davaları Chrome açılınca ve takip saati geldiğinde eklenti simgesinde ve eklenti penceresinde hatırlat</span>
+      </label>
+      <label class="check">
+        <input id="desktopChk" type="checkbox">
+        <span>Hatırlatmayı ve UYAP sekmesi görünmezken biten denetimin sonucunu masaüstü bildirimiyle de göster (Chrome’dan bildirim izni istenir)</span>
+      </label>
+      <p class="text muted small">
+        Takip süresi her dava için ayrı, takvim günüyle ve davanın son denetiminden sayılır; süre, seçilen gün sayısı
+        geçtiğinde davanın takip saatinde dolar: “Günde bir” ve 17:30 seçili davada dün hangi saatte denetlenmiş olursa
+        olsun süre bugün 17:30’da dolar. Saatler bu bilgisayarın saatine göredir; bir sonraki denetimin anı kaydedildiği
+        için bilgisayarın saati ya da saat dilimi sonradan değişirse kaymaz. Hiç denetlenmemiş dava hemen süresi dolmuş
+        sayılır. <strong>Bu seferlik atla</strong> ile davanın bu dönemi denetlenmeden geçilir: süre bir dönem sonra, aynı
+        saatte yeniden dolar. Takip saati geldiğinde Chrome açıksa eklenti simgesi, eklenti penceresi ve (seçiliyse)
+        masaüstü bildirimi bunu gösterir; açık ve giriş yapılmış bir UYAP sekmesi varsa denetim orada bir kez sorulur.
+      </p>
+      <p class="text muted small">
+        Yeni evrak, davanın bu tarayıcıda son tamamlanan indirmesinde (ya da eşitlemesinde) listelenmeyen evraktır;
+        bu kaydı olmayan dava takibe alındığında ilk denetimde okunan liste taban olur. Denetimde “Ekleri Göster”
+        bağlantıları açılmaz; bir evrakın portalda bildirilen ek sayısı arttıysa artan ekler yeni sayılır. Ek sayısı
+        değişmeden eklerin değişmesi denetimde görülmez: klasörün güncelliği kritikse belirli aralıklarla eşitleme
+        yapılmalıdır. <strong>Yenileri indir</strong>, yeni evrakı olan davaları dava kuyruğuyla ve o anki indirme
+        ayarlarıyla indirir.
+      </p>
+    </section>
+    </div>
+  </main>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../ui/card-colors.js"></script>
+  <script src="../content/watch-notice.js"></script>
+  <script src="../ui/hide-confirm.js"></script>
+  <script src="../shared/signature.js"></script>
+  <script src="../shared/session-log.js"></script>
+  <script src="../shared/case-watch.js"></script>
+  <script src="../shared/notes.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="../ui/notes-ui.js"></script>
+  <script src="watch.js"></script>
+</body>
+</html>

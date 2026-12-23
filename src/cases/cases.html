@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: İndirilen davalar</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="cases.css">
+</head>
+<body data-page="cases">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main">
+    <header class="page-head">
+      <div>
+        <h1>İndirilen davalar</h1>
+        <p class="lead">
+          Bu Chrome profilinde indirilen ya da eşitlenen davalar: dava adı, dava klasörü, son indirme zamanı ve indirme yeri.
+          Bu kayıt bilgisayarda şifreli olarak tutulur ve hiçbir yere gönderilmez; anahtarı bu Chrome profilindedir, bu yüzden
+          profili kullanan herkes bu listeyi görebilir. Önceki sürümlerde indirilen davalar, yeniden indirildiğinde ya da
+          eşitlendiğinde listeye eklenir.
+        </p>
+      </div>
+    </header>
+
+    <dl class="stats" id="statsStrip" aria-label="Özet">
+      <div class="stat"><dt>Dava</dt><dd id="statTotal">–</dd></div>
+      <div class="stat" data-tone="accent"><dt>Dizini açılabilen</dt><dd id="statOk">–</dd></div>
+      <div class="stat" data-tone="warn"><dt>Sorunlu</dt><dd id="statProblem">–</dd></div>
+      <div class="stat"><dt>Chrome indirme klasöründe</dt><dd id="statDownloads">–</dd></div>
+    </dl>
+
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+    <p id="infoBox" class="notice" data-tone="info" role="status" hidden></p>
+
+    <section class="panel" aria-label="İndirilen davalar listesi">
+      <div class="panel-head filters">
+        <label class="filter filter-wide">
+          <span class="sr-only">Ara</span>
+          <i data-i="ara"></i>
+          <input id="searchInput" type="search" placeholder="Dava, klasör, yer…">
+        </label>
+        <label class="filter">
+          <span class="field-label">Durum</span>
+          <select id="stateSel">
+            <option value="">Tümü</option>
+            <option value="ok">Dizin var</option>
+            <option value="problem">Sorunlu (klasör ya da dizin bulunamadı, izin gerekiyor)</option>
+            <option value="downloads">Chrome indirme klasörü</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table rows-table">
+          <thead>
+            <tr>
+              <th class="col-check pick"><input id="allChk" type="checkbox" aria-label="Görünen davaların tümünü seç"></th>
+              <th><button class="sort" type="button" data-sort="title">Dava</button></th>
+              <th><button class="sort" type="button" data-sort="folder">Dava klasörü</button></th>
+              <th><button class="sort" type="button" data-sort="at">Son indirme</button></th>
+              <th><button class="sort" type="button" data-sort="place">İndirme yeri</button></th>
+              <th><button class="sort" type="button" data-sort="state">Durum</button></th>
+              <th class="row-actions">İşlem</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="emptyText" class="empty-state empty-in-panel" hidden>
+        <h2>Kayıtlı dava yok</h2>
+        <p>Bir dava indirildiğinde ya da klasörüyle eşitlendiğinde burada listelenir.</p>
+      </div>
+
+      <div class="panel-foot">
+        <span id="shownText"></span>
+        <div class="toolbar bottom-bar">
+          <button id="reloadBtn" class="btn btn-quiet btn-sm" type="button"><i data-i="yenile"></i>Durumları yeniden denetle</button>
+          <button id="removeBtn" class="btn btn-secondary btn-sm btn-danger-text" type="button" disabled>Seçilenlerin indirme geçmişini sil</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="confirmBox" class="panel confirm" role="alertdialog" aria-labelledby="confirmTitle" hidden>
+      <div class="panel-head"><h2 id="confirmTitle">İndirme geçmişi silinsin mi?</h2></div>
+      <div class="panel-body">
+        <p id="confirmText"></p>
+        <ul id="confirmList"></ul>
+        <div class="btn-row">
+          <button id="confirmYesBtn" class="btn btn-secondary btn-danger-text" type="button">İndirme geçmişini sil</button>
+          <button id="confirmNoBtn" class="btn btn-quiet" type="button">Vazgeç</button>
+        </div>
+      </div>
+    </section>
+  </main>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/downloaded-cases.js"></script>
+  <script src="../shared/notes.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="../ui/notes-ui.js"></script>
+  <script src="cases.js"></script>
+</body>
+</html>

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: Notlar</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="notes.css">
+</head>
+<body data-page="notes">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main">
+    <header class="page-head">
+      <div>
+        <h1>Notlar</h1>
+        <p class="lead">
+          Davalara, evraklara ya da hiçbir şeye bağlı olmayan kişisel notlar. Notlar yalnızca bu bilgisayarda, bu Chrome
+          profilinin anahtarıyla şifreli olarak saklanır; dava klasörüne, dizin dosyalarına ve ZIP’e yazılmaz, hiçbir yere
+          gönderilmez. Evrak notları, dava UYAP’ta açıkken Açık dava sayfasında eklenir.
+        </p>
+      </div>
+    </header>
+
+    <dl class="stats" id="statsStrip" aria-label="Özet">
+      <div class="stat"><dt>Not</dt><dd id="statTotal">–</dd></div>
+      <div class="stat"><dt>Dava notu</dt><dd id="statCase">–</dd></div>
+      <div class="stat" data-tone="accent"><dt>Evrak notu</dt><dd id="statDoc">–</dd></div>
+      <div class="stat"><dt>Bağımsız not</dt><dd id="statFree">–</dd></div>
+    </dl>
+
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+    <p id="infoBox" class="notice" data-tone="warn" role="status" hidden></p>
+    <p id="okBox" class="notice" data-tone="info" role="status" hidden></p>
+
+    <section class="panel" aria-label="Notlar listesi">
+      <div class="panel-head filters">
+        <button id="newBtn" class="btn btn-primary" type="button"><i data-i="not"></i>Yeni not</button>
+        <label class="filter filter-wide">
+          <span class="sr-only">Ara</span>
+          <i data-i="ara"></i>
+          <input id="searchInput" type="search" placeholder="Not, dava, evrak…" autocomplete="off">
+        </label>
+        <div class="seg" id="kindSeg" role="radiogroup" aria-label="Not türü">
+          <label><input type="radio" name="kind" value="" checked>Tümü</label>
+          <label><input type="radio" name="kind" value="case">Dava notları</label>
+          <label><input type="radio" name="kind" value="doc">Evrak notları</label>
+          <label><input type="radio" name="kind" value="free">Bağımsız</label>
+        </div>
+        <label class="filter">
+          <span class="field-label">Dava</span>
+          <select id="caseSel">
+            <option value="">Bütün davalar</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="panel-body">
+        <div id="noteList" class="note-list" aria-live="polite"></div>
+        <div id="emptyText" class="empty-state" hidden>
+          <h2 id="emptyTitle">Henüz not yok</h2>
+          <p id="emptyBody">“Yeni not” ile bağımsız bir not ya da bir davaya bağlı not yazılabilir. Evrak notları Açık dava sayfasında eklenir.</p>
+        </div>
+      </div>
+
+      <div class="panel-foot">
+        <span id="shownText"></span>
+        <button id="clearBtn" class="btn btn-quiet btn-sm" type="button" hidden>Süzgeçleri temizle</button>
+      </div>
+    </section>
+  </main>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/notes.js"></script>
+  <script src="../shared/reminders.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="../ui/notes-ui.js"></script>
+  <script src="../ui/reminders-ui.js"></script>
+  <script src="notes.js"></script>
+</body>
+</html>

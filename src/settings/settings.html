@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: ayarlar</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="../ui/settings-form.css">
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body data-page="settings">
+  <div class="app">
+    <aside id="katipSide" class="side"></aside>
+    <main class="main main-narrow">
+      <header class="page-head">
+        <div>
+          <h1>Ayarlar</h1>
+          <p class="lead">Değişiklikler hemen kaydedilir ve açık bütün Kâtip sayfalarında, eklenti penceresinde ve UYAP sekmesinde geçerli olur.</p>
+        </div>
+      </header>
+
+      <div class="tabs" role="tablist" aria-label="Ayar bölümleri" id="catTabs">
+        <button role="tab" type="button" id="tab-indirme" data-cat="indirme" aria-controls="settingsForm" aria-selected="true">İndirme</button>
+        <button role="tab" type="button" id="tab-klasor" data-cat="klasor" aria-controls="settingsForm" aria-selected="false">Klasör düzeni</button>
+        <button role="tab" type="button" id="tab-donusturme" data-cat="donusturme" aria-controls="settingsForm" aria-selected="false">Dönüştürme</button>
+        <button role="tab" type="button" id="tab-takip" data-cat="takip" aria-controls="takipSection" aria-selected="false">Takip</button>
+        <button role="tab" type="button" id="tab-hatirlatici" data-cat="hatirlatici" aria-controls="hatirlaticiSection" aria-selected="false">Hatırlatıcılar</button>
+        <button role="tab" type="button" id="tab-gorunum" data-cat="gorunum" aria-controls="gorunumSection" aria-selected="false">Görünüm</button>
+        <button role="tab" type="button" id="tab-portal" data-cat="portal" aria-controls="portalSection" aria-selected="false">Portal</button>
+        <button role="tab" type="button" id="tab-yedekleme" data-cat="yedekleme" aria-controls="yedeklemeSection" aria-selected="false">Yedekleme</button>
+        <button role="tab" type="button" id="tab-gelismis" data-cat="gelismis" aria-controls="gelismisSection" aria-selected="false">Gelişmiş</button>
+      </div>
+
+      <p id="globalError" class="notice" data-tone="error" role="alert" hidden></p>
+      <p id="lockNotice" class="notice" data-tone="info" role="status" hidden></p>
+
+      <!-- Filled by ../ui/settings-form.js: İndirme, Klasör düzeni, Dönüştürme -->
+      <div id="settingsForm"></div>
+
+      <section class="set-section panel" id="takipSection" data-cat="takip" aria-labelledby="takipTitle" hidden>
+        <div class="panel-head"><h2 id="takipTitle">Takip</h2></div>
+        <div class="panel-body">
+          <p>Yeni eklenen davaların takip sıklığı ve saati, takip sürelerinin hatırlatılması, masaüstü bildirimleri ve dava listesinin alınma sıklığı Dava takibi sayfasının Ayarlar bölümündedir.</p>
+          <p><button id="watchSettingsBtn" class="btn btn-secondary" type="button"><i data-i="takip"></i>Takip ayarlarını aç</button></p>
+        </div>
+      </section>
+
+      <section class="set-section panel" id="hatirlaticiSection" data-cat="hatirlatici" aria-labelledby="hatirlaticiTitle" hidden>
+        <div class="panel-head"><h2 id="hatirlaticiTitle">Hatırlatıcılar</h2></div>
+        <div class="panel-body">
+          <p>Yeni hatırlatıcıların saati, önerilen erteleme süresi, masaüstü bildirimleri, “Chrome kapalıyken de hatırlat” ve ayrı kayıt dosyası Hatırlatıcılar sayfasının Ayarlar bölümündedir.</p>
+          <p><button id="reminderSettingsBtn" class="btn btn-secondary" type="button"><i data-i="zil"></i>Hatırlatıcı ayarlarını aç</button></p>
+        </div>
+      </section>
+
+      <section class="set-section panel" id="yedeklemeSection" data-cat="yedekleme" aria-labelledby="yedeklemeTitle" hidden>
+        <div class="panel-head"><h2 id="yedeklemeTitle">Yedekleme</h2></div>
+        <div class="panel-body">
+          <p>Elle yedek alma, geri yükleme ve otomatik yedeğin sıklığı, yeri ve parolası Yedekleme sayfasındadır.</p>
+          <p><button id="backupPageBtn" class="btn btn-secondary" type="button"><i data-i="yedek"></i>Yedekleme sayfasını aç</button></p>
+        </div>
+      </section>
+
+      <section class="set-section panel" id="portalSection" data-cat="portal" aria-labelledby="portalTitle" hidden>
+        <div class="panel-head"><h2 id="portalTitle">Portal</h2></div>
+        <div class="panel-body portal-set">
+          <fieldset class="choices portal-modes" aria-labelledby="portalModeName">
+            <legend class="field-label" id="portalModeName">UYAP Vatandaş Portal’da Kâtip</legend>
+            <label class="choice">
+              <input type="radio" name="portalMode" value="add">
+              <span><span class="choice-title">Portala Kâtip özelliklerini ekle</span><span class="choice-text" id="portalAddText"></span></span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="portalMode" value="none">
+              <span><span class="choice-title choice-plain">Hiçbiri</span><span class="choice-text" id="portalNoneText"></span></span>
+            </label>
+          </fieldset>
+          <fieldset class="portal-screens" id="portalScreens">
+            <legend class="field-label">Kâtip öğelerinin eklendiği ekranlar</legend>
+            <div id="portalScreenList" class="portal-screen-list"></div>
+          </fieldset>
+          <p class="field-hint" id="portalNever">Hiçbir seçimde ekleme yapılmayan yerler: dava dosyası penceresinin Safahat sekmesi, giriş ve e-Devlet sayfaları, oturum sonu sayfası, ödeme ve harç sayfaları, dava açılış sayfaları, e-Tebligat, kişisel bilgiler, başvuru ve dilekçe sayfaları.</p>
+          <p class="field-hint">Eklenen her öğe Kâtip işaretiyle ayrılır; üzerine gelince “Kâtip eklentisi ekledi” yazar. Portalın düzeni değişmişse ve öğenin yeri bulunamazsa öğe gösterilmez, işlem kaydına yazılır; portal çalışmayı sürdürür.</p>
+        </div>
+      </section>
+
+      <section class="set-section panel" id="gorunumSection" data-cat="gorunum" aria-labelledby="gorunumTitle" hidden>
+        <div class="panel-head"><h2 id="gorunumTitle">Görünüm</h2></div>
+        <div class="panel-body appearance">
+          <fieldset class="look">
+            <legend class="field-label">Tasarım</legend>
+            <div class="design-choices" id="designChoices">
+              <label class="design-choice">
+                <input type="radio" name="design" value="sade">
+                <span class="design-sample" data-sample="sade" aria-hidden="true"><span class="ds-folder"></span><span class="ds-line"></span><span class="ds-line short"></span><span class="ds-btn"></span></span>
+                <span class="design-name">Sade</span>
+                <span class="design-desc">Açık gri zemin, beyaz yüzeyler, mavi vurgu; dava dosyası manila kartla gösterilir.</span>
+              </label>
+              <label class="design-choice">
+                <input type="radio" name="design" value="defter">
+                <span class="design-sample" data-sample="defter" aria-hidden="true"><span class="ds-folder"></span><span class="ds-line"></span><span class="ds-line short"></span><span class="ds-btn"></span></span>
+                <span class="design-name">Defter</span>
+                <span class="design-desc">Kâğıt ve mürekkep: tırnaklı başlıklar, mürekkep siyahı ana düğmeler, bordo vurgu, kutular yerine çizgiler.</span>
+              </label>
+            </div>
+          </fieldset>
+          <fieldset class="look">
+            <legend class="field-label">Kip</legend>
+            <div class="seg" id="modeChoices">
+              <label><input type="radio" name="mode" value="system">Sistem</label>
+              <label><input type="radio" name="mode" value="light">Açık</label>
+              <label><input type="radio" name="mode" value="dark">Koyu</label>
+            </div>
+            <p class="field-hint">Sistem seçiliyken Windows’un (ya da işletim sisteminin) açık veya koyu kip ayarı izlenir.</p>
+          </fieldset>
+          <p class="field-hint">Seçim, açık bütün Kâtip sayfalarına, eklenti penceresine ve UYAP sekmesindeki Kâtip kartlarına hemen yansır. Dava klasörüne yazılan dizin (dizin.html) ve PDF kapakları bu seçimden etkilenmez.</p>
+        </div>
+      </section>
+
+      <!-- Gelişmiş — the Kâtip password, the activity log, the diagnostics file, resetting (src/settings/advanced.js) -->
+      <section class="set-section adv" id="gelismisSection" data-cat="gelismis" aria-label="Gelişmiş" hidden>
+        <div class="panel" id="pwPanel">
+          <div class="panel-head"><h2 id="pwTitle">Kâtip parolası</h2></div>
+          <div class="panel-body">
+            <p id="pwState" class="adv-state" role="status">Durum okunuyor…</p>
+            <div>
+              <p class="field-label">Korudukları</p>
+              <ul class="adv-list" id="pwProtects"></ul>
+            </div>
+            <p class="field-hint">Parola hiçbir yerde saklanmaz. Unutulursa ne olacağı parola belirlenirken yazılır.</p>
+            <div class="btn-row">
+              <button id="pwSetBtn" class="btn btn-primary" type="button" hidden>Parola belirle…</button>
+              <button id="pwChangeBtn" class="btn btn-secondary" type="button" hidden>Parolayı değiştir…</button>
+              <button id="pwForgotBtn" class="btn btn-quiet" type="button" hidden>Parolamı unuttum…</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" id="logPanel">
+          <div class="panel-head"><h2 id="logTitle">Etkinlik kaydı</h2></div>
+          <div class="panel-body">
+            <p id="logUnsupported" class="notice" data-tone="warn" role="status" hidden></p>
+            <div id="logBody">
+              <fieldset class="look adv-onoff">
+                <legend class="field-label">Kayıt</legend>
+                <div class="seg" id="logSeg">
+                  <label><input type="radio" name="logOn" value="on">Açık</label>
+                  <label><input type="radio" name="logOn" value="off">Kapalı</label>
+                </div>
+              </fieldset>
+              <p class="field-hint">Kâtip’te yapılan işlemler (tıklamalar, ayar değişiklikleri, indirmeler, hatalar, otomatik işler) bu bilgisayarda şifreli olarak, yalnızca eklenerek ve UTC zamanıyla kaydedilir. Dava portaldaki tam başlığıyla anılır; evrak ve taraf adları, not ve hatırlatıcı metinleri, yazılan hiçbir metin kayda girmez. Kâtip kaydı yazar ama okuyamaz: kayıt yalnızca Kâtip parolasıyla okunur.</p>
+              <dl class="adv-facts" id="logFacts"></dl>
+              <div class="btn-row">
+                <button id="logReadBtn" class="btn btn-secondary" type="button"><i data-i="kayit"></i>Kaydı oku…</button>
+                <button id="logVerifyBtn" class="btn btn-quiet" type="button">Zinciri denetle</button>
+                <button id="logCopyHash" class="btn btn-quiet" type="button" hidden>Son özeti kopyala</button>
+              </div>
+              <p id="logReadHint" class="field-hint" hidden>Kaydın okunabilmesi için önce Kâtip parolası belirlenmelidir.</p>
+              <p id="logVerifyResult" class="notice" role="status" hidden></p>
+              <div class="adv-folder">
+                <label class="check"><input type="checkbox" id="logFolderBox"><span>Kaydı bir klasöre de yaz</span></label>
+                <p class="field-hint">Seçilen klasöre aylık kayıt dosyaları, anahtarlık, internete bağlanmayan bir okuyucu sayfa (katip-etkinlik-okuyucu.html) ve dosya biçimini anlatan metin yazılır. Kâtip bu klasörden hiçbir dosya silmez. Chrome’un indirme klasörü bu iş için kullanılamaz.</p>
+                <div class="btn-row">
+                  <button id="logFolderPick" class="btn btn-secondary" type="button"><i data-i="klasor"></i>Klasör seç…</button>
+                  <button id="logFolderPerm" class="btn btn-quiet" type="button" hidden>Klasör iznini yenile</button>
+                  <button id="logFolderNow" class="btn btn-quiet" type="button" hidden>Şimdi yaz</button>
+                </div>
+                <p class="field-hint">Klasöre başkaları da yazabiliyorsa (paylaşılan ya da eşitlenen klasör) kayıt, okuyucu sayfa yerine <strong>Kaydı oku…</strong> ile açılmalıdır: okuyucu sayfa Kâtip parolasını sorar ve klasöre yazabilen biri onu değiştirebilir.</p>
+                <p id="logFolderState" class="adv-state" role="status"></p>
+                <p id="logReaderChanged" class="notice" data-tone="warn" role="status" hidden></p>
+              </div>
+              <p class="field-hint">Kayıt bu Chrome profilinde tutulur ve sınırı yoktur. Eklenti kaldırılırsa Chrome bu kaydı da siler; klasöre yazılan kopya kalır. Kayıt yedeğe ayrı bir bölüm olarak girer. Kaydın güvenliği, doğruluğu ve saklanması kullanıcının sorumluluğundadır: özet zinciri kazara bozulmayı ve araya ekleme ya da çıkarmayı gösterir, ancak bilgisayara erişebilen birinin kaydı baştan kurmasını önleyemez.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" id="diagPanel">
+          <div class="panel-head"><h2 id="diagTitle">Tanılama dosyası</h2></div>
+          <div class="panel-body">
+            <p>Bir sorunun bildirilmesi için sürümleri, kişisel olmayan ayarları, izinleri, sayıları, portal uyumsuzluklarını ve bu oturumun hata satırlarını (dava bilgisi çıkarılmış olarak) içeren bir metin dosyası hazırlanır. Dosya kaydedilmeden önce tamamı gösterilir; Kâtip onu hiçbir zaman kendiliğinden göndermez.</p>
+            <p class="field-hint">Sorun, GitHub’daki Kâtip deposunda <strong>Security › Report a vulnerability</strong> yoluyla gizli olarak bildirilebilir; dosyanın içeriği bildirime eklenir. Herkese açık Issues bölümüne eklenmemelidir.</p>
+            <div class="btn-row"><button id="diagBtn" class="btn btn-secondary" type="button">Tanılama dosyası oluştur…</button></div>
+          </div>
+        </div>
+
+        <div class="panel adv-danger" id="resetPanel">
+          <div class="panel-head"><h2 id="resetTitle">Tüm verileri sıfırla</h2></div>
+          <div class="panel-body">
+            <p>Kâtip’in bu Chrome profilinde tuttuğu her şey silinir ve Kâtip ilk kurulduğu hâline döner; ardından kullanıcı sözleşmesi yeniden sorulur. <strong>İndirilen evraklara, klasörlere ve yedek dosyalarına dokunulmaz.</strong></p>
+            <p id="resetBackupState" class="adv-state" role="status"></p>
+            <div class="btn-row">
+              <button id="resetBackupLink" class="btn btn-secondary" type="button"><i data-i="yedek"></i>Yedekleme sayfasını aç</button>
+              <button id="resetBtn" class="btn btn-danger" type="button">Tüm verileri sıfırla…</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- The dialogs of Gelişmiş (src/settings/advanced.js) -->
+  <dialog class="dialog adv-dialog" id="pwDialog" aria-labelledby="pwDialogTitle">
+    <form method="dialog" id="pwForm">
+      <h2 class="dialog-title" id="pwDialogTitle"></h2>
+      <div id="pwIntro"></div>
+      <label class="adv-field" id="pwOldRow"><span class="field-label">Şimdiki Kâtip parolası</span><input id="pwOld" type="password" autocomplete="current-password"></label>
+      <label class="adv-field"><span class="field-label" id="pwNewLabel">Yeni parola</span><input id="pwNew" type="password" autocomplete="new-password" minlength="12"></label>
+      <label class="adv-field"><span class="field-label">Yeni parola (yeniden)</span><input id="pwAgain" type="password" autocomplete="new-password" minlength="12"></label>
+      <p class="field-hint">En az 12 karakter.</p>
+      <p id="pwError" class="notice" data-tone="error" role="alert" hidden></p>
+      <div class="btn-row">
+        <button id="pwOk" class="btn btn-primary" type="submit" value="ok"></button>
+        <button class="btn btn-quiet" type="submit" value="cancel" formnovalidate>Vazgeç</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog adv-dialog" id="pwDoneDialog" aria-labelledby="pwDoneTitle">
+    <form method="dialog">
+      <h2 class="dialog-title" id="pwDoneTitle"></h2>
+      <div id="pwDoneBody"></div>
+      <div class="btn-row">
+        <button id="pwDoneBackup" class="btn btn-primary" type="button"><i data-i="yedek"></i>Yeni parolayla şimdi yedek al</button>
+        <button class="btn btn-quiet" type="submit" value="close">Kapat</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog adv-dialog adv-wide" id="diagDialog" aria-labelledby="diagDialogTitle">
+    <form method="dialog">
+      <h2 class="dialog-title" id="diagDialogTitle">Tanılama dosyası</h2>
+      <p class="notice" data-tone="warn">Dosyada kişisel bilgi bulunmaması gerekir; kaydedilmeden ya da gönderilmeden önce içeriği denetleyin.</p>
+      <pre id="diagText" class="adv-pre" tabindex="0">Hazırlanıyor…</pre>
+      <label class="check"><input type="checkbox" id="diagSeen"><span>İçeriği gördüm ve denetledim.</span></label>
+      <p class="field-hint">Gizli bildirim için GitHub’daki Kâtip deposunda <strong>Security › Report a vulnerability</strong> açılır ve dosyanın içeriği bildirime eklenir. <button id="diagReport" class="link" type="button">Bildirim sayfasını aç</button></p>
+      <p id="diagDone" class="notice" data-tone="info" role="status" hidden></p>
+      <div class="btn-row">
+        <button id="diagSave" class="btn btn-primary" type="button" disabled>Kaydet…</button>
+        <button id="diagCopy" class="btn btn-secondary" type="button" disabled>Panoya kopyala</button>
+        <button class="btn btn-quiet" type="submit" value="close">Kapat</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog adv-dialog adv-wide" id="resetDialog" aria-labelledby="resetDialogTitle">
+    <form method="dialog" id="resetForm">
+      <h2 class="dialog-title" id="resetDialogTitle">Tüm verileri sıfırla</h2>
+      <div id="resetStep1">
+        <p class="field-label">Silinecekler</p>
+        <ul class="adv-list">
+          <li>ayarlar, görünüm ve portal seçimi; kullanıcı sözleşmesinin onayı</li>
+          <li>notlar; hatırlatıcılar ve işlem kayıtları</li>
+          <li>indirme geçmişi ve İndirilen davalar; takip listesi ve dava listesinin kaydı</li>
+          <li>duruşma ve sayfa tercihleri; ad kısaltma kararları</li>
+          <li>seçilen klasörler ve izinleri; otomatik yedeğin seçimleri ve anahtarı</li>
+          <li>cihaz anahtarı; bu oturumun işlem kaydı; bekleyen hatırlatmalar ve zamanlayıcılar</li>
+          <li>verilmiş isteğe bağlı izinler (masaüstü bildirimi, arka planda çalışma)</li>
+        </ul>
+        <label class="check adv-keep"><input type="checkbox" id="resetLogBox" checked><span><strong>Etkinlik kaydını da sil</strong><span class="field-hint" id="resetLogHint"></span></span></label>
+        <p class="field-label">Dokunulmayanlar</p>
+        <ul class="adv-list">
+          <li><strong>indirilen evraklar ve klasörler</strong>, üretilen PDF, ZIP ve dizin dosyaları</li>
+          <li>yedek dosyaları</li>
+          <li>klasöre yazılmış etkinlik kaydı kopyası ve hatırlatıcı kayıt dosyası</li>
+        </ul>
+        <p id="resetBackupNote" class="notice" data-tone="info"></p>
+        <p><button id="resetBackupLink2" class="link" type="button">Yedekleme sayfasını aç</button></p>
+        <p id="resetRunning" class="notice" data-tone="warn" hidden></p>
+        <p id="resetBlocker" class="notice" data-tone="error" hidden></p>
+        <div class="btn-row">
+          <button id="resetNext" class="btn btn-danger" type="button">Devam et</button>
+          <button class="btn btn-quiet" type="submit" value="cancel" formnovalidate>Vazgeç</button>
+        </div>
+      </div>
+      <div id="resetStep2" hidden>
+        <p><strong>Bu işlem geri alınamaz.</strong> Onaylamak için aşağıdaki kutuya <strong>sıfırla</strong> yazın.</p>
+        <p id="resetSummary"></p>
+        <label class="adv-field"><span class="field-label">Onay</span><input id="resetConfirm" type="text" autocomplete="off" spellcheck="false"></label>
+        <p id="resetError" class="notice" data-tone="error" role="alert" hidden></p>
+        <div class="btn-row">
+          <button id="resetGo" class="btn btn-danger" type="button" disabled>Tüm verileri sıfırla</button>
+          <button class="btn btn-quiet" type="submit" value="cancel" formnovalidate>Vazgeç</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/portal-additions.js"></script>
+  <script src="../ui/card-colors.js"></script>
+  <script src="../content/watch-notice.js"></script>
+  <script src="../shared/naming.js"></script>
+  <script src="../shared/case-queue.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../ui/settings-form.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="settings.js"></script>
+  <script src="../shared/katip-password.js"></script>
+  <script src="advanced.js"></script>
+</body>
+</html>

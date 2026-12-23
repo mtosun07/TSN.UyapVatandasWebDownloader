@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: Dosya gizliliği</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="hidden.css">
+</head>
+<body data-page="hidden">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main">
+    <header class="page-head">
+      <div>
+        <h1>Dosya gizliliği</h1>
+        <p class="lead">
+          UYAP Vatandaş Portal’daki dava dosyası gizleme işlemleri (portalda UYAP İşlemlerim › Dosya Gizleme ve Dosya Gizliliği
+          Kaldırma). İşlemler giriş yapılmış UYAP sekmesinde, portalın kendi sayfalarında yapılır; Kâtip portalı kendisi açmaz.
+          Listeler yalnızca bu tarayıcı oturumunun belleğinde tutulur ve Chrome kapatılınca silinir; portalın gizli dava dosyaları
+          listesiyle gönderdiği ad soyad bilgisi okunmaz.
+        </p>
+      </div>
+    </header>
+
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+    <p id="statusBox" class="notice" data-tone="info" role="status" hidden></p>
+
+    <section class="panel" aria-labelledby="hiddenTitle">
+      <div class="panel-head">
+        <div>
+          <h2 id="hiddenTitle">Portal üzerinden gizlenmiş dava dosyaları</h2>
+          <p class="head-note">Seçilenlerin gizliliği onayla kaldırılır.</p>
+        </div>
+        <div class="toolbar">
+          <span id="readText" class="small muted"></span>
+          <button id="readBtn" class="btn btn-secondary btn-sm" type="button" disabled><i data-i="yenile"></i>Listeyi portaldan oku</button>
+        </div>
+      </div>
+
+      <div id="tableBox" hidden>
+        <div class="table-wrap">
+          <table class="data-table rows-table">
+            <thead>
+              <tr>
+                <th class="col-check pick"><input id="allChk" type="checkbox" aria-label="Görünen dava dosyalarının tümünü seç"></th>
+                <th>Birim</th>
+                <th>Dosya no</th>
+                <th>Dosya türü</th>
+                <th>Açılış tarihi</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p id="emptyText" class="empty-line small muted" hidden>Portal üzerinden gizlenmiş dava dosyası yok.</p>
+        <div class="panel-foot">
+          <p class="foot-note">
+            Gizliliğin kaldırılması UYAP sekmesinde portalın kendi sayfasında yapılır: portalın onay sorusu burada gösterilir ve
+            onaylarsanız Kâtip soruyu sizin adınıza “Onayla” ile yanıtlar. Birden çok dava dosyası seçilebilir.
+          </p>
+          <button id="unhideBtn" class="btn btn-secondary btn-sm btn-danger-text" type="button" disabled>Seçilenlerin gizliliğini kaldır…</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="hideTitle">
+      <div class="panel-head">
+        <div>
+          <h2 id="hideTitle">Dava dosyası gizleme</h2>
+          <p class="head-note">
+            Gizlenecek dava dosyaları dava listesinden seçilir. Liste, bu tarayıcı oturumunda alınan dava listesidir (takip sayfasındaki
+            liste ile aynı); alınmadıysa ya da eskidiyse buradan alınabilir. Danıştay dava dosyaları portal üzerinden gizlenemediği için listede yer almaz.
+          </p>
+        </div>
+        <div class="toolbar">
+          <span id="listText" class="small muted"></span>
+          <button id="listBtn" class="btn btn-secondary btn-sm" type="button" disabled>Dava listesini al</button>
+        </div>
+      </div>
+      <div id="hideBox" hidden>
+        <div class="panel-body search-row">
+          <label class="search">
+            <i data-i="ara"></i>
+            <input id="hideSearch" type="search" placeholder="Mahkeme, esas no, dosya türü ya da durumla ara" aria-label="Dava listesinde ara">
+          </label>
+          <span id="hideShown" class="small muted"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table rows-table">
+            <thead>
+              <tr>
+                <th class="col-check pick"><input id="hideAllChk" type="checkbox" aria-label="Görünen davaların tümünü seç"></th>
+                <th>Yargı türü</th>
+                <th>Mahkeme</th>
+                <th>Esas no</th>
+                <th>Dosya türü</th>
+                <th>Durum</th>
+              </tr>
+            </thead>
+            <tbody id="hideRows"></tbody>
+          </table>
+        </div>
+        <div class="panel-foot">
+          <p class="foot-note">
+            Gizleme UYAP sekmesinde portalın Dosya Gizleme sayfasında yapılır: portalın onay sorusu burada gösterilir ve
+            onaylarsanız Kâtip soruyu sizin adınıza “Onayla” ile yanıtlar. Gizlenen dava dosyası, gizliliği kaldırılana kadar portalda
+            ve portala bağlı öteki resmî uygulamalarda görünmeyebilir; takip ediliyorsa takipten çıkar (Kullanıcı sözleşmesi Madde 6.10).
+          </p>
+          <button id="hideBtn" class="btn btn-secondary btn-sm btn-danger-text" type="button" disabled>Seçilenleri gizle…</button>
+        </div>
+      </div>
+    </section>
+  </main>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../ui/card-colors.js"></script>
+  <script src="../content/watch-notice.js"></script>
+  <script src="../ui/hide-confirm.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="hidden.js"></script>
+</body>
+</html>

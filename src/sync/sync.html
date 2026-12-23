@@ -5,25 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Kâtip: klasörle eşitle</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
   <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
   <link rel="stylesheet" href="sync.css">
 </head>
 <body>
-  <main class="page">
-    <header class="masthead">
-      <p class="brand">
-        <img src="../../icons/icon32.png" alt="" width="20" height="20">
-        <span>Kâtip</span>
-      </p>
-      <h1>Önceki indirme klasörüyle eşitle</h1>
-      <p class="lead">
-        Daha önce indirdiğiniz klasördeki dosyalar, açık dava dosyasının evrak listesiyle tek tek karşılaştırılır.
-        Oturum düştüğünde inen hata sayfaları ayıklanır ve yalnızca eksik evraklar indirilir.
-        Karşılaştırma bu bilgisayarda yapılır; dosyaların yalnızca adları ve boyutları okunur.
-      </p>
-      <div class="case-chip" id="caseChip">
-        <span class="case-chip-tab">Açık dosya</span>
-        <span class="case-chip-body" id="caseTitle">Okunuyor</span>
+  <main class="task task-narrow">
+    <p class="topline">
+      <img src="../../icons/icon32.png" alt="" width="20" height="20">
+      <span>Kâtip</span>
+    </p>
+    <header class="page-head">
+      <div>
+        <h1>Önceki indirme klasörüyle eşitle</h1>
+        <p class="lead">
+          Daha önce indirdiğiniz klasördeki dosyalar, açık dava dosyasının evrak listesiyle tek tek karşılaştırılır.
+          Oturum düştüğünde inen hata sayfaları ayıklanır ve yalnızca eksik evraklar indirilir.
+          Karşılaştırma bu bilgisayarda yapılır; dosyaların yalnızca adları ve boyutları okunur.
+        </p>
+        <div class="case-chip" id="caseChip">
+          <span class="case-chip-tab">Açık dava</span>
+          <span class="case-chip-body" id="caseTitle">Okunuyor</span>
+        </div>
       </div>
     </header>
 
@@ -113,7 +118,19 @@
               </tbody>
             </table>
 
-            <div class="lists">
+            <!-- Documents saved earlier without an extension: what their content is, and what is to be done -->
+            <div id="extensionlessBox" class="verdict" data-tone="warn" hidden>
+              <p class="verdict-title" id="extensionlessTitle">Klasörde uzantısız kaydedilmiş evrak var.</p>
+              <p class="verdict-text" id="extensionlessText"></p>
+              <ul id="extensionlessList" class="file-list extensionless-list"></ul>
+              <div class="step-actions" id="extensionlessActions" hidden>
+                <button id="typedCopyBtn" class="btn btn-primary" type="button">Uzantılı kopyalarını oluştur</button>
+                <button id="leaveExtensionlessBtn" class="btn btn-secondary" type="button">Dokunma</button>
+              </div>
+              <p id="extensionlessStatus" class="step-status" aria-live="polite"></p>
+            </div>
+
+            <div class="lists folds">
               <details id="brokenDetails">
                 <summary>Hatalı dosyalar <span class="figure" id="brokenCount">0</span></summary>
                 <ul id="brokenList" class="file-list"></ul>
@@ -135,10 +152,26 @@
                 </p>
                 <ul id="sameIdentityList" class="file-list"></ul>
               </details>
+              <details id="generatedDetails" hidden>
+                <summary>Eklentinin ürettiği dosyalar <span class="figure" id="generatedCount">0</span></summary>
+                <p class="file-list-note">Evrak sayılmaz, eşleşmeyen dosya da sayılmaz; bu dosyalara dokunulmaz.</p>
+                <ul id="generatedList" class="file-list"></ul>
+              </details>
               <details id="duplicateDetails">
                 <summary>Aynı evrakın ikinci kopyaları <span class="figure" id="duplicateCount">0</span></summary>
-                <p class="file-list-note">Bu dosyalara dokunulmaz.</p>
+                <p class="file-list-note" id="duplicateNote">Bu dosyalara, istenmedikçe dokunulmaz.</p>
                 <ul id="duplicateList" class="file-list"></ul>
+                <div class="step-actions" id="duplicateActions" hidden>
+                  <button id="deleteDuplicatesBtn" class="btn btn-secondary" type="button">İkinci kopyaları sil…</button>
+                </div>
+                <div id="duplicateConfirm" class="notice" data-tone="warn" hidden>
+                  <p id="duplicateConfirmText" class="step-text"></p>
+                  <div class="step-actions">
+                    <button id="confirmDeleteDuplicatesBtn" class="btn btn-primary" type="button">Sil</button>
+                    <button id="cancelDeleteDuplicatesBtn" class="btn btn-secondary" type="button">Vazgeç</button>
+                  </div>
+                </div>
+                <p id="duplicateStatus" class="step-status" aria-live="polite"></p>
               </details>
             </div>
 
@@ -150,8 +183,18 @@
 
             <div class="step-actions">
               <button id="applyBtn" class="btn btn-primary" type="button">Eşitle</button>
+              <button id="mergeBtn" class="btn btn-secondary" type="button" hidden>Birleşik PDF oluştur…</button>
+              <button id="zipBtn" class="btn btn-secondary" type="button" hidden>ZIP olarak kaydet…</button>
             </div>
             <p id="applyStatus" class="step-status" aria-live="polite"></p>
+            <div id="approvalsRow" class="finish" hidden>
+              <p class="step-text">Otomatik işleme sınırlarını aşan arşivler (dosya sayısı, boyut ya da iç içelik) işlenmedi:</p>
+              <ul id="approvalsList" class="step-text"></ul>
+              <button id="approveBtn" class="btn btn-secondary" type="button">Yine de işle</button>
+            </div>
+            <p id="zipNote" class="step-text muted" hidden>
+              “ZIP olarak kaydet…” seçilen dava klasörünü olduğu gibi tek bir ZIP dosyasına yazar. Dizin ve bütünlük raporunun ZIP’te güncel olması için önce “Eşitle”ye basılabilir.
+            </p>
 
             <div id="startRow" class="finish" hidden>
               <p id="targetNote" class="step-text"></p>
@@ -167,10 +210,35 @@
     </ol>
   </main>
 
+  <script src="../portal/definitions.js"></script>
   <script src="../shared/constants.js"></script>
   <script src="../shared/naming.js"></script>
+  <script src="../shared/file-type.js"></script>
+  <script src="../shared/generated-files.js"></script>
   <script src="../shared/folder-sync.js"></script>
   <script src="../shared/folder-store.js"></script>
+  <script src="../shared/case-index.js"></script>
+  <script src="../writer/safe-write.js"></script>
+  <script src="../writer/postprocess.js"></script>
+  <script src="../writer/case-index-steps.js"></script>
+  <script src="../../vendor/pdf-lib/pdf-lib.min.js"></script>
+  <script src="../../vendor/sheetjs/xlsx.full.min.js"></script>
+  <script src="../shared/zip-reader.js"></script>
+  <script src="../shared/archive-reader.js"></script>
+  <script src="../shared/udf-parser.js"></script>
+  <script src="../shared/ttf.js"></script>
+  <script src="../shared/qr.js"></script>
+  <script src="../writer/udf-pdf.js"></script>
+  <script src="../writer/ccitt.js"></script>
+  <script src="../writer/tiff-pdf.js"></script>
+  <script src="../writer/doc-convert.js"></script>
+  <script src="../writer/convert-pdf.js"></script>
+  <script src="../writer/pdf-merge.js"></script>
+  <script src="../writer/merged-map.js"></script>
+  <script src="../writer/merged-pdf.js"></script>
+  <script src="../writer/udf-pdf-step.js"></script>
+  <script src="../writer/merged-pdf-steps.js"></script>
+  <script src="../ui/shell.js"></script>
   <script src="sync.js"></script>
 </body>
 </html>

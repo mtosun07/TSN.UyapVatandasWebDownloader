@@ -1,0 +1,131 @@
+/* Hatırlatıcılar: a page of the menu (ui/shell.css): summary strip, tabs, the sections, the log, the settings. */
+
+.notice {
+  margin: 0 0 var(--s4);
+}
+
+#notifyWarn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+}
+
+#notifyWarn .btn {
+  margin-left: auto;
+}
+
+.filters {
+  justify-content: flex-start;
+  align-items: center;
+}
+
+/* The page's main action opens the list's row, beside the search: where the eye is (not far off in
+   the head of the page) */
+.filters > #newBtn {
+  flex: none;
+}
+
+.filter {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.filter-wide {
+  flex: 1 1 240px;
+  color: var(--ink-3);
+}
+
+.filter-wide input {
+  width: 100%;
+}
+
+.field-label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+#caseSel {
+  max-width: 340px;
+}
+
+.rem-section .panel-head h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+#logTable td.title {
+  min-width: 180px;
+  overflow-wrap: anywhere;
+}
+
+/* Settings */
+.opts {
+  display: grid;
+  gap: var(--s3);
+}
+
+.opts > p {
+  margin: 0;
+}
+
+.opt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.opt-name {
+  min-width: 180px;
+  font-weight: 600;
+}
+
+.opt-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+#prefSnoozeN {
+  width: 88px;
+}
+
+.opt-check {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: var(--s3);
+  align-items: start;
+  cursor: pointer;
+}
+
+.opt-check input {
+  margin-top: 3px;
+}
+
+.opt-check span {
+  display: grid;
+  gap: 2px;
+}
+
+.opt-check small {
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.status-line {
+  margin: 0;
+}
+
+[hidden] {
+  display: none !important;
+}

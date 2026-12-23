@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: Hatırlatıcılar</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="reminders.css">
+</head>
+<body data-page="reminders">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main">
+    <header class="page-head">
+      <div>
+        <h1>Hatırlatıcılar</h1>
+        <p class="lead">
+          Kişisel hatırlatıcılar: bir kez, belli aralıklarla ya da tarihsiz (yapılacak iş). Bir davaya, evraka ya da
+          nota bağlanabilir ya da bağımsız olabilir. Hatırlatıcılar ve işlem kayıtları yalnızca bu bilgisayarda, bu Chrome
+          profilinin anahtarıyla şifreli olarak saklanır; dava klasörüne yazılmaz, hiçbir yere gönderilmez.
+        </p>
+      </div>
+    </header>
+
+    <dl class="stats" id="statsStrip" aria-label="Özet">
+      <div class="stat" id="statDueBox"><dt>Zamanı gelen</dt><dd id="statDue">–</dd></div>
+      <div class="stat"><dt>Yaklaşan</dt><dd><span id="statUpcoming">–</span><small id="statNextTime"></small></dd></div>
+      <div class="stat"><dt>Tarihsiz</dt><dd id="statUndated">–</dd></div>
+      <div class="stat"><dt>Tamamlanan</dt><dd id="statDone">–</dd></div>
+      <div class="stat"><dt>Durdurulan</dt><dd id="statStopped">–</dd></div>
+    </dl>
+
+    <p id="notifyWarn" class="notice" data-tone="warn" role="status" hidden>
+      <span id="notifyWarnText">Masaüstü bildirimleri kapalı: hatırlatmalar yalnızca eklenti simgesindeki rozette, eklenti
+      penceresinde ve bu sayfada görünür; kaçırılabilir.</span>
+      <button id="notifyWarnBtn" class="btn btn-secondary btn-sm" type="button">Bildirimleri aç</button>
+    </p>
+
+    <div class="tabs" role="tablist" aria-label="Hatırlatıcılar bölümleri" id="remTabs">
+      <button role="tab" type="button" id="tab-liste" data-pane="liste" aria-controls="pane-liste" aria-selected="true">Hatırlatıcılar<span class="n" id="tabListN"></span></button>
+      <button role="tab" type="button" id="tab-kayit" data-pane="kayit" aria-controls="pane-kayit" aria-selected="false">İşlem kaydı</button>
+      <button role="tab" type="button" id="tab-ayarlar" data-pane="ayarlar" aria-controls="pane-ayarlar" aria-selected="false">Ayarlar</button>
+    </div>
+
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+    <p id="infoBox" class="notice" data-tone="warn" role="status" hidden></p>
+
+    <div id="pane-liste" class="tab-pane" role="tabpanel" aria-labelledby="tab-liste">
+      <section class="panel" aria-label="Yeni hatırlatıcı ve süzgeçler">
+        <div class="panel-head filters">
+          <button id="newBtn" class="btn btn-primary" type="button"><i data-i="zil"></i>Yeni hatırlatıcı</button>
+          <label class="filter filter-wide">
+            <span class="sr-only">Ara</span>
+            <i data-i="ara"></i>
+            <input id="searchInput" type="search" placeholder="Başlık, açıklama, dava…" autocomplete="off">
+          </label>
+          <label class="filter">
+            <span class="field-label">Dava</span>
+            <select id="caseSel">
+              <option value="">Bütün davalar</option>
+            </select>
+          </label>
+          <button id="clearBtn" class="btn btn-quiet btn-sm" type="button" hidden>Süzgeçleri temizle</button>
+        </div>
+      </section>
+
+      <div id="sections">
+        <section class="panel rem-section" id="sec-due" aria-labelledby="secDueTitle" hidden>
+          <div class="panel-head"><h3 id="secDueTitle">Zamanı gelenler <span class="badge" data-tone="warn" id="secDueN">0</span></h3></div>
+          <div class="panel-body"><div class="rem-list" id="listDue"></div></div>
+        </section>
+        <section class="panel rem-section" id="sec-upcoming" aria-labelledby="secUpTitle" hidden>
+          <div class="panel-head"><h3 id="secUpTitle">Yaklaşanlar <span class="badge" id="secUpN">0</span></h3></div>
+          <div class="panel-body"><div class="rem-list" id="listUpcoming"></div></div>
+        </section>
+        <section class="panel rem-section" id="sec-undated" aria-labelledby="secUndatedTitle" hidden>
+          <div class="panel-head"><h3 id="secUndatedTitle">Tarihsiz <span class="badge" id="secUndatedN">0</span></h3></div>
+          <div class="panel-body"><div class="rem-list" id="listUndated"></div></div>
+        </section>
+        <section class="panel rem-section" id="sec-done" aria-labelledby="secDoneTitle" hidden>
+          <div class="panel-head"><h3 id="secDoneTitle">Tamamlananlar <span class="badge" id="secDoneN">0</span></h3></div>
+          <div class="panel-body"><div class="rem-list" id="listDone"></div></div>
+        </section>
+        <section class="panel rem-section" id="sec-stopped" aria-labelledby="secStoppedTitle" hidden>
+          <div class="panel-head"><h3 id="secStoppedTitle">Durdurulanlar <span class="badge" id="secStoppedN">0</span></h3></div>
+          <div class="panel-body">
+            <p class="muted small">Durdurulan hatırlatıcılar bir daha hatırlatmaz. “Yeniden başlat” aynı hatırlatıcıyı sonraki zamanından sürdürür; “Yeniden oluştur” aynı seçimlerle yeni bir hatırlatıcı açar.</p>
+            <div class="rem-list" id="listStopped"></div>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel" id="emptyBlock" hidden>
+        <div class="panel-body">
+          <div class="empty-state">
+            <h2 id="emptyTitle">Henüz hatırlatıcı yok</h2>
+            <p id="emptyBody">“Yeni hatırlatıcı” ile bir kez ya da yinelenen bir hatırlatıcı ya da tarihsiz bir yapılacak iş eklenebilir. Notlardan ve Açık dava sayfasından da hatırlatıcı eklenebilir.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="pane-kayit" class="tab-pane" role="tabpanel" aria-labelledby="tab-kayit" hidden>
+      <section class="panel" aria-labelledby="logTitle">
+        <div class="panel-head">
+          <h3 id="logTitle">İşlem kaydı</h3>
+          <span class="muted small" id="logFileLine"></span>
+        </div>
+        <div class="panel-body">
+          <p class="muted small">Hatırlatıcılarla ilgili her işlem bu tarayıcıda, şifreli ve süresiz olarak tutulur; sayı sınırı yoktur. En yeni işlem en üsttedir.</p>
+          <p id="logInfo" class="notice" data-tone="warn" role="status" hidden></p>
+          <div class="table-wrap">
+            <table class="data-table" id="logTable">
+              <thead>
+                <tr><th scope="col">Zaman</th><th scope="col">Olay</th><th scope="col">Hatırlatıcı</th><th scope="col">Tekrarın zamanı</th><th scope="col">Ayrıntı</th></tr>
+              </thead>
+              <tbody id="logBody"></tbody>
+            </table>
+          </div>
+          <div class="empty-state" id="logEmpty" hidden><h2>Kayıt yok</h2><p>Hatırlatıcı eklendiğinde ve hatırlatma zamanları geldiğinde işlemler burada görünür.</p></div>
+        </div>
+        <div class="panel-foot">
+          <span id="logShown"></span>
+          <span class="toolbar">
+            <button id="logMoreBtn" class="btn btn-quiet btn-sm" type="button" hidden>Daha eski kayıtlar</button>
+            <button id="logClearBtn" class="btn btn-quiet btn-sm btn-danger-text" type="button" hidden>İşlem kaydını sil</button>
+          </span>
+        </div>
+      </section>
+    </div>
+
+    <div id="pane-ayarlar" class="tab-pane" role="tabpanel" aria-labelledby="tab-ayarlar" hidden>
+      <section class="panel" aria-labelledby="prefTitle">
+        <div class="panel-head"><h3 id="prefTitle">Yeni hatırlatıcılar</h3></div>
+        <div class="panel-body opts">
+          <label class="opt-row"><span class="opt-name">Varsayılan saat</span><input id="prefTime" type="time"></label>
+          <div class="opt-row">
+            <span class="opt-name" id="prefSnoozeName">Önerilen erteleme</span>
+            <span class="opt-ctl" role="group" aria-labelledby="prefSnoozeName">
+              <input id="prefSnoozeN" type="number" min="1" max="9999" aria-label="Erteleme süresi">
+              <select id="prefSnoozeUnit" aria-label="Erteleme birimi"><option value="h">saat</option><option value="d">gün</option></select>
+            </span>
+          </div>
+          <p class="muted small">Girilen saatler bu bilgisayarın saat diliminde yorumlanır.</p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="notifyTitle">
+        <div class="panel-head"><h3 id="notifyTitle">Hatırlatma anı</h3></div>
+        <div class="panel-body opts">
+          <label class="opt-check"><input id="prefDesktop" type="checkbox"><span><strong>Masaüstü bildirimi göster</strong><small>Chrome bildirim izni istenir. Bildirimde “Yapıldı” ve erteleme düğmeleri vardır; tıklanınca hatırlatıcı bu sayfada açılır.</small></span></label>
+          <label class="opt-check"><input id="prefHideTitle" type="checkbox"><span><strong>Bildirimde başlığı gösterme</strong><small>Windows bildirim metinlerini kendi bildirim merkezinde saklar. Açılırsa bildirimde yalnızca “Bir hatırlatmanın zamanı geldi.” yazar. Açıklama ve dava, evrak ya da not adları hiçbir zaman yazılmaz.</small></span></label>
+          <label class="opt-check"><input id="prefSmallWindow" type="checkbox"><span><strong>Bildirim gösterilemezse küçük bir Kâtip penceresi aç</strong><small>Masaüstü bildirimi kapalıyken ya da izni yokken, hatırlatma anında zamanı gelen hatırlatmaları gösteren küçük bir pencere açılır.</small></span></label>
+          <label class="opt-check"><input id="prefBackground" type="checkbox"><span><strong>Chrome kapalıyken de hatırlat</strong><small>Chrome’un “arka planda çalışma” izni istenir: pencereler kapatıldığında Chrome arka planda çalışmayı sürdürür, hatırlatma zamanında bildirim gösterilebilir. Chrome Ayarlar › Sistem’de “Google Chrome kapatıldığında arka plan uygulamalarını çalıştırmaya devam et” açık olmalıdır. Bilgisayar kapalı ya da uykudayken hatırlatma gösterilemez; Chrome açılınca “geç gösteriliyor” olarak gösterilir.</small></span></label>
+          <p id="prefError" class="notice" data-tone="error" role="alert" hidden></p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="fileTitle">
+        <div class="panel-head"><h3 id="fileTitle">Ayrı kayıt dosyası</h3></div>
+        <div class="panel-body opts">
+          <p class="muted small">İşlem kaydı tarayıcıda şifreli olarak her zaman tutulur. İstenirse seçilen bir klasördeki <code>katip-hatirlatici-kaydi.csv</code> dosyasına da yazılır (Excel’de açılır).</p>
+          <p class="notice" data-tone="warn">Bu dosya <strong>şifresizdir</strong>: hatırlatıcıların başlıkları açık metin olarak yazılır. Açıklamalar ve bağlantılar yazılmaz. Klasörün izni geçersizse satırlar tarayıcıda bekler ve izin yeniden verilince yazılır.</p>
+          <p id="fileState" class="status-line" role="status"></p>
+          <div class="btn-row">
+            <button id="fileChooseBtn" class="btn btn-secondary btn-sm" type="button">Klasör seç ve yazmaya başla</button>
+            <button id="filePermBtn" class="btn btn-secondary btn-sm" type="button" hidden>Klasör iznini yenile</button>
+            <button id="fileOffBtn" class="btn btn-quiet btn-sm" type="button" hidden>Ayrı dosyaya yazmayı kapat</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/notes.js"></script>
+  <script src="../shared/reminders.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="../ui/notes-ui.js"></script>
+  <script src="../ui/reminders-ui.js"></script>
+  <script src="reminders.js"></script>
+</body>
+</html>

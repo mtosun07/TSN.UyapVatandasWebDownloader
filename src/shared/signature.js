@@ -2,6 +2,7 @@
   'use strict';
 
   const ns = (root.UyapDownloader = root.UyapDownloader || {});
+  const { TOOLTIP } = (ns.portal && ns.portal.definitions) || require('../portal/definitions.js');
 
   /**
    * Normalizes an encrypted evrak_id strictly for in-memory deduplication during an active session.
@@ -59,21 +60,8 @@
       const val = line.slice(colonIdx + 1).trim();
       if (!val) continue;
 
-      if (key.includes('birim evrak no') || key === 'evrak no') {
-        meta.birimEvrakNo = val;
-      } else if (key.includes('onaylandığı tarih') || key.includes('onay tarihi')) {
-        meta.onayTarihi = val;
-      } else if (key.includes('sisteme gönderildiği tarih') || key.includes('gönderildiği tarih')) {
-        meta.sistemTarihi = val;
-      } else if (key.includes('gönderen dosya no')) {
-        meta.gonderenDosyaNo = val;
-      } else if (key.includes('gönderen yer')) {
-        meta.gonderenYer = val;
-      } else if (key === 'türü' || key === 'evrak türü') {
-        meta.turu = val;
-      } else if (key === 'tipi') {
-        meta.tipi = val;
-      }
+      const rule = TOOLTIP.find((r) => r.is.includes(key) || r.includes.some((t) => key.includes(t)));
+      if (rule) meta[rule.field] = val;
     }
 
     return meta;

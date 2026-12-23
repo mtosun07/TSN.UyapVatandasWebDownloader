@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: İşlem kaydı</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="log.css">
+</head>
+<body>
+  <main class="task task-wide">
+    <p class="topline">
+      <img src="../../icons/icon32.png" alt="" width="20" height="20">
+      <span>Kâtip</span>
+    </p>
+    <header class="page-head">
+      <div>
+        <h1>İşlem kaydı</h1>
+        <p class="lead">
+          Tarayıcı açıldığından beri bütün davalarda yapılan işlemler, eskiden yeniye. İndirme ya da kuyruk
+          bittiğinde, UYAP sekmesi yenilendiğinde ya da kapatıldığında kayıt silinmez. Yalnızca tarayıcının
+          belleğinde tutulur; tarayıcı tamamen kapatılınca silinir. Ayarlarda “İşlem kaydını
+          dava klasörüne de yaz” işaretliyse her davanın kaydı kendi klasöründe de saklanır.
+        </p>
+      </div>
+    </header>
+
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+    <p id="droppedNote" class="notice" data-tone="info" hidden></p>
+
+    <section class="panel log-panel" aria-label="Kaydedilen işlemler">
+      <div class="panel-head log-bar">
+        <span id="countText" class="count"></span>
+        <div class="toolbar">
+          <label id="caseField" class="case-field" hidden>
+            <span>Dava</span>
+            <select id="caseSelect"><option value="">Bütün davalar</option></select>
+          </label>
+          <button id="copyBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="kayit"></i>Tümünü kopyala</button>
+          <button id="saveBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="indir"></i>Metin dosyası olarak kaydet</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table log">
+          <thead>
+            <tr><th scope="col">Tarih ve saat</th><th scope="col">Dava</th><th scope="col">Açıklama</th></tr>
+          </thead>
+          <tbody id="logList"></tbody>
+        </table>
+      </div>
+    </section>
+    <p id="statusText" class="status" aria-live="polite"></p>
+  </main>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/session-log.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="log.js"></script>
+</body>
+</html>

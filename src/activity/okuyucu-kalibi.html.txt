@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip etkinlik kaydı okuyucusu</title>
+  <!--
+    Kâtip {{SURUM}} tarafından yazıldı. Bu sayfa internete bağlanmaz (yukarıdaki güvenlik politikası
+    hiçbir bağlantıya izin vermez); kayıt dosyaları seçildiği yerden okunur, parolayla bu sayfada çözülür.
+    Dosya biçimi: katip-etkinlik-bicimi.txt
+  -->
+  <style>
+    :root { --paper: #fff; --paper-2: #f3f4f6; --ink: #1d1f23; --ink-2: #555b65; --line: #dcdfe4; --line-strong: #a0a6b0; --primary: #1f5fbf; --on-primary: #fff; --error: #b3261e; --ok: #1e7b45; --warn-bg: #fff4d6; --error-bg: #fde8e7; --info-bg: #e9f1fd; --ok-bg: #e6f4ea; --s2: 8px; --s3: 12px; --s4: 16px; --fs-sm: 13px; }
+    @media (prefers-color-scheme: dark) { :root { --paper: #1c1e22; --paper-2: #26292e; --ink: #e8eaed; --ink-2: #aab0b8; --line: #3a3e45; --line-strong: #5d636c; --primary: #8ab4f8; --on-primary: #10213f; --error: #f2b8b5; --ok: #8fd19e; --warn-bg: #3b3220; --error-bg: #3c2020; --info-bg: #1f2a3c; --ok-bg: #1e3326; } }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 system-ui, "Segoe UI", sans-serif; }
+    main { max-width: 1200px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
+    h1 { margin: 0; font-size: 22px; }
+    h2 { margin: 0; font-size: 16px; }
+    .field-label { color: var(--ink-2); font-size: 13px; font-weight: 600; }
+    .field-hint { color: var(--ink-2); font-size: 13px; margin: 0; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--ink); font: inherit; cursor: pointer; }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+    .btn:hover { border-color: var(--primary); }
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    p { margin: 0; }
+    summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+    details[open] > summary { margin-bottom: 8px; }
+    .more { display: grid; gap: 8px; justify-items: start; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .notice { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--info-bg); }
+    .notice[data-tone="error"] { background: var(--error-bg); }
+    .notice[data-tone="warn"] { background: var(--warn-bg); }
+    .notice[data-tone="ok"] { background: var(--ok-bg); }
+    .panel { border: 1px solid var(--line); border-radius: 8px; }
+    .panel-head { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+    .panel-body { padding: 14px; display: grid; gap: 10px; }
+    .check { display: inline-flex; gap: 6px; align-items: center; }
+    [hidden] { display: none !important; }
+    /*OKUYUCU_STILI*/
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Kâtip etkinlik kaydı</h1>
+    <p class="field-hint">Kâtip’in bu klasöre şifreli yazdığı etkinlik kaydı burada okunur. Sayfa internete bağlanmaz; seçilen dosyalar ve parola bu bilgisayardan çıkmaz.</p>
+    <p class="field-hint">Bu sayfa Kâtip parolasını sorar. Klasöre başkaları da yazabiliyorsa sayfa değiştirilmiş olabilir; Kâtip’in kurulu olduğu bilgisayarda kayıt, Kâtip’teki <strong>Ayarlar › Gelişmiş › Kaydı oku…</strong> ile açılmalıdır.</p>
+    <section class="panel" aria-labelledby="stepFiles">
+      <div class="panel-head"><h2 id="stepFiles">1. Kayıt klasörünü seçin</h2></div>
+      <div class="panel-body">
+        <p>Bu sayfanın da içinde bulunduğu klasör seçilir; gereken dosyalar klasörde kendiliğinden bulunur. Chrome dosyaları görüntüleme izni sorarsa onaylanır.</p>
+        <div class="btn-row"><button id="pickDirBtn" class="btn btn-primary" type="button">Klasörü seç…</button></div>
+        <details>
+          <summary>Klasör seçilemiyorsa</summary>
+          <div class="more">
+            <p class="field-hint">Açılan pencerede <code>katip-etkinlik-anahtarlik.json</code> ile okunacak ayların <code>katip-etkinlik-YYYY-AA.tsnlog</code> dosyaları Ctrl tuşuna basılı tutularak birlikte seçilir.</p>
+            <button id="pickFilesBtn" class="btn" type="button">Dosyaları tek tek seç…</button>
+          </div>
+        </details>
+        <input id="pickFiles" type="file" multiple accept=".tsnlog,.json" hidden>
+        <p id="loaded" class="notice" role="status" hidden></p>
+      </div>
+    </section>
+    <section id="stepRead" class="panel" aria-labelledby="stepReadTitle" hidden>
+      <div class="panel-head"><h2 id="stepReadTitle">2. Kâtip parolasını yazın</h2></div>
+      <div class="panel-body"><div id="reader" class="ar"></div></div>
+    </section>
+  </main>
+  <script>/*ETKINLIK_KAYDI_MODULU*/</script>
+  <script>/*OKUYUCU_ARAYUZU*/</script>
+  <script>
+  (function () {
+    'use strict';
+    var lib = window.UyapDownloader.activityLog;
+    var loaded = document.getElementById('loaded');
+    var data = { chains: [], keyrings: {} };
+
+    function say(text, tone) {
+      loaded.textContent = text;
+      loaded.dataset.tone = tone || 'info';
+      loaded.hidden = !text;
+    }
+
+    async function readFiles(list) {
+      var records = [];
+      var bad = 0;
+      var keyrings = {};
+      var logs = 0;
+      for (var i = 0; i < list.length; i += 1) {
+        var f = list[i];
+        if (lib.MONTH_FILE.test(f.name)) {
+          var parsed = lib.parseLines(await f.text());
+          records = records.concat(parsed.records);
+          bad += parsed.bad;
+          logs += 1;
+        } else if (f.name === lib.FILE_NAMES.KEYRING) {
+          try {
+            var k = JSON.parse(await f.text());
+            (k.zincirler || []).forEach(function (kr) { if (kr && kr.z) keyrings[kr.z] = kr; });
+          } catch (e) {
+            bad += 1;
+          }
+        }
+      }
+      data = { chains: lib.groupChains(records), keyrings: keyrings };
+      var ready = logs > 0 && Object.keys(keyrings).length > 0;
+      say(logs
+        ? logs + ' kayıt dosyası okundu (' + records.length + ' kayıt' + (bad ? ', okunamayan ' + bad + ' satır' : '') + ')' + (ready ? '.' : '; anahtarlık dosyası (' + lib.FILE_NAMES.KEYRING + ') bulunamadı, kayıt onsuz açılamaz.')
+        : 'Seçilen yerde kayıt dosyası (katip-etkinlik-YYYY-AA.tsnlog) yok. Bu sayfanın bulunduğu klasör seçilmelidir.', ready ? 'ok' : 'warn');
+      // The password is asked only when there is something it can open
+      document.getElementById('stepRead').hidden = !ready;
+      document.getElementById('stepReadTitle').textContent = '2. Kâtip parolasını yazın';
+      if (!ready) return;
+      start();
+      document.getElementById('arPassword').focus();
+    }
+
+    /** The files of the chosen folder itself (not of the folders in it). */
+    async function pickFolder() {
+      var dir;
+      try {
+        dir = await window.showDirectoryPicker({ id: 'katip-etkinlik', mode: 'read' });
+      } catch (e) {
+        if (!e || e.name !== 'AbortError') say('Klasör açılamadı: ' + ((e && e.message) || e) + ' Dosyalar “Klasör seçilemiyorsa” bölümünden tek tek seçilebilir.', 'error');
+        return;
+      }
+      try {
+        var files = [];
+        for await (var entry of dir.values()) {
+          if (entry.kind === 'file' && (lib.MONTH_FILE.test(entry.name) || entry.name === lib.FILE_NAMES.KEYRING)) files.push(await entry.getFile());
+        }
+        files.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
+        await readFiles(files);
+      } catch (e) {
+        say('Klasördeki dosyalar okunamadı: ' + ((e && e.message) || e), 'error');
+      }
+    }
+
+    function start() {
+      var last = data.chains.length ? data.chains[data.chains.length - 1].z : '';
+      window.UyapDownloader.readerUi.createReaderUi(document.getElementById('reader'), {
+        chains: async function () {
+          var out = [];
+          for (var i = 0; i < data.chains.length; i += 1) {
+            var c = data.chains[i];
+            var v = await lib.verify(c.records);
+            out.push({ z: c.z, kaynak: 'bu', current: c.z === last, count: c.records.length, segments: v.segments });
+          }
+          return out;
+        },
+        records: async function (z) { return (data.chains.find(function (c) { return c.z === z; }) || { records: [] }).records; },
+        keyring: async function (z) { return data.keyrings[z] || { z: z, kesimler: {} }; },
+        unlock: async function (password) {
+          if (!(await lib.supported())) return { ok: false, error: lib.TEXTS.READER_UNSUPPORTED };
+          if (!data.chains.length) return { ok: false, error: 'Önce kayıt dosyaları seçilmelidir.' };
+          for (var i = 0; i < data.chains.length; i += 1) {
+            var c = data.chains[i];
+            var o = await lib.openSegments(c.records, data.keyrings[c.z], [password]);
+            if (Object.keys(o.seeds).length) {
+              document.getElementById('stepReadTitle').textContent = 'Kayıtlar';
+              return { ok: true };
+            }
+          }
+          return { ok: false, error: 'Bu parola hiçbir kesimi açmadı.' };
+        },
+        saveCsv: function (name, text) {
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+          a.download = name;
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+        }
+      });
+    }
+
+    document.getElementById('pickDirBtn').addEventListener('click', pickFolder);
+    document.getElementById('pickFilesBtn').addEventListener('click', function () { document.getElementById('pickFiles').click(); });
+    document.getElementById('pickFiles').addEventListener('change', function (e) {
+      var files = Array.from(e.target.files);
+      // The same files can be chosen again
+      e.target.value = '';
+      if (files.length) readFiles(files).catch(function (err) { say('Dosyalar okunamadı: ' + ((err && err.message) || err), 'error'); });
+    });
+    lib.supported().then(function (yes) { if (!yes) say(lib.TEXTS.READER_UNSUPPORTED, 'error'); });
+  })();
+  </script>
+</body>
+</html>

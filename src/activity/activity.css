@@ -1,0 +1,119 @@
+[hidden] { display: none !important; }
+
+/* The activity log's reading page and the offline reader; frame and components in ui/shell.css. */
+
+.ar {
+  display: grid;
+  gap: var(--s4, 16px);
+}
+
+.ar-unlock {
+  display: grid;
+  gap: 6px;
+  max-width: 420px;
+}
+
+.ar-row {
+  display: flex;
+  gap: var(--s2, 8px);
+}
+
+.ar-row input,
+.ar-olds input,
+.ar-filters .control {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong, #9aa0a6);
+  border-radius: 6px;
+  background: var(--paper, #fff);
+  color: var(--ink, #1f1f1f);
+  font: inherit;
+}
+
+.ar-row input {
+  flex: 1;
+}
+
+
+.ar-body {
+  display: grid;
+  gap: var(--s4, 16px);
+}
+
+.ar-chain {
+  display: grid;
+  gap: 4px;
+  max-width: 520px;
+}
+
+.ar-olds {
+  display: grid;
+  gap: var(--s2, 8px);
+  max-width: 420px;
+}
+
+.ar-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s3, 12px);
+}
+
+.ar-filters label:not(.check) {
+  display: grid;
+  gap: 4px;
+}
+
+.ar-search {
+  flex: 1 1 180px;
+}
+
+.ar-scroll {
+  overflow: auto;
+  max-height: 70vh;
+  border: 1px solid var(--line, #dadce0);
+  border-radius: 6px;
+}
+
+.ar-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm, 13px);
+}
+
+.ar-table th,
+.ar-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line, #dadce0);
+  text-align: left;
+  vertical-align: top;
+}
+
+.ar-table th {
+  position: sticky;
+  top: 0;
+  background: var(--paper-2, #f1f3f4);
+}
+
+.ar-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ar-case,
+.ar-detail {
+  overflow-wrap: anywhere;
+}
+
+.ar-table tr[data-result="hata"] td {
+  color: var(--error, #b3261e);
+}
+
+.ar-pages {
+  align-items: center;
+}
+
+.adv-list {
+  margin: 0;
+  padding-left: 1.2em;
+}

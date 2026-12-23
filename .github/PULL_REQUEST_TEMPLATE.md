@@ -12,3 +12,4 @@
 - [ ] Yeni bir izin, ağ bağlantısı veya kalıcı kişisel veri eklenmedi
 - [ ] Kullanıcıya görünen metinler Türkçe ve sade
 - [ ] `CHANGELOG.md` güncellendi
+- [ ] Katkı gerçek kişi olarak, kendi adıma gönderildi; katkının `LICENSE` dosyasındaki lisansla ve lisansın 6. maddesindeki izinle kullanılması kabul edildi

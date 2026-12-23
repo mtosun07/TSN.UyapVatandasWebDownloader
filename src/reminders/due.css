@@ -1,0 +1,21 @@
+/* The small window of the reminders whose time has come (opened when no notification can be shown). */
+
+.due-window {
+  padding-top: var(--s4);
+}
+
+.due-window .page-head {
+  margin-bottom: var(--s3);
+}
+
+.due-window .btn-row {
+  margin-top: var(--s4);
+}
+
+.notice {
+  margin: 0 0 var(--s3);
+}
+
+[hidden] {
+  display: none !important;
+}

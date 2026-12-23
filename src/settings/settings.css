@@ -1,0 +1,322 @@
+/* Ayarlar page; frame and components in ui/shell.css, the form in ui/settings-form.css. */
+
+#lockNotice,
+#globalError {
+  margin-bottom: var(--s4);
+}
+
+.set-section + .set-section {
+  margin-top: 0;
+}
+
+.set-section .panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.set-section .panel-body p {
+  margin: 0;
+}
+
+#settingsForm {
+  display: block;
+}
+
+/* Appearance */
+.appearance .look {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: var(--s2);
+}
+
+.design-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--s3);
+}
+
+.design-choice {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  padding: var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-tab);
+  background: var(--paper);
+  cursor: pointer;
+}
+
+.design-choice:hover {
+  border-color: var(--ink-3);
+}
+
+.design-choice:has(input:checked) {
+  border-color: var(--stamp);
+  box-shadow: inset 0 0 0 1px var(--stamp);
+}
+
+.design-choice:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.design-choice input {
+  position: absolute;
+  top: var(--s3);
+  right: var(--s3);
+}
+
+.design-name {
+  font: 600 var(--fs-lg)/1.2 var(--font-heading);
+}
+
+.design-desc {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+/* A small drawing of each design, in its own light colours whatever the page shows */
+.design-sample {
+  display: grid;
+  gap: 6px;
+  height: 92px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #e1e1dc;
+  background: #f5f5f2;
+  align-content: start;
+}
+
+.design-sample .ds-folder {
+  height: 26px;
+  border: 1px solid #e1e1dc;
+  border-top: 4px solid #d9b85f;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.design-sample .ds-line {
+  height: 6px;
+  width: 80%;
+  border-radius: 3px;
+  background: #c9c9c3;
+}
+
+.design-sample .ds-line.short {
+  width: 50%;
+}
+
+.design-sample .ds-btn {
+  height: 14px;
+  width: 64px;
+  border-radius: 5px;
+  background: #2e44b0;
+}
+
+.design-sample[data-sample="defter"] {
+  border-color: #e5e1d8;
+  border-radius: 4px;
+  background: #faf9f6;
+}
+
+.design-sample[data-sample="defter"] .ds-folder {
+  border: 0;
+  border-top: 1px solid #1a1916;
+  border-bottom: 1px solid #e5e1d8;
+  border-radius: 0;
+  background: transparent;
+}
+
+.design-sample[data-sample="defter"] .ds-line {
+  background: #cdc8bc;
+}
+
+.design-sample[data-sample="defter"] .ds-btn {
+  border-radius: 3px;
+  background: #1a1916;
+  box-shadow: 4px 0 0 #8b2f22 inset;
+}
+
+:root[data-mode="dark"] .design-sample {
+  border-color: #3a3d45;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Portal: the choice, then a switch for each screen (off while “Hiçbiri” is chosen) */
+.portal-set .portal-modes {
+  margin-bottom: var(--s4);
+}
+
+.portal-set .choice-plain {
+  font-weight: 400;
+}
+
+.portal-screens {
+  margin: 0 0 var(--s3);
+  padding: 0;
+  border: 0;
+}
+
+.portal-screens:disabled {
+  opacity: 0.6;
+}
+
+.portal-screen-list {
+  display: grid;
+  gap: var(--s2);
+}
+
+.portal-screen {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2);
+}
+
+.portal-screen input {
+  margin-top: 3px;
+}
+
+.portal-screen-name {
+  display: block;
+  font-weight: 600;
+}
+
+.portal-screen-desc {
+  display: block;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+
+/* Gelişmiş */
+.adv {
+  display: grid;
+  gap: var(--s4);
+}
+
+.adv .panel {
+  margin: 0;
+}
+
+.adv-state {
+  color: var(--ink-2);
+}
+
+.adv-list {
+  margin: var(--s1) 0 0;
+  padding-left: 1.2em;
+}
+
+.adv-list li + li {
+  margin-top: 2px;
+}
+
+.adv-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px var(--s4);
+  margin: 0;
+}
+
+.adv-facts dt {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+
+.adv-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.adv-onoff {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: var(--s2);
+}
+
+#logBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.adv-folder {
+  display: grid;
+  gap: var(--s2);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line);
+}
+
+.adv-danger {
+  border-color: var(--error-line);
+}
+
+.adv-danger .panel-head h2 {
+  color: var(--error);
+}
+
+.btn-danger {
+  border-color: var(--error);
+  background: var(--error);
+  color: var(--paper);
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.adv-dialog .adv-field {
+  display: grid;
+  gap: 4px;
+  margin-bottom: var(--s3);
+}
+
+.adv-dialog .adv-field input {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.adv-dialog .adv-keep {
+  margin: var(--s3) 0 var(--s4);
+}
+
+.adv-dialog .adv-keep .field-hint {
+  display: block;
+  font-weight: 400;
+}
+
+.adv-wide {
+  width: min(760px, calc(100vw - 32px));
+}
+
+.adv-pre {
+  max-height: 46vh;
+  margin: 0 0 var(--s3);
+  padding: var(--s3);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper-2);
+  color: var(--ink);
+  font: 12px/1.5 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

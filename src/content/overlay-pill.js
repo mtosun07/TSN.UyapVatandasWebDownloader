@@ -2,7 +2,8 @@
   'use strict';
 
   const ns = (root.UyapDownloader = root.UyapDownloader || {});
-  const { RUN_STATUS, EXT_IGNORE_ATTR } = ns;
+  const { RUN_STATUS } = ns;
+  const { EXT_IGNORE_ATTR } = ns.portal.dom;
 
   class InPageOverlayPill {
     constructor(callbacks = {}) {
@@ -23,25 +24,16 @@
       host.setAttribute(EXT_IGNORE_ATTR, 'true');
       host.style.cssText = 'all: initial; position: fixed; right: 18px; bottom: 18px; z-index: 2147483646; pointer-events: none;';
 
-      const shadow = host.attachShadow({ mode: 'open' });
+      // The card follows the chosen design and mode (ui/card-colors.js); the portal page is not touched.
+      if (ns.cardColors) {
+        if (this.stopColors) this.stopColors();
+        this.stopColors = ns.cardColors.follow(host);
+      }
+      const shadow = host.attachShadow({ mode: ns.portalElements.shadowMode() });
       shadow.innerHTML = `
         <style>
+          ${ns.cardColors ? ns.cardColors.CSS : ''}
           :host {
-            --paper: #ffffff;
-            --line: #d6d9d2;
-            --ink: #1a1f2c;
-            --ink-2: #464d5e;
-            --ink-3: #5f6677;
-            --manila: #ecdcae;
-            --manila-edge: #cfb878;
-            --manila-ink: #3d3110;
-            --stamp: #2b3fa0;
-            --stamp-hover: #23348a;
-            --ok: #24693f;
-            --warn-ink: #7a4800;
-            --warn-bg: #fff3d6;
-            --warn-line: #ecc779;
-            --error: #b42318;
             --figure: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", sans-serif;
           }
           * { box-sizing: border-box; }
@@ -58,9 +50,9 @@
           }
           .card {
             background: var(--paper); color: var(--ink);
-            border: 1px solid var(--line); border-top: 3px solid var(--manila-edge);
-            border-radius: 0 10px 10px 10px;
-            box-shadow: 0 1px 2px rgba(26, 31, 44, 0.08), 0 8px 24px rgba(26, 31, 44, 0.14);
+            border: 1px solid var(--line); border-top: 3px solid var(--manila-band);
+            border-radius: 0 var(--card-radius) var(--card-radius) var(--card-radius);
+            box-shadow: var(--shadow);
             padding: 10px 12px 12px; font-size: 12.5px; line-height: 1.45;
           }
           .header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -75,16 +67,18 @@
             width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
             border: 0; border-radius: 6px; background: transparent; color: var(--ink-3); cursor: pointer;
           }
-          .icon-btn:hover { background: #eef0ec; color: var(--ink); }
-          .icon-btn:focus-visible, .btn:focus-visible { outline: 2px solid var(--stamp); outline-offset: 2px; }
+          .icon-btn:hover { background: var(--paper-2); color: var(--ink); }
+          .icon-btn:focus-visible, .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
           .icon-btn svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; }
           .body { margin-top: 8px; }
           .wrap.minimized .body { display: none; }
-          .meter { height: 6px; border-radius: 3px; background: #e3e6e0; overflow: hidden; }
+          .meter { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
           .fill { height: 100%; width: 0; background: var(--stamp); transition: width .3s ease-out; }
           .fill.paused { background: repeating-linear-gradient(135deg, var(--warn-ink) 0 5px, var(--warn-line) 5px 9px); }
           .counts { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; color: var(--ink-2); font-size: 12px; }
           .counts b { font-family: var(--figure); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+          .case { margin: 0 0 6px; color: var(--ink-2); font-size: 11.5px; line-height: 1.35; overflow-wrap: anywhere; }
+          .case[hidden] { display: none; }
           .current {
             margin-top: 4px; color: var(--ink-3); font-size: 11.5px;
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -96,12 +90,12 @@
           }
           .actions { display: flex; gap: 6px; margin-top: 10px; }
           .btn {
-            flex: 1; min-height: 30px; border-radius: 6px; border: 1px solid #b9beb4; background: var(--paper);
+            flex: 1; min-height: 30px; border-radius: var(--control-radius); border: 1px solid var(--line-strong); background: var(--paper);
             color: var(--ink); font: inherit; font-weight: 600; font-size: 12px; cursor: pointer;
           }
           .btn:hover { border-color: var(--ink-3); }
-          .btn.primary { background: var(--stamp); border-color: var(--stamp); color: #fff; }
-          .btn.primary:hover { background: var(--stamp-hover); }
+          .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+          .btn.primary:hover { background: var(--primary-hover); }
           .btn.stop { flex: 0 0 auto; padding: 0 12px; border-color: transparent; color: var(--error); background: transparent; }
           @media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
         </style>
@@ -123,6 +117,7 @@
               </div>
             </div>
             <div class="body">
+              <div class="case" id="caseText" hidden></div>
               <div class="meter"><div class="fill" id="barFill"></div></div>
               <div class="counts">
                 <span id="progressText">0 / 0</span>
@@ -133,6 +128,7 @@
               <div class="actions" id="actionsRow">
                 <button class="btn" id="pauseResumeBtn" type="button">Duraklat</button>
                 <button class="btn stop" id="stopBtn" type="button">Durdur</button>
+                <button class="btn primary" id="indexBtn" type="button" style="display:none">Dizini aç</button>
               </div>
             </div>
           </div>
@@ -153,13 +149,22 @@
         progressText: shadow.getElementById('progressText'),
         subStatsText: shadow.getElementById('subStatsText'),
         currentItemText: shadow.getElementById('currentItemText'),
+        caseText: shadow.getElementById('caseText'),
         hintBox: shadow.getElementById('hintBox'),
         actionsRow: shadow.getElementById('actionsRow'),
         pauseResumeBtn: shadow.getElementById('pauseResumeBtn'),
-        stopBtn: shadow.getElementById('stopBtn')
+        stopBtn: shadow.getElementById('stopBtn'),
+        indexBtn: shadow.getElementById('indexBtn')
       };
 
-      this.els.toggleMinBtn.addEventListener('click', () => {
+      // A finished case: its index opens on the extension's page (the chosen folder), or Chrome's
+      // download folder is shown (the extension cannot read it there).
+      const onPress = (el, fn) => el.addEventListener('click', (e) => { if (ns.portalElements.byUser(e)) fn(); });
+      onPress(this.els.indexBtn, () => {
+        this.callbacks.onOpenIndex && this.callbacks.onOpenIndex();
+      });
+
+      onPress(this.els.toggleMinBtn, () => {
         this.minimized = !this.minimized;
         this.els.card.classList.toggle('minimized', this.minimized);
         const label = this.minimized ? 'Büyüt' : 'Küçült';
@@ -167,11 +172,13 @@
         this.els.toggleMinBtn.setAttribute('aria-label', label);
       });
 
-      this.els.hideBtn.addEventListener('click', () => {
+      onPress(this.els.hideBtn, () => {
+        // Away until another download begins (the state comes several times a second)
+        this.hiddenRun = this.runKey;
         this.unmount();
       });
 
-      this.els.pauseResumeBtn.addEventListener('click', () => {
+      onPress(this.els.pauseResumeBtn, () => {
         if (this.currentRunStatus === RUN_STATUS.PAUSED) {
           this.callbacks.onResume && this.callbacks.onResume();
         } else if (this.currentRunStatus === RUN_STATUS.RUNNING) {
@@ -179,7 +186,7 @@
         }
       });
 
-      this.els.stopBtn.addEventListener('click', () => {
+      onPress(this.els.stopBtn, () => {
         this.callbacks.onStop && this.callbacks.onStop();
       });
     }
@@ -199,13 +206,27 @@
         RUN_STATUS.COMPLETED_WITH_ERRORS
       ]);
 
-      if (!activeStatuses.has(state.runStatus)) {
+      // The card of a finished run goes with the case window.
+      const finished = state.runStatus === RUN_STATUS.COMPLETED || state.runStatus === RUN_STATUS.COMPLETED_WITH_ERRORS;
+      if (!activeStatuses.has(state.runStatus) || (finished && state.portalStatus === 'NO_CASE_OPEN')) {
         this.unmount();
         return;
       }
 
+      this.runKey = `${(state.caseInfo && state.caseInfo.title) || ''}|${(state.progress && state.progress.startedAt) || 0}`;
+      if (this.hiddenRun === this.runKey) {
+        this.unmount();
+        return;
+      }
+      this.hiddenRun = '';
+      const made = !this.els;
       this.ensureMounted();
       if (!this.els) return;
+      if (made && this.minimized) {
+        this.els.card.classList.add('minimized');
+        this.els.toggleMinBtn.title = 'Büyüt';
+        this.els.toggleMinBtn.setAttribute('aria-label', 'Büyüt');
+      }
 
       this.currentRunStatus = state.runStatus;
       const p = state.progress || {};
@@ -214,8 +235,14 @@
       const pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
 
       const nf = new Intl.NumberFormat('tr-TR');
-      const caseNo = state.caseInfo && state.caseInfo.title ? String(state.caseInfo.title).split(/\s+-\s+/)[0] : '';
-      this.els.tabText.textContent = caseNo || 'Kâtip';
+      // The case by its whole title (court, esas no, type of file): an esas no alone does not tell it
+      const caseTitle = state.caseInfo && state.caseInfo.title ? String(state.caseInfo.title) : '';
+      this.els.caseText.textContent = caseTitle;
+      this.els.caseText.hidden = !caseTitle;
+      // In a queue of cases: which one of them this is
+      const q = state.queue && state.queue.mine && state.queue.state !== 'stopped' ? state.queue : null;
+      this.els.tabText.textContent = q ? `Dava ${nf.format(q.index)}/${nf.format(q.total)}` : 'Kâtip';
+      this.els.stopBtn.textContent = q ? 'Kuyruğu durdur' : 'Durdur';
       this.els.barFill.style.width = `${pct}%`;
       this.els.barFill.classList.toggle('paused', state.runStatus === RUN_STATUS.PAUSED);
       this.els.progressText.innerHTML = '';
@@ -226,7 +253,12 @@
       this.els.currentItemText.textContent = state.currentActionText || '';
 
       this.els.dot.className = 'mark';
+      const stopping = state.runStatus === RUN_STATUS.STOPPING;
+      this.els.pauseResumeBtn.disabled = stopping;
+      this.els.stopBtn.disabled = stopping;
       this.els.pauseResumeBtn.style.display = '';
+      this.els.stopBtn.style.display = '';
+      this.els.indexBtn.style.display = 'none';
       if (state.runStatus === RUN_STATUS.PAUSED) {
         const session = state.pauseReason === 'SESSION_EXPIRED';
         this.els.dot.classList.add(session ? 'error' : 'paused');
@@ -242,7 +274,7 @@
         this.els.pauseResumeBtn.style.display = 'none';
         this.els.actionsRow.style.display = 'flex';
       } else if (state.runStatus === RUN_STATUS.RUNNING || state.runStatus === RUN_STATUS.STOPPING) {
-        this.els.statusTitle.textContent = 'İndiriliyor';
+        this.els.statusTitle.textContent = stopping ? 'Durduruluyor' : 'İndiriliyor';
         this.els.pauseResumeBtn.textContent = 'Duraklat';
         this.els.pauseResumeBtn.className = 'btn';
         this.els.actionsRow.style.display = 'flex';
@@ -254,6 +286,14 @@
         this.els.dot.classList.add('error');
         this.els.statusTitle.textContent = 'Bitti, hatalı evrak var';
         this.els.actionsRow.style.display = 'none';
+      }
+      const fs = finished ? state.finishSummary : null;
+      if (fs && fs.outputs && fs.outputs.index === 'written' && !q) {
+        this.els.indexBtn.textContent = fs.target === 'downloads' ? 'Klasörü göster' : 'Dizini aç';
+        this.els.indexBtn.style.display = '';
+        this.els.pauseResumeBtn.style.display = 'none';
+        this.els.stopBtn.style.display = 'none';
+        this.els.actionsRow.style.display = 'flex';
       }
 
       if (state.warningBanner) {

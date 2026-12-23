@@ -1,0 +1,289 @@
+/* The download settings (settings-form.js), in the popup and on the queue page. */
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: 0 var(--s1) var(--s4);
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.field-label {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.field-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s3);
+  align-items: end;
+}
+
+.field input:not([type="checkbox"]):not([type="radio"]),
+.field select {
+  min-height: var(--target);
+  padding: 0 var(--s2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+}
+
+.field input:not([type="checkbox"]):not([type="radio"]):disabled,
+.field select:disabled {
+  opacity: 0.6;
+}
+
+.check {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: var(--s2);
+  align-items: start;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.check input {
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--stamp);
+}
+
+.check-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.check-sub {
+  padding-left: 26px;
+}
+
+.sub-check {
+  margin-left: 26px;
+}
+
+.check[hidden] {
+  display: none;
+}
+
+#tableModeRow[hidden] {
+  display: none;
+}
+
+.check-hint {
+  display: block;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+}
+
+.check input:disabled + span {
+  opacity: 0.55;
+}
+
+.layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.layout legend {
+  padding: 0;
+  margin-bottom: var(--s1);
+}
+
+.layout-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.layout-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.layout-group-title {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.layout-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.layout-option {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: var(--s2);
+  align-items: start;
+  padding: var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  cursor: pointer;
+}
+
+.layout-option:has(input:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.layout-option:has(input:checked) {
+  border-color: var(--stamp);
+  background: var(--stamp-soft);
+}
+
+.layout-option input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--stamp);
+}
+
+.layout-option-title {
+  display: block;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.layout-option-desc {
+  display: block;
+  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+
+.layout-preview {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  overflow-x: auto;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--shelf);
+  color: var(--ink-2);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.location {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--paper);
+}
+
+.location-text {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings .notice {
+  margin: var(--s1) 0 0;
+}
+
+.settings-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+
+.settings-danger {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+
+.field-hint {
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+}
+
+/* Conversion and merged PDFs: the details sit one level down */
+.sub-details {
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--paper);
+}
+
+.sub-details > summary {
+  padding: var(--s2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sub-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: 0 var(--s2) var(--s2);
+}
+
+.radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+}
+
+.radio {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.radio input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--stamp);
+}
+
+.radio input:disabled + span {
+  opacity: 0.55;
+}
+
+/* What is not kept when "Özgün dosyaları da kaydet" is off in a merged mode */
+.field-hint[data-tone="warn"] { color: var(--warn-ink); }

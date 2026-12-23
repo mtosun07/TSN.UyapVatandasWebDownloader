@@ -2,6 +2,7 @@
   'use strict';
 
   const ns = (root.UyapDownloader = root.UyapDownloader || {});
+  const { FILES, TREE } = (ns.portal && ns.portal.definitions) || require('../portal/definitions.js');
 
   const WINDOWS_RESERVED_NAMES = new Set([
     'con', 'prn', 'aux', 'nul',
@@ -120,16 +121,26 @@
    * Folder structure and file naming
    *
    * The full document name (parts carried by a parent folder are left out, see below):
-   *   YYYYMMDD-<esasno>-<esasturu>-<evrakno>-<evrakturu><sonek>.<uzantı>
+   *   YYYYMMDD-<esasno><esasturu>-<evrakno>-<evrakturu><sonek>.<uzantı>
    *   esasno    "2024/999" written without separator: "2024999"; "dosyanoyok" when it cannot be
    *             determined (then <esasturu> is left out)
-   *   esasturu  slug of the esas type, e.g. "hukukdavadosyasi"
-   *   evrakno   Birim Evrak No from the tooltip, "nosuz" when absent
+   *   esasturu  slug of the esas type, e.g. "hukukdavadosyasi", written right after the esas no
+   *             ("2024999hukukdavadosyasi")
+   *   evrakno   the global evrak no: the number UYAP puts in the name of a saved document
+   *             ("evrak_1234567890.pdf"), "nosuz" when it is not known. The Birim Evrak No is shown
+   *             in the case index only (it differs between the esas files a document belongs to).
    *   evrakturu slug of the UYAP type folder (or tooltip "Türü", or the label without its date)
-   *   sonek     "-anaevrak" for a main document that has attachments, "-ek-001" for attachments,
-   *             nothing for a main document without attachments
-   * A name that is already taken in the same folder receives "-2", "-3" before the suffix, so
-   * attachments always sort directly after their own main document.
+   *   sonek     "-anaevrak" for a main document that has attachments, "-ek-001-<evrakno of the
+   *             attachment>" for attachments, nothing for a main document without attachments
+   *
+   * The global no of a main document with attachments is known from the tree (the "ana_evrak_id"
+   * of its attachments). Every other global no is known only when UYAP sends the document: the
+   * planned name then holds GLOBAL_NO_PLACEHOLDER, replaced when the file is saved
+   * (finalizeRelativeFilename). Different documents therefore never share a name, and the
+   * planned names do not depend on the order in which UYAP lists documents of the same date.
+   * Only a name without any number ("nosuz", known at planning) that is already taken in the same
+   * folder receives "-2", "-3" before the suffix, so attachments sort directly after their own
+   * main document.
    *
    * Folder structures:
    *   uyapTree  the UYAP tree is kept; "Tüm Evraklar" is created only when another top-level folder
@@ -169,8 +180,15 @@
   const MAX_RELATIVE_PATH = 230;
   const MAX_TYPE_SLUG = 48;
   const MIN_TYPE_SLUG = 4;
-  // Room kept for "-anaevrak" / "-ek-001", a "-2" collision suffix and the extension.
-  const PATH_RESERVE = 1 + '-anaevrak'.length + 3 + 10;
+  // Global evrak no (see the naming rules above). The placeholder is exactly as long as the numbers
+  // UYAP uses (10 digits), so path lengths computed before downloading stay right.
+  const NO_NUMBER = 'nosuz';
+  const GLOBAL_NO_PLACEHOLDER = '{globalno}';
+  const GLOBAL_NO_LENGTH = 10;
+  // Room kept after a planned name: the extension (up to 10 characters: also covers an extension
+  // found in the content of a file UYAP sent without one) and a "-2" collision suffix.
+  const EXTENSION_RESERVE = 10;
+  const COLLISION_RESERVE = 3;
 
   function normalizeFolderStructure(value) {
     return Object.values(FOLDER_STRUCTURES).includes(value) ? value : DEFAULT_FOLDER_STRUCTURE;
@@ -192,7 +210,12 @@
       .split(/\s+-\s+/)
       .map((p) => p.trim())
       .filter(Boolean);
-    const concise = parts.length >= 2 ? `${parts[0]} - ${parts[1]}` : caseInfo.title;
+    // Danıştay titles carry the number last, without a separator ("<Daire> 2022/9999"): the folder
+    // gets the same shape as every other case ("2022-9999 - <Daire>").
+    const trailingNo = parts.length === 1 ? String(caseInfo.title).match(/^(.*\S)\s+(\d{4}\s*\/\s*\d+)$/) : null;
+    const concise = parts.length >= 2
+      ? `${parts[0]} - ${parts[1]}`
+      : (trailingNo ? `${trailingNo[2].replace(/\s+/g, '')} - ${trailingNo[1].trim()}` : caseInfo.title);
     return sanitizeSegment(concise, MAX_FOLDER_SEGMENT, 'Dava_Dosyasi');
   }
 
@@ -235,18 +258,18 @@
   }
 
   function isRecentDocsFolderName(name) {
-    return /son\s*\d+\s*evrak/i.test(String(name || ''));
+    return TREE.RECENT_FOLDER.test(String(name || ''));
   }
 
   /** UYAP shows the number of documents after a folder name: "Beyan Dilekçesi (10)". Not kept locally. */
   function stripFolderCount(name) {
     const text = String(name || '').replace(/\s+/g, ' ').trim();
-    const stripped = text.replace(/\s*\(\s*\d+\s*\)$/, '').trim();
+    const stripped = text.replace(TREE.FOLDER_COUNT, '').trim();
     return stripped || text;
   }
 
   function isAllDocsFolderName(name) {
-    return /^t[üu]m\s+evraklar$/i.test(stripFolderCount(name));
+    return TREE.ALL_DOCUMENTS_FOLDER.test(stripFolderCount(name));
   }
 
   /** "2024/999" -> "2024999" (the separator is left out of file names for readability). */
@@ -260,7 +283,7 @@
    */
   function parseEsasFolderName(name) {
     const folderName = stripFolderCount(name);
-    const m = folderName.match(/^(\d{4})\s*[/-]\s*(\d+)\s*\((.+)\)$/);
+    const m = folderName.match(TREE.ESAS_FOLDER);
     return m ? { no: compactEsasNo(m[1], m[2]), type: m[3].trim(), folderName } : null;
   }
 
@@ -291,10 +314,30 @@
     return iso ? iso.replace(/-/g, '') : '';
   }
 
-  function evrakNoPart(meta) {
-    const raw = String((meta && meta.birimEvrakNo) || '').trim();
-    const cleaned = raw.replace(/[^0-9A-Za-z]+/g, '-').replace(/^-+|-+$/g, '');
-    return cleaned || 'nosuz';
+  /** A global evrak no as written in names: digits only, otherwise ''. */
+  function normalizeGlobalNo(value) {
+    const text = String(value == null ? '' : value).trim();
+    return /^\d{1,20}$/.test(text) ? text : '';
+  }
+
+  /**
+   * Global evrak no from the name UYAP gives a saved document: "evrak_1234567890.pdf",
+   * "evrak_1234567890" (sent without an extension). '' for any other name.
+   */
+  function globalNoFromServerName(name) {
+    const base = String(name || '').split(/[\\/]/).pop() || '';
+    const m = base.match(FILES.GLOBAL_NO);
+    return m ? m[1] : '';
+  }
+
+  function hasGlobalNoPlaceholder(text) {
+    return String(text || '').includes(GLOBAL_NO_PLACEHOLDER);
+  }
+
+  /** Puts the global no ("nosuz" when unknown) in the place the planner kept for it. */
+  function resolveGlobalNoPlaceholder(stem, globalNo) {
+    const no = normalizeGlobalNo(globalNo) || NO_NUMBER;
+    return String(stem || '').split(GLOBAL_NO_PLACEHOLDER).join(no);
   }
 
   /**
@@ -411,10 +454,14 @@
     return false;
   }
 
-  function describeDocument(label, meta, loc) {
+  /**
+   * numberPart: the global no when known at planning, "nosuz" when it can never be known for this
+   * name, GLOBAL_NO_PLACEHOLDER when it is read from the name UYAP gives the saved file.
+   */
+  function describeDocument(label, meta, loc, numberPart) {
     return {
       ymd: compactDateOf(label, meta) || 'tarihsiz',
-      evrakNo: evrakNoPart(meta),
+      evrakNo: numberPart || GLOBAL_NO_PLACEHOLDER,
       typeSlug:
         slugifyTr(loc.typeFolder, MAX_TYPE_SLUG) ||
         slugifyTr(meta && meta.turu, MAX_TYPE_SLUG) ||
@@ -427,13 +474,12 @@
 
   /**
    * Document name without the parts a parent folder already carries:
-   * YYYYMMDD[-<esasno>-<esasturu>]-<evrakno>[-<evrakturu>]
+   * YYYYMMDD[-<esasno><esasturu>]-<evrakno>[-<evrakturu>]
    */
   function buildDocumentBase(info, typeSlug, { withEsas = true, withType = true } = {}) {
     const parts = [info.ymd];
     if (withEsas) {
-      parts.push(info.esasNo);
-      if (info.esasTypeSlug) parts.push(info.esasTypeSlug);
+      parts.push(`${info.esasNo}${info.esasTypeSlug || ''}`);
     }
     parts.push(info.evrakNo);
     if (withType) parts.push(typeSlug);
@@ -474,6 +520,12 @@
     const seg = (name) => sanitizeSegment(name, MAX_FOLDER_SEGMENT, 'Klasor');
 
     function allocate(dirParts, base) {
+      // A name holding the global no of a document is unique once the number is put in; only a
+      // name without any number can clash with another one.
+      if (hasGlobalNoPlaceholder(base)) {
+        usedNames.add(key(dirParts, base));
+        return base;
+      }
       let candidate = base;
       let n = 1;
       while (usedNames.has(key(dirParts, candidate))) {
@@ -511,12 +563,27 @@
       };
     }
 
-    function openGroup(ref, label, meta, loc, hasAttachments) {
+    /**
+     * Room the names of a group need after its own name: "-anaevrak", or for its attachments
+     * "-ek-001-<global no>" (in a document folder "/anaevrak", "/ek-001-<global no>", "/evrak").
+     */
+    function suffixReserve(hasAttachments, childCount, ownFolder) {
+      if (!hasAttachments) return ownFolder ? '/evrak'.length : 0;
+      const indexLen = Math.max(3, String(Math.max(1, Number(childCount) || 1)).length);
+      return Math.max('-anaevrak'.length, '-ek-'.length + indexLen + 1 + GLOBAL_NO_LENGTH);
+    }
+
+    function openGroup(ref, label, meta, loc, hasAttachments, globalNo, childCount, numberFromFile = false) {
       const dirParts = [rootFolder, caseFolder, ...innerFolders(loc).map(seg)];
       const ownFolder =
         attachmentLayout === ATTACHMENT_LAYOUTS.PER_DOCUMENT ||
         (attachmentLayout === ATTACHMENT_LAYOUTS.WITH_ATTACHMENTS && hasAttachments);
-      const info = describeDocument(label, meta, loc);
+      // A main document with attachments: its number must be in the name before its attachments
+      // are saved, so only the number known from the tree is used ("nosuz" without one). Without
+      // attachments the number is read from the name UYAP gives the saved file. So it is for a
+      // document whose attachments UYAP announces but does not show: nothing else is saved with it.
+      const numberPart = hasAttachments && !numberFromFile ? (normalizeGlobalNo(globalNo) || NO_NUMBER) : GLOBAL_NO_PLACEHOLDER;
+      const info = describeDocument(label, meta, loc, numberPart);
       const fullSlug = info.typeSlug;
       const typeSlug = slugMap.get(fullSlug) || fullSlug;
 
@@ -531,7 +598,9 @@
 
       // Length of the longest path of this group, split into the parts a user decision can change.
       const slugCount = carried.type ? 0 : 1;
-      const total = dirParts.join('/').length + 1 + own.length + (ownFolder ? 1 : 0) + PATH_RESERVE;
+      const total =
+        dirParts.join('/').length + 1 + own.length + suffixReserve(hasAttachments, childCount, ownFolder) +
+        (hasGlobalNoPlaceholder(own) ? 0 : COLLISION_RESERVE) + EXTENSION_RESERVE;
       measures.push({ fullSlug, slugLen: typeSlug.length, slugCount, total });
       return group;
     }
@@ -539,9 +608,12 @@
     function plan(item) {
       if (!item) return '';
       if (!item.isAttachment) {
-        const hasAttachments = Number(item.childCount) > 0;
+        const listed = Number(item.childCount) > 0;
+        // Named as a document with attachments also when they are not (yet) listed, so that the name
+        // is the same before and after "Ekleri Göster" is opened.
+        const hasAttachments = listed || Boolean(attachmentGapOf(item));
         const loc = describeLocation(item, caseInfo, settings);
-        const group = openGroup(item.ref || '', item.label, item.meta || {}, loc, hasAttachments);
+        const group = openGroup(item.ref || '', item.label, item.meta || {}, loc, hasAttachments, item.globalNo, item.childCount, !listed);
         const name = hasAttachments ? joinName(group.base, 'anaevrak') : (group.base || 'evrak');
         usedNames.add(key(group.dir, name));
         return [...group.dir, name].join('/');
@@ -557,10 +629,10 @@
           matchedEsas: item.matchedEsas
         };
         const loc = describeLocation(parentItem, caseInfo, settings);
-        group = openGroup(item.parentRef || '', parentItem.label, parentItem.meta, loc, true);
+        group = openGroup(item.parentRef || '', parentItem.label, parentItem.meta, loc, true, item.parentGlobalNo, item.attachmentSiblingCount);
       }
       const idx = Math.max(1, Number(item.attachmentIndex) || 1);
-      const name = allocate(group.dir, joinName(group.base, `ek-${String(idx).padStart(3, '0')}`));
+      const name = allocate(group.dir, `${joinName(group.base, `ek-${String(idx).padStart(3, '0')}`)}-${GLOBAL_NO_PLACEHOLDER}`);
       return [...group.dir, name].join('/');
     }
 
@@ -758,6 +830,37 @@
     return { mode: decision.mode, caseFolderName: decision.caseFolderName, typeSlugMap };
   }
 
+  /**
+   * Attachments UYAP announces for a main document but that are not (all) in the list:
+   *   'notRead'   the portal did not open them ("Ekleri Göster" stayed unanswered)
+   *   'notShown'  the portal answered that the document has no attachment that can be shown
+   *   'fewer'     the portal listed fewer attachments than it announces
+   *   ''          none of these
+   */
+  function attachmentGapOf(item) {
+    if (!item || item.isAttachment) return '';
+    if (Number(item.pendingAttachments) > 0) return 'notRead';
+    const listed = Number(item.childCount) || 0;
+    if (listed === 0 && (item.attachmentsNotShown || Number(item.announcedAttachments) > 0)) return 'notShown';
+    if (Number(item.announcedAttachments) > listed) return 'fewer';
+    return '';
+  }
+
+  /**
+   * How many attachments UYAP announces but does not show, and for how many documents:
+   * { attachments, documents }. Attachments that were only not opened ('notRead') are left out.
+   */
+  function attachmentsNotShown(items) {
+    const out = { attachments: 0, documents: 0 };
+    for (const item of items || []) {
+      const gap = attachmentGapOf(item);
+      if (gap !== 'notShown' && gap !== 'fewer') continue;
+      out.documents += 1;
+      out.attachments += Math.max(1, (Number(item.announcedAttachments) || 0) - (Number(item.childCount) || 0));
+    }
+    return out;
+  }
+
   function exceedsLimit(measures, limit = MAX_RELATIVE_PATH) {
     return (measures || []).some((m) => m.total > limit);
   }
@@ -871,9 +974,12 @@
   }
 
   /**
-   * Determines the extension of a saved document. The extension sent by UYAP is kept; a file that
-   * UYAP sends without an extension is saved without one (no guessing from content). The MIME type
-   * is used only when no server file name is known at all (direct-download fallback).
+   * Determines the extension of a saved document from what UYAP sent. The extension of the server's
+   * file name is kept. A name without an extension gives none here, whatever the content type says
+   * (the content type alone is not trusted for it): such a file is examined before it is saved and
+   * gets an extension only when its content states its type (see needsContentTypeCheck and
+   * file-type.js → resolveContentExtension). The content type is used only when no server file name
+   * is known at all (direct-download fallback).
    */
   function resolveSafeExtension(originalFilename, mimeType) {
     const base = typeof originalFilename === 'string' ? originalFilename.split(/[\\/]/).pop() || '' : '';
@@ -900,9 +1006,26 @@
     return '';
   }
 
-  function finalizeRelativeFilename(plannedStem, originalFilename, mimeType) {
-    const ext = resolveSafeExtension(originalFilename, mimeType);
-    const cleanStem = String(plannedStem || 'UYAP_Evraklar/Evrak')
+  /** True when the name UYAP sent gives no extension: the file's content is examined before saving. */
+  function needsContentTypeCheck(originalFilename, mimeType) {
+    return resolveSafeExtension(originalFilename, mimeType) === '';
+  }
+
+  /**
+   * Path of a saved document: the planned stem with the global no and the extension UYAP sent (both
+   * read from the name UYAP gives the file; a missing number becomes "nosuz"). contentExt (without
+   * the dot) is the extension found in the content of a file UYAP sent without one; it is used only
+   * in that case. Without either the file is saved without an extension.
+   * options.keepGlobalNo leaves the place of the global no as it is (to compare a folder with the
+   * planned names, see folder-sync.js).
+   */
+  function finalizeRelativeFilename(plannedStem, originalFilename, mimeType, contentExt = '', options = {}) {
+    let ext = resolveSafeExtension(originalFilename, mimeType);
+    if (!ext && contentExt && /^[a-z0-9]{1,5}$/i.test(String(contentExt))) ext = `.${String(contentExt).toLowerCase()}`;
+    const stem = options && options.keepGlobalNo
+      ? String(plannedStem || '')
+      : resolveGlobalNoPlaceholder(plannedStem, globalNoFromServerName(originalFilename));
+    const cleanStem = String(stem || 'UYAP_Evraklar/Evrak')
       .split('/')
       .map((part, idx, arr) => sanitizeSegment(
         part,
@@ -913,13 +1036,70 @@
     return `${cleanStem}${ext}`;
   }
 
+  /**
+   * What the case index (dizin.html, dizin.csv) and the integrity report show for each scanned item,
+   * in tree order. Only what UYAP shows in the tree is used; the session-bound evrak_id is left out.
+   * Each record:
+   *   key, parentKey        positions in the list (an attachment points at its main document)
+   *   stem                  planned path without extension (root folder and case folder included)
+   *   label                 name shown in UYAP, without the trailing date
+   *   date                  YYYY-MM-DD, or '' when UYAP shows none
+   *   type, evrakNo, esas   document type, "Birim Evrak No", esas folder name ("2024/999 (Hukuk …)")
+   *   globalNo              global evrak no when the tree tells it (a main document with
+   *                         attachments) or when the document was downloaded in this session
+   *                         (item.savedGlobalNo, read from UYAP's "evrak_<no>" name), otherwise ''
+   *                         (it is then read from the saved file's name)
+   *   folders               UYAP folders below the case folder ("Tüm Evraklar › …")
+   *   isAttachment, attachmentIndex, parentLabel
+   * @param {Array} items scanned and planned items (plannedStem set)
+   */
+  function describeIndexDocuments(items, caseInfo, settings = {}) {
+    const list = Array.isArray(items) ? items : [];
+    const keyByRef = new Map();
+    list.forEach((item, i) => {
+      if (item && item.ref && !item.isAttachment) keyByRef.set(item.ref, i);
+    });
+    return list.map((item, i) => {
+      const meta = item.meta || {};
+      const loc = describeLocation(item, caseInfo, settings);
+      const parentKey = item.isAttachment && item.parentRef && keyByRef.has(item.parentRef) ? keyByRef.get(item.parentRef) : -1;
+      const dateSource = item.isAttachment && !compactDateOf(item.label, meta) ? item.parentMeta || {} : meta;
+      const dateLabel = item.isAttachment && dateSource !== meta ? item.parentLabel : item.label;
+      return {
+        key: i,
+        parentKey,
+        stem: String(item.plannedStem || ''),
+        label: stripDateFromLabel(decodeBasicEntities(item.label || '')),
+        date:
+          normalizeTurkishDateToIso(dateSource.onayTarihi) ||
+          normalizeTurkishDateToIso(dateSource.sistemTarihi) ||
+          normalizeTurkishDateToIso(dateLabel) ||
+          '',
+        type: String(meta.turu || loc.typeFolder || '').trim(),
+        evrakNo: String(meta.birimEvrakNo || '').trim(),
+        globalNo: item.isAttachment ? '' : normalizeGlobalNo(item.globalNo || item.savedGlobalNo),
+        esas: loc.esas ? loc.esas.folderName : '',
+        folders: loc.folders.join(' › '),
+        isAttachment: Boolean(item.isAttachment),
+        attachmentIndex: Number(item.attachmentIndex) || 0,
+        attachmentGap: attachmentGapOf(item),
+        parentLabel: item.isAttachment ? stripDateFromLabel(decodeBasicEntities(item.parentLabel || '')) : ''
+      };
+    });
+  }
+
   const exported = {
+    attachmentGapOf,
+    attachmentsNotShown,
     FOLDER_STRUCTURES,
     ATTACHMENT_LAYOUTS,
     DEFAULT_FOLDER_STRUCTURE,
     DEFAULT_ATTACHMENT_LAYOUT,
     OTHER_DOCS_FOLDER,
     NO_ESAS,
+    NO_NUMBER,
+    GLOBAL_NO_PLACEHOLDER,
+    GLOBAL_NO_LENGTH,
     MAX_RELATIVE_PATH,
     SHORTENING_MODES,
     decodeBasicEntities,
@@ -939,6 +1119,7 @@
     stripDateFromLabel,
     buildEvrakIdentityKey,
     describeLocation,
+    describeIndexDocuments,
     annotateRecentEsas,
     needsAllDocsFolder,
     createPathPlanner,
@@ -948,7 +1129,12 @@
     planItems,
     createRealFolderIndex,
     selectRecentOnlyItems,
+    normalizeGlobalNo,
+    globalNoFromServerName,
+    hasGlobalNoPlaceholder,
+    resolveGlobalNoPlaceholder,
     resolveSafeExtension,
+    needsContentTypeCheck,
     finalizeRelativeFilename
   };
 

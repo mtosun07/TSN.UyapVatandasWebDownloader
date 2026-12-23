@@ -1,0 +1,104 @@
+KÂTİP ETKİNLİK KAYDI — DOSYA BİÇİMİ (TSNKATIP-ETKINLIK, sürüm 1)
+=================================================================
+
+Bu klasöre Kâtip tarafından yazılan dosyalar:
+
+  katip-etkinlik-YYYY-AA.tsnlog      Kayıtlar. Yazıldıkları ayın (UTC) dosyasına yalnızca eklenir.
+  katip-etkinlik-anahtarlik.json     Kesimlerin okuma anahtarlarının parolayla sarılmış hâlleri.
+  katip-etkinlik-okuyucu.html        İnternete bağlanmayan okuyucu sayfa (Chrome 155 ya da üstü).
+  katip-etkinlik-bicimi.txt          Bu belge.
+
+Kâtip bu klasörden hiçbir dosya silmez. Kayıt yalnızca Kâtip parolasıyla okunur; parola hiçbir yerde
+saklanmaz.
+
+Okuyucu sayfa parolayı sorar. Klasöre başkaları da yazabiliyorsa sayfa değiştirilmiş olabilir; kayıt o
+durumda Kâtip’in kendi okuma sayfasında açılmalıdır (Ayarlar › Gelişmiş › Kaydı oku…).
+
+
+1. Kayıt dosyaları (.tsnlog)
+----------------------------
+
+UTF-8, her satırda bir JSON nesnesi (JSON Lines). Bir zincirin kayıtları n = 0, 1, 2 … sırasıyla
+gelir; bir kayıt birden çok dosyada yinelenmişse aynıdır ve bir kez sayılır. Üç kayıt türü vardır;
+alanlar her zaman aşağıdaki sırayla yazılır, en sonda h gelir:
+
+  kesim    { "r":"kesim",   "z", "n", "ks", "alg", "pk", "neden", "at", "p", "h" }
+  anahtar  { "r":"anahtar", "z", "n", "ks", "e", "kc", "p", "h" }
+  satir    { "r":"satir",   "z", "n", "ks", "e", "iv", "ct", "p", "h" }
+
+  z      zincirin kimliği (kayıt ilk açıldığında ve “Tüm verileri sıfırla”dan sonra yenisi)
+  n      kaydın zincirdeki sırası (0’dan başlar; 0. kayıt her zaman bir kesimdir)
+  ks     kesim numarası (1’den başlar; “Parolamı unuttum” her seferinde yeni bir kesim açar)
+  alg    "ML-KEM-768" (FIPS 203)
+  pk     kesimin ML-KEM-768 açık anahtarı (raw-public, 1184 bayt, base64)
+  neden  "ilk" ya da "parola-unutuldu"
+  at     kesimin açıldığı an (UTC, ISO 8601)
+  e      satırı şifreleyen yazma anahtarının numarası: o anahtar kaydının kendi n’si
+  kc     yazma anahtarının ML-KEM-768 şifreli metni (1088 bayt, base64)
+  iv     AES-GCM için 12 baytlık rastgele değer (base64)
+  ct     satırın şifreli içeriği ve 16 baytlık doğrulama etiketi (base64)
+  p      bir önceki kaydın h değeri (ilk kayıtta 64 tane "0")
+  h      kaydın özeti: SHA-256, onaltılık
+
+
+2. Özet zinciri
+---------------
+
+h = SHA-256( UTF-8( JSON.stringify(kaydın h dışındaki alanları, yukarıdaki sırayla) ) )
+
+Her kaydın p alanı bir öncekinin h’sine eşit olmalıdır. Zincir şifreli kayıtlar üzerinden kurulur;
+parola olmadan da, kilitli kesimler dahil, denetlenebilir. Zincir kazara bozulmayı, kayıt çıkarmayı ya
+da araya kayıt eklemeyi gösterir; bilgisayara erişebilen birinin zinciri baştan kurmasını önleyemez.
+Zincirin son özeti bir yere not edilirse kaydın o noktaya kadar değişmediği sonradan denetlenebilir.
+
+
+3. Anahtarlık (katip-etkinlik-anahtarlik.json)
+----------------------------------------------
+
+{ "bicim": "TSNKATIP-ETKINLIK", "v": 1, "zincirler": [ anahtarlık, … ] }
+
+anahtarlık = { "v": 1, "z": zincir, "kesimler": { "<ks>": { "pk", "at", "neden", "sarmalar": [sarma, …] } } }
+
+sarma = { "kdf": "PBKDF2-SHA-256", "it": yineleme (600000), "salt": 16 bayt, "iv": 12 bayt,
+          "w": sarılmış anahtar, "at": an }
+
+Kâtip parolası değiştirildiğinde kesimler yeni parolayla yeniden sarılır (eski sarma silinir); satırlar
+yeniden şifrelenmez. Parola belirlenmemişken açılan kesimin anahtarı bu dosyaya yazılmaz (yalnızca
+Chrome profilinde, cihaz anahtarıyla sarılı durur); parola belirlenince yazılır.
+
+
+4. Çözme (yalnızca Web Crypto ile)
+----------------------------------
+
+a) Sarmayı açma:
+   K  = PBKDF2(parola UTF-8, salt, it, SHA-256) → AES-GCM 256 bit anahtar
+   dk = unwrapKey("raw-seed", w, K, { name: "AES-GCM", iv }, { name: "ML-KEM-768" }, …, ["decapsulateKey"])
+   (raw-seed: FIPS 203’teki 64 baytlık d‖z tohumu; anahtar bu tohumdan türetilir.)
+
+b) Yazma anahtarını açma (her “anahtar” kaydı için):
+   A_e = decapsulateKey({ name: "ML-KEM-768" }, dk, kc, { name: "AES-GCM", length: 256 }, …, ["decrypt"])
+   (ML-KEM’in 32 baytlık ortak sırrı doğrudan AES-256-GCM anahtarıdır.)
+
+c) Satırı açma:
+   ek veri = UTF-8( z + "|" + n + "|" + ks + "|" + e )
+   içerik  = AES-GCM-decrypt(A_e, iv, ct, ek veri) → UTF-8 JSON
+
+Satırın içeriği (alanlar boşsa yazılmaz):
+
+  t     an (UTC, ISO 8601, milisaniyeyle)
+  v     Kâtip sürümü
+  y     kim: "kullanici", "katip" (kullanıcının başlattığı işin adımı), "otomatik"
+  k     tür: katip, ayar, izin, arayuz, portal, indirme, uretim, takip, durusma, gizleme, kisisel,
+        yedek, guvenlik, hata
+  o     olay kodu
+  m     kısa açıklama
+  yer   nerede: "sayfa:<ad>", "portal:<ekran>", "pencere", "arka-plan"
+  dava  davanın portaldaki tam başlığı (esas no, mahkeme ya da daire, dosya türü)
+  a     ayrıntılar: yalnızca sayılar, seçimler ve kodlar
+  s     sonuç: "tamam", "hata", "iptal"
+  kod   hata kodu ya da kişisel bilgi çıkarılmış hata metni
+
+Kayda evrak ve taraf adları, not ve hatırlatıcı metinleri, kullanıcının yazdığı metinler, klasör ve
+dosya yolları, parolalar hiçbir zaman yazılmaz.
+
+ML-KEM-768 için herhangi bir FIPS 203 uyumlu uygulama da kullanılabilir.

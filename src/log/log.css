@@ -1,0 +1,70 @@
+/* İşlem kaydı: a task page (ui/shell.css); the table is a .data-table in a panel. */
+
+.log-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-radius: var(--r-tab) var(--r-tab) 0 0;
+  background: var(--paper);
+}
+
+.count {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+
+.case-field {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--fs-sm);
+}
+
+.case-field select {
+  max-width: 340px;
+}
+
+.log {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.log td {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  vertical-align: top;
+}
+
+.log .when {
+  color: var(--ink-3);
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.log .case {
+  min-width: 190px;
+  max-width: 290px;
+  color: var(--ink-2);
+}
+
+.log .what {
+  min-width: 320px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.log tr[data-level="ok"] .what { color: var(--ok); }
+.log tr[data-level="error"] .what { color: var(--error); }
+.log tr[data-level="warn"] .what { color: var(--warn-ink); }
+
+.status {
+  min-height: 1.5em;
+  margin: var(--s3) 0 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+
+[hidden] {
+  display: none !important;
+}

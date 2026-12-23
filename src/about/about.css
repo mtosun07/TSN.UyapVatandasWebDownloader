@@ -1,0 +1,122 @@
+/* Hakkında: a page of the menu (ui/shell.css): version, licence and documents, developer, updates. */
+
+.public-note {
+  margin: 0 0 var(--s4);
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--info-line);
+  border-left: 4px solid var(--stamp);
+  border-radius: var(--r-control);
+  background: var(--stamp-soft);
+}
+
+.public-note p {
+  margin: 0;
+  font-weight: 600;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(160px, max-content) 1fr;
+  gap: var(--s2) var(--s5);
+  margin: 0 0 var(--s3);
+}
+
+.facts dt {
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.panel-body > p:last-child {
+  margin-bottom: 0;
+}
+
+.update-text {
+  margin: 0 0 var(--s3);
+  font-weight: 600;
+}
+
+.update-text:empty {
+  display: none;
+}
+
+.newer {
+  margin: 0 0 var(--s4);
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--warn-line);
+  border-left-width: 4px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+}
+
+.newer p {
+  margin: 0 0 var(--s2);
+}
+
+.newer .small {
+  margin: var(--s3) 0 0;
+}
+
+.button-row,
+.update-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+}
+
+.update-row {
+  margin-bottom: var(--s3);
+}
+
+.update-pref {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+a {
+  color: var(--stamp);
+}
+
+a.btn {
+  text-decoration: none;
+}
+
+a.btn-primary {
+  color: var(--on-primary);
+}
+
+a.btn-secondary {
+  color: var(--ink);
+}
+
+.footnote {
+  margin: var(--s5) 0 0;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+:root[data-design="defter"] .public-note {
+  border-radius: 0;
+  background: var(--paper-2);
+}
+
+@media (max-width: 640px) {
+  .facts {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .facts dd {
+    margin-bottom: var(--s2);
+  }
+}
+
+[hidden] {
+  display: none !important;
+}

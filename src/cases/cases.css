@@ -1,0 +1,157 @@
+/* İndirilen davalar: a page of the menu (ui/shell.css): summary strip, filters and table in a panel. */
+
+.notice {
+  margin: 0 0 var(--s4);
+  white-space: pre-line;
+}
+
+.filters {
+  justify-content: flex-start;
+  align-items: center;
+}
+
+.filter {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.filter-wide {
+  flex: 1 1 260px;
+  color: var(--ink-3);
+}
+
+.filter-wide input {
+  width: 100%;
+}
+
+.field-label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+#stateSel {
+  max-width: 320px;
+}
+
+.table-wrap {
+  max-height: 62vh;
+  overflow: auto;
+}
+
+.rows-table {
+  font-size: var(--fs-sm);
+}
+
+.rows-table td {
+  vertical-align: top;
+}
+
+.rows-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.rows-table td.title {
+  min-width: 180px;
+  font-weight: 600;
+}
+
+/* The notes of the case under its name */
+.rows-table td.title .case-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 2px 0 0 -6px;
+  font-weight: 400;
+}
+
+.rows-table td.title .badge {
+  margin-left: 2px;
+  vertical-align: 1px;
+}
+
+.rows-table td.folder,
+.rows-table td.place {
+  min-width: 110px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.rows-table td.when {
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.row-actions > div {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+td.row-actions,
+.row-actions > div {
+  white-space: normal;
+}
+
+/* The state badge may break into two lines: the actions column stays in view at 1280 and 1024 pixels */
+.rows-table td .badge.state {
+  white-space: normal;
+  min-height: 0;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  border-radius: 6px;
+}
+
+.sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.sort::after {
+  content: "";
+  margin-left: 4px;
+}
+
+th[aria-sort="ascending"] .sort::after { content: "▲"; }
+th[aria-sort="descending"] .sort::after { content: "▼"; }
+
+.empty-in-panel {
+  margin: var(--s4);
+}
+
+.confirm {
+  margin-top: var(--s4);
+  border-color: var(--warn-line);
+}
+
+.confirm .panel-head {
+  background: var(--warn-bg);
+  border-radius: var(--r-tab) var(--r-tab) 0 0;
+}
+
+.confirm p {
+  margin: 0 0 var(--s2);
+  white-space: pre-line;
+}
+
+.confirm ul {
+  max-height: 200px;
+  overflow: auto;
+  margin: 0 0 var(--s3);
+}
+
+:root[data-design="defter"] .confirm .panel-head {
+  border-radius: 0;
+}
+
+[hidden] {
+  display: none !important;
+}

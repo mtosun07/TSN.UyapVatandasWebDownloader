@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip</title>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+</head>
+<body>
+  <main class="task task-narrow doc-page">
+    <p class="topline">
+      <img src="../../icons/icon32.png" alt="" width="20" height="20">
+      <span>Kâtip</span>
+      <a class="crumb" href="about.html">Hakkında</a>
+    </p>
+    <header class="page-head">
+      <p class="lead">
+        <span id="docLead">Bu belge, yüklü Kâtip sürümünün paketindeki kopyadır.</span>
+        <a id="githubLink" class="link" href="#" target="_blank" rel="noopener noreferrer" hidden>GitHub’daki güncel hâli</a>
+      </p>
+    </header>
+
+    <p id="loadError" class="notice" data-tone="error" role="alert" hidden></p>
+    <article id="docText" class="doc-sheet" aria-live="polite">
+      <p class="muted">Belge yükleniyor…</p>
+    </article>
+  </main>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/update-check.js"></script>
+  <script src="../ui/markdown.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="doc.js"></script>
+</body>
+</html>

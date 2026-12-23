@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: birden çok dava indir</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="../ui/settings-form.css">
+  <link rel="stylesheet" href="queue.css">
+</head>
+<body data-page="queue">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main">
+    <header class="page-head">
+      <div>
+        <h1>Birden çok dava indir</h1>
+        <p class="lead">
+          UYAP sekmesinde görünen dava listesinden seçilen davalar, indirme ayarlarıyla sırayla, her biri kendi
+          klasörüne indirilir. Her davadan sonra sayfa yenilenir ve sıradaki dava kendiliğinden açılır. Kuyruk
+          sürerken UYAP sekmesinde işlem yapılmamalıdır.
+        </p>
+      </div>
+    </header>
+
+    <p id="globalError" class="notice" data-tone="error" role="alert" hidden></p>
+
+    <!-- The queue under way, or the last one -->
+    <section id="queueBlock" class="card" aria-labelledby="queueTitle" hidden>
+      <div class="card-head">
+        <h2 id="queueTitle" class="card-title">Kuyruk</h2>
+        <p id="queueStatus" class="status" data-tone="neutral" role="status"></p>
+      </div>
+      <div class="meter" role="progressbar" id="queueMeter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Tamamlanan davalar">
+        <div class="meter-fill" id="queueFill"></div>
+      </div>
+      <p id="queueSummary" class="summary-line"></p>
+      <div id="nowBlock" class="now-block" hidden>
+        <div class="now-head">
+          <span id="nowTitle" class="now-title"></span>
+          <span id="nowCount" class="now-count"></span>
+        </div>
+        <div class="meter" role="progressbar" id="nowMeter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="İndirilen davanın evrakları">
+          <div class="meter-fill" id="nowFill"></div>
+        </div>
+        <p id="nowStats" class="now-stats" hidden></p>
+        <p id="queueNow" class="now" aria-live="polite"></p>
+        <details id="nowLog" open hidden>
+          <summary>Son işlemler</summary>
+          <ol id="nowLogList" class="log"></ol>
+        </details>
+      </div>
+      <p id="queueNotice" class="notice" data-tone="warn" hidden></p>
+      <div class="button-row" id="queueButtons">
+        <button id="resumeBtn" class="btn btn-primary" type="button" hidden>Devam et</button>
+        <button id="skipFailingBtn" class="btn btn-secondary" type="button" hidden>Sonraki evrakları dene</button>
+        <button id="retryBtn" class="btn btn-secondary" type="button" hidden>Eksik kalanları yeniden dene</button>
+        <button id="pauseBtn" class="btn btn-secondary" type="button" hidden>Duraklat</button>
+        <button id="skipBtn" class="btn btn-secondary" type="button" hidden>Bu davayı atla</button>
+        <button id="deferBtn" class="btn btn-secondary" type="button" hidden>Bu davayı en sona bırak</button>
+        <button id="stopBtn" class="btn btn-quiet btn-danger-text" type="button" hidden>Kuyruğu durdur</button>
+        <button id="clearBtn" class="btn btn-quiet" type="button" hidden>Kuyruk listesini kaldır</button>
+        <button id="logBtn" class="btn btn-quiet" type="button">İşlem kaydını aç (bütün davalar)</button>
+      </div>
+      <ol id="queueList" class="queue-list"></ol>
+      <p class="muted small">
+        Durdurma, atlama ya da hata hâlinde o ana kadar indirilen dosyalar yerinde kalır. Tarayıcı tamamen
+        kapatılırsa kuyruk listesi kaybolur; kalan davalar yeniden seçilmelidir (indirilmiş evraklar
+        atlanır). Kuyruk kaydı dava adı içermez: bu sayfa kapatılıp yeniden açılırsa davalar, dava listesi
+        yeniden okunana kadar sıra numarasıyla görünür.
+      </p>
+    </section>
+
+
+    <div class="split">
+    <!-- Choosing cases from the list on the UYAP tab -->
+    <section id="pickBlock" class="card" aria-labelledby="pickTitle" hidden>
+      <div class="card-head">
+        <h2 id="pickTitle" class="card-title">Davaların seçilmesi</h2>
+      </div>
+      <p id="pickHint" class="text muted">
+        <strong>Tüm davaları listele</strong>, UYAP sekmesinde bütün davaların listesini alır (Dosya Sorgulama’da
+        her yargı türü için bütün mahkemeler, Danıştay’da davası bulunan her daire) ve burada gösterir; takip
+        sayfasındaki dava listesi de bununla güncellenir, listede artık görünmeyen takipteki dava takipten çıkar ve
+        bildirilir. Liste yeniden alınırsa (ör. başka yargı türleriyle) önceki seçimler korunur.
+      </p>
+      <fieldset id="kinds" class="kinds">
+        <legend class="field-label">Listesi alınacak yargı türleri</legend>
+        <div id="kindList" class="kind-list"></div>
+      </fieldset>
+      <!-- Right under the choices it uses (not far off in the head of the card) -->
+      <p class="button-row list-go">
+        <button id="allBtn" class="btn btn-primary" type="button">Tüm davaları listele</button>
+      </p>
+      <p id="savedNote" class="notice" data-tone="info" role="status" hidden></p>
+      <p id="listSummary" class="summary-line" role="status" hidden></p>
+      <p id="listWarn" class="notice" data-tone="warn" hidden></p>
+
+      <p id="clashNote" class="notice" data-tone="error" role="alert" hidden></p>
+
+      <div id="picker" hidden>
+        <form class="filters" id="filters" role="search" aria-label="Süzgeç">
+          <label class="field grow">
+            <span class="field-label">Ara</span>
+            <input type="search" id="q" placeholder="Esas no, mahkeme…" autocomplete="off">
+          </label>
+          <label class="field"><span class="field-label">Mahkeme</span><select id="fCourt"></select></label>
+          <label class="field"><span class="field-label">Dosya türü</span><select id="fType"></select></label>
+          <label class="field"><span class="field-label">Taraf rolü</span><select id="fRole"></select></label>
+          <label class="field"><span class="field-label">Durum</span><select id="fStatus"></select></label>
+          <label class="check">
+            <input type="checkbox" id="fNever">
+            <span>Yalnızca bu tarayıcıda hiç indirilmemiş davalar</span>
+          </label>
+        </form>
+
+        <div class="bulk">
+          <span id="shownText" class="muted" role="status"></span>
+          <span class="bulk-actions">
+            <button type="button" class="link" id="selectShown">Görünenlerin tümünü seç</button>
+            <button type="button" class="link" id="unselectShown">Görünenlerin seçimini kaldır</button>
+          </span>
+        </div>
+        <div class="table-wrap"><table class="rows-table" id="caseListTable">
+          <thead>
+            <tr>
+              <th class="pick"><span class="sr-only">Seç</span></th>
+              <th><button class="sort" type="button" data-sort="kind">Yargı türü</button></th>
+              <th><button class="sort" type="button" data-sort="court">Mahkeme / daire</button></th>
+              <th><button class="sort" type="button" data-sort="no">Esas no</button></th>
+              <th><button class="sort" type="button" data-sort="type">Dosya türü</button></th>
+              <th><button class="sort" type="button" data-sort="opened">Açılış tarihi</button></th>
+              <th><button class="sort" type="button" data-sort="status">Durum</button></th>
+              <th><button class="sort" type="button" data-sort="role">Rol</button></th>
+              <th><button class="sort" type="button" data-sort="last">Son indirme</button></th>
+            </tr>
+          </thead>
+          <tbody id="caseList"></tbody>
+        </table></div>
+      </div>
+
+      <div id="otherBlock" hidden>
+        <h3 class="sub-title">Önceki listelerden seçilenler</h3>
+        <div class="table-wrap"><table class="rows-table" id="otherListTable">
+          <thead>
+            <tr>
+              <th class="pick"><span class="sr-only">Seç</span></th>
+              <th>Yargı türü</th>
+              <th>Mahkeme / daire</th>
+              <th>Esas no</th>
+              <th>Dosya türü</th>
+              <th>Açılış tarihi</th>
+              <th>Durum</th>
+              <th>Rol</th>
+              <th>Son indirme</th>
+            </tr>
+          </thead>
+          <tbody id="otherList"></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <!-- The order, the settings and the start stay in view beside the list -->
+    <div class="split-side">
+      <section class="card side-card" id="orderCard" aria-label="İndirme sırası">
+        <div id="orderBlock" hidden>
+          <h2 class="card-title">İndirme sırası</h2>
+          <p class="muted small">Davalar bu sırayla indirilir. Sıra, satır sürüklenerek ya da satır seçiliyken Alt+↑ / Alt+↓ ile değiştirilir.</p>
+          <ol id="orderList" class="order-list"></ol>
+        </div>
+        <div class="bar" id="bar" hidden>
+          <span id="selectedText" class="bar-text" role="status">Seçili dava yok</span>
+          <button id="startBtn" class="btn btn-primary btn-lg" type="button" disabled>Seçilenleri sırayla indir</button>
+          <button id="watchBtn" class="btn btn-secondary" type="button" disabled>Seçilenleri takip et</button>
+        </div>
+      </section>
+      <!-- The download settings: one line until they are opened (form: ../ui/settings-form.js) -->
+      <details id="settingsBlock" class="card settings-card" hidden>
+        <summary>
+          <span class="settings-title">İndirme ayarları</span>
+          <span id="settingsText" class="settings-text"></span>
+          <span class="settings-open" aria-hidden="true"></span>
+        </summary>
+        <p id="settingsNote" class="text muted"></p>
+        <div id="settingsForm"></div>
+      </details>
+      </div>
+    </div>
+  </main>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../ui/card-colors.js"></script>
+  <script src="../content/watch-notice.js"></script>
+  <script src="../shared/naming.js"></script>
+  <script src="../shared/case-queue.js"></script>
+  <script src="../shared/case-watch.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../ui/settings-form.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="queue.js"></script>
+</body>
+</html>

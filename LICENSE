@@ -1,41 +1,281 @@
+Kamu Yararı Bireysel Kullanım Lisansı
+Sürüm 1.0
+
 Kâtip – UYAP Vatandaş Toplu Evrak İndirici
 Telif hakkı © 2026 Mustafa Tosun (https://www.mustafatosun.net)
 
-Bu yazılım ve beraberindeki tüm dosyalar (kaynak kod, belgeler, simgeler ve
-görseller), Creative Commons Atıf-GayriTicari-AynıLisanslaPaylaş 4.0 Uluslararası
-Kamu Lisansı (CC BY-NC-SA 4.0) koşullarıyla lisanslanmıştır.
+Bu yazılım kamu yararına geliştirilmiştir; yalnızca gerçek kişilerin kişisel
+kullanımına açıktır.
 
-Lisansın tam ve bağlayıcı metni:
-  Türkçe:   https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.tr
-  İngilizce: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+Bu lisans, Yazılımın 2.0.0 ve sonraki sürümleri için geçerlidir. Yazılımı
+kullanan, çoğaltan, değiştiren veya dağıtan herkes bu lisansın koşullarını
+kabul etmiş sayılır. Koşulları kabul etmeyen kişi Yazılımdan yararlanamaz.
 
-Özet (bağlayıcı değildir; bağlayıcı olan yukarıdaki lisans metnidir):
 
-  Serbest olanlar
-  - Paylaşma: Yazılım herhangi bir ortam veya biçimde kopyalanabilir ve
-    yeniden dağıtılabilir.
-  - Uyarlama: Yazılım değiştirilebilir, dönüştürülebilir ve üzerine geliştirme
-    yapılabilir.
+1. TANIMLAR
 
-  Koşullar
-  - Atıf: Lisans sahibi olarak "Mustafa Tosun (https://www.mustafatosun.net)"
-    adı ve projenin kaynağı belirtilmeli, lisansa bağlantı verilmeli ve
-    değişiklik yapılıp yapılmadığı açıkça gösterilmelidir.
-  - Gayriticari: Yazılım veya ondan türetilen çalışmalar ticari amaçla
-    kullanılamaz. Satış, ücretli hizmetin veya ücretli bir ürünün parçası olarak
-    sunma, reklam ya da abonelik geliri elde etme bu kapsamdadır.
-  - Aynı lisansla paylaşım: Yazılım değiştirilir veya üzerine geliştirme
-    yapılırsa, ortaya çıkan çalışma yalnızca bu lisansla (CC BY-NC-SA 4.0)
-    dağıtılabilir. Türetilen çalışmalar, ücretsiz olsa bile ticari kullanıma
-    izin veren başka bir lisansla yeniden lisanslanamaz.
-  - Ek kısıtlama yasağı: Lisansın tanıdığı hakları kısıtlayan hukuki koşullar
-    veya teknik önlemler eklenemez.
+1.1. Yazılım: "Kâtip – UYAP Vatandaş Toplu Evrak İndirici" adlı tarayıcı
+     eklentisinin kaynak kodu ile beraberindeki belgeler, simgeler ve
+     görseller.
 
-Garanti reddi
-  Yazılım "olduğu gibi" sunulmaktadır. Lisans sahibi, yazılımın kullanımından
-  doğabilecek hiçbir doğrudan veya dolaylı zarardan sorumlu tutulamaz.
+1.2. Hak Sahibi: Mustafa Tosun ve Yazılım üzerindeki mali hakları ondan
+     devralan kişiler.
 
-Bağımsızlık beyanı
-  Bu yazılım T.C. Adalet Bakanlığı veya UYAP ile bağlantılı değildir ve resmî
-  bir uygulama değildir. "UYAP" adı, yalnızca yazılımın hangi sistemle birlikte
-  çalıştığını belirtmek amacıyla kullanılmaktadır.
+1.3. Lisans Alan: Bu lisansın koşullarına uyarak Yazılımdan yararlanan
+     gerçek kişi.
+
+1.4. Kurum: Gerçek kişi dışındaki her kişi ve topluluk. Şirketler,
+     kooperatifler, dernekler, vakıflar ve diğer özel hukuk tüzel kişileri;
+     kamu tüzel kişileri, kamu kurum ve kuruluşları, kamu kurumu
+     niteliğindeki meslek kuruluşları; tüzel kişiliği bulunmayan ortaklıklar
+     ve topluluklar bu tanıma dahildir.
+
+1.5. Kişisel Kullanım: Bir gerçek kişinin, kendi kimliğiyle açtığı oturumda,
+     bizzat tarafı veya ilgilisi olduğu dava dosyaları için, hiçbir ticari, mesleki
+     veya kurumsal faaliyetin parçası olmaksızın kendi adına yaptığı
+     kullanım. Veli veya vasinin, kanunen temsil ettiği kişinin dava dosyaları
+     için yaptığı kullanım da Kişisel Kullanımdır.
+
+1.6. Ticari Kullanım: Doğrudan veya dolaylı olarak gelir, ücret, menfaat
+     veya ticari üstünlük sağlamaya yönelik her kullanım. Aşağıdakiler her
+     durumda Ticari Kullanımdır:
+     a) Yazılımın veya Türev Çalışmanın satılması, kiralanması ya da bedel
+        karşılığı kullandırılması;
+     b) ücretli bir ürünün veya hizmetin parçası olarak sunulması;
+     c) reklam, abonelik, sponsorluk veya bağış geliri elde edilmesi;
+     d) ücret veya menfaat karşılığında başkası için kullanılması;
+     e) bir ticari işletmenin veya serbest meslek faaliyetinin işleri
+        kapsamında kullanılması;
+     f) Yazılımın veya Türev Çalışmanın, ücretli ya da ücretsiz olarak, bir
+        Mağazada yayımlanması.
+
+1.7. Türev Çalışma: Yazılımın tamamının veya bir bölümünün değiştirilmesi,
+     uyarlanması, çevrilmesi ya da başka bir yazılıma dahil edilmesiyle
+     ortaya çıkan her çalışma.
+
+1.8. Dağıtım: Yazılımın veya Türev Çalışmanın herhangi bir yolla başkalarının
+     erişimine sunulması.
+
+1.9. Mağaza: Tarayıcı eklentilerinin veya uygulamaların kullanıcılara
+     sunulduğu her türlü çevrimiçi mağaza ve katalog. Chrome Web Mağazası,
+     Microsoft Edge Eklentileri, Firefox Eklentileri ve benzerleri bu
+     tanıma dahildir.
+
+
+2. TANINAN HAKLAR
+
+2.1. Hak Sahibi, bu lisansın koşullarına uyulması kaydıyla her gerçek kişiye
+     Yazılım üzerinde aşağıdaki hakları tanır:
+     a) Kullanma: Yazılımı Kişisel Kullanım amacıyla kurma ve çalıştırma;
+     b) Çoğaltma: Yazılımın kopyalarını oluşturma;
+     c) İşleme: Yazılımı değiştirme ve Türev Çalışma oluşturma;
+     d) Yayma ve umuma iletim: Yazılımı özgün hâliyle veya Türev Çalışma
+        olarak, madde 4'teki koşullarla Dağıtma.
+
+2.2. Bu haklar ücretsizdir, münhasır değildir (basit ruhsat), yer
+     bakımından sınırsızdır, devredilemez ve alt lisansa konu edilemez.
+     Haklar, madde 5.4 veya madde 9 uyarınca sona erinceye kadar geçerlidir.
+
+2.3. Yazılımın veya Türev Çalışmanın kopyasını edinen her gerçek kişi, bu
+     hakları doğrudan Hak Sahibinden ve bu lisansın koşullarıyla edinir.
+
+2.4. Bu lisans Kurumlara hiçbir hak tanımaz.
+
+
+3. KULLANIM SINIRLARI
+
+3.1. Kurumlar Yazılımı kullanamaz, çoğaltamaz, değiştiremez ve dağıtamaz.
+     Kamu kurum ve kuruluşları bu yasağın kapsamındadır.
+
+3.2. Yazılım bir Kurum adına, hesabına veya yararına kullanılamaz. Çalışan,
+     yönetici, temsilci, yüklenici veya stajyer sıfatıyla yapılan kullanım
+     bu yasağın kapsamındadır.
+
+3.3. Ticari Kullanım yasaktır.
+
+3.4. Yazılım mesleki amaçla kullanılamaz. Avukatların, hukuk bürosu
+     çalışanlarının, danışmanların ve benzeri kişilerin müvekkil, müşteri
+     veya başka kişilere ait dava dosyaları için kullanımı ile şahıs işletmesi
+     sahiplerinin ve serbest meslek erbabının işletmelerine veya mesleki
+     faaliyetlerine ilişkin dava dosyaları için kullanımı bu yasağın
+     kapsamındadır.
+
+3.5. Madde 3.4'te sayılan kişilerin, meslekleriyle veya işletmeleriyle
+     ilgisi bulunmayan kendi dava dosyaları için yaptıkları kullanım Kişisel
+     Kullanımdır.
+
+3.6. Yazılımın veya Türev Çalışmanın kaynak kodunun, herkese açık kod
+     barındırma platformlarında (örneğin GitHub) ücretsiz olarak
+     paylaşılması, platform işletmecisinin Kurum olması nedeniyle bu lisansa
+     aykırılık oluşturmaz. Mağazalar bu hükmün kapsamı dışındadır.
+
+3.7. Yazılımın tamamı veya bir bölümü, ücretli ya da Kurumlara yönelik bir
+     ürüne veya hizmete dahil edilemez.
+
+
+4. DAĞITIM VE TÜREV ÇALIŞMA KOŞULLARI
+
+4.1. Kişi koşulu: Yazılımı yalnızca gerçek kişiler, kendi adlarına
+     Dağıtabilir ve Türev Çalışma yayımlayabilir.
+
+4.2. Atıf: Her kopyada ve Dağıtımın yapıldığı sayfada;
+     a) Hak Sahibinin adı "Mustafa Tosun (https://www.mustafatosun.net)"
+        biçiminde,
+     b) Yazılımın kaynağına bağlantı,
+     c) bu lisansın tam metni veya metne bağlantı,
+     d) değişiklik yapılmışsa, değişiklik yapıldığı ve tarihi
+     açıkça belirtilir. Mevcut telif hakkı bildirimleri kaldırılamaz.
+
+4.3. Kamu yararı bildirimi: "Bu yazılım kamu yararına geliştirilmiştir;
+     yalnızca gerçek kişilerin kişisel kullanımına açıktır." ifadesi her
+     kopyada, Türev Çalışmanın belgelerinde ve Dağıtımın yapıldığı sayfada
+     görünür biçimde yer alır. Bu ifade kaldırılamaz, değiştirilemez ve
+     anlamı zayıflatılamaz.
+
+4.4. Aynı lisans: Türev Çalışma yalnızca bu lisansla Dağıtılabilir. Türev
+     Çalışmaya başka bir lisans uygulanamaz; bu lisansın tanıdığı hakları
+     kısıtlayan veya yasakladığı kullanımlara izin veren hukuki koşullar ya
+     da teknik önlemler eklenemez. Türev Çalışma, ücretsiz olsa bile, Ticari
+     Kullanıma veya Kurumların kullanımına izin veren bir lisansla yeniden
+     lisanslanamaz.
+
+4.5. Ücretsizlik: Yazılım ve Türev Çalışmalar yalnızca ücretsiz
+     Dağıtılabilir. Dağıtan kişi, Dağıtım veya Türev Çalışma nedeniyle bedel,
+     abonelik, reklam geliri, sponsorluk, bağış veya başka bir menfaat talep
+     ve kabul edemez.
+
+4.6. Mağaza yasağı: Yazılım ve Türev Çalışmalar, ücretli ya da ücretsiz
+     olarak, hiçbir Mağazada yayımlanamaz. Yazılımı Mağazalarda yayımlama
+     hakkı yalnızca Hak Sahibine aittir.
+
+4.7. Ad ve simge: Türev Çalışma "Kâtip" adını ve Yazılımın simgesini
+     taşıyamaz; Hak Sahibi tarafından geliştirildiği, desteklendiği veya
+     onaylandığı izlenimini veremez. Madde 4.2 uyarınca yapılan atıf ve
+     "Kâtip'ten türetilmiştir" ifadesi bu yasağın dışındadır.
+
+4.8. Okunabilir kaynak: Türev Çalışma, kaynak kodu gizlenmeden ve
+     karıştırılmadan, okunabilir biçimde Dağıtılır.
+
+4.9. Bağımsızlık beyanı: Madde 12'deki beyan, Türev Çalışmada ve Dağıtımın
+     yapıldığı sayfada korunur.
+
+
+5. HAK SAHİBİNİN SAKLI HAKLARI
+
+5.1. Bu lisansla açıkça tanınmayan bütün haklar Hak Sahibinde saklıdır.
+
+5.2. Yazılı izin: Bu lisansın izin vermediği her kullanım, bu arada
+     Kurumların kullanımı, Ticari ve mesleki kullanım ile Mağazalarda
+     yayımlama, yalnızca Hak Sahibinin önceden verdiği yazılı izinle veya
+     Hak Sahibiyle yapılacak ayrı bir sözleşmeyle mümkündür.
+
+5.3. Hak Sahibi bu lisanstaki kısıtlamalarla bağlı değildir. Hak Sahibi
+     Yazılımı başka koşullarla lisanslayabilir, Mağazalarda yayımlayabilir,
+     Yazılım üzerindeki mali haklarını devredebilir, bağış ve destek kabul
+     edebilir.
+
+5.4. Sona erdirme: Hak Sahibi bu lisansı ileriye dönük olarak sona
+     erdirebilir. Sona erdirme, Yazılımın kaynağında veya Hak Sahibinin
+     internet sitesinde yapılan duyuruyla gerçekleşir ve duyuruda belirtilen
+     tarihte, tarih belirtilmemişse duyurudan 30 gün sonra hüküm doğurur.
+     Sona erdirme, Yazılımın belirli sürümleriyle sınırlı tutulabilir. Sona
+     erme tarihinden önceki kullanım ve Dağıtım hukuka uygun kalır; bu
+     tarihten sonra madde 9.3 uygulanır.
+
+5.5. Hak Sahibi, Yazılımın sonraki sürümlerini farklı koşullarla
+     yayımlayabilir.
+
+
+6. KATKILAR
+
+6.1. Yazılıma eklenmek üzere Hak Sahibine katkı gönderen kişi, katkısının
+     bu lisansla ve Hak Sahibinin belirleyeceği başka lisanslarla
+     kullanılmasına, çoğaltılmasına, işlenmesine, yayılmasına, umuma
+     iletilmesine, alt lisansa konu edilmesine ve Yazılım üzerindeki mali
+     haklarla birlikte devredilmesine izin verir.
+
+6.2. Hak Sahibi, bir katkıyı kabul etmeden önce bu izni ayrıca yazılı olarak
+     isteyebilir.
+
+
+7. ÜÇÜNCÜ TARAF BİLEŞENLER
+
+Yazılımla birlikte dağıtılan üçüncü taraf bileşenler kendi lisanslarına
+tabidir ve bu lisansın kapsamı dışındadır. Bu bileşenler ve lisansları
+UCUNCU-TARAF-LISANSLAR.md dosyasında gösterilmiştir.
+
+
+8. ÖNCEKİ SÜRÜMLER
+
+Yazılımın 1.0.0 ve 1.1.0 sürümleri Creative Commons
+Atıf-GayriTicari-AynıLisanslaPaylaş 4.0 Uluslararası (CC BY-NC-SA 4.0)
+lisansıyla yayımlanmıştır. Bu lisans, anılan sürümler bakımından tanınmış
+hakları değiştirmez; yalnızca 2.0.0 ve sonraki sürümlere uygulanır.
+
+
+9. AYKIRILIK VE SONA ERME
+
+9.1. Lisans Alanın bu lisansın herhangi bir koşuluna aykırı davranması
+     hâlinde, bu lisansla tanınan haklar kendiliğinden sona erer.
+
+9.2. İlk kez gerçekleşen bir aykırılık, öğrenilmesinden itibaren 30 gün
+     içinde giderilirse haklar yeniden yürürlüğe girer. Bu hüküm, Hak
+     Sahibinin aykırılık nedeniyle doğan taleplerini ortadan kaldırmaz.
+
+9.3. Hakları sona eren kişi Yazılımı kullanmayı ve Dağıtmayı derhal
+     durdurur.
+
+9.4. Bir kişinin haklarının madde 9.1 uyarınca sona ermesi, Yazılımı o
+     kişiden edinmiş ve lisans koşullarına uyan diğer kişilerin haklarını
+     etkilemez.
+
+
+10. GARANTİ REDDİ
+
+Yazılım "olduğu gibi" sunulur. Hak Sahibi, kanunun izin verdiği ölçüde,
+Yazılımın kesintisiz veya hatasız çalışacağına, belirli bir amaca uygun
+olduğuna, indirilen belgelerin eksiksiz veya doğru olduğuna ve Yazılımın
+ilgili internet sitesindeki değişikliklerden sonra çalışmayı sürdüreceğine
+ilişkin açık ya da zımni hiçbir garanti vermez. Güncelleme veya destek
+yükümlülüğü yoktur.
+
+
+11. SORUMLULUĞUN SINIRLANDIRILMASI
+
+Hak Sahibi, kanunun izin verdiği ölçüde, Yazılımın kullanılmasından veya
+kullanılamamasından doğan doğrudan ya da dolaylı hiçbir zarardan sorumlu
+tutulamaz. Veri kaybı, süre kaçırılması ve hak kaybı bu kapsamdadır.
+Yazılımın kullanımına ilişkin karar ve bunun sonuçları kullanıcıya aittir.
+
+
+12. BAĞIMSIZLIK BEYANI
+
+Yazılım resmî bir uygulama değildir; T.C. Adalet Bakanlığı, UYAP, e-Devlet
+veya herhangi bir kamu kurumuyla bağlantılı değildir ve bu kurumlarca
+onaylanmamıştır. "UYAP" adı yalnızca Yazılımın birlikte çalıştığı hizmeti
+belirtmek amacıyla kullanılır.
+
+
+13. UYGULANACAK HUKUK VE YETKİ
+
+Bu lisansa Türkiye Cumhuriyeti hukuku uygulanır. Bu lisanstan doğan
+uyuşmazlıklarda, 6100 sayılı Hukuk Muhakemeleri Kanunu'nun yetkiye ilişkin
+hükümleri uyarınca yetkili olan Türkiye Cumhuriyeti mahkemeleri ve icra
+daireleri yetkilidir.
+
+
+14. GENEL HÜKÜMLER
+
+14.1. Bu lisansın bir hükmünün geçersiz sayılması diğer hükümlerin
+      geçerliliğini etkilemez; geçersiz hüküm, amacına en yakın geçerli
+      biçimde uygulanır.
+
+14.2. Hak Sahibinin bir aykırılığa karşı harekete geçmemesi, haklarından
+      vazgeçtiği anlamına gelmez.
+
+14.3. Bu lisansın bağlayıcı metni Türkçedir.
+
+14.4. Hak Sahibi bu lisansın yeni sürümlerini yayımlayabilir. Yazılımın her
+      sürümü, yayımlandığı sırada birlikte sunulan lisans sürümüne tabidir.
+
+İletişim: https://www.mustafatosun.net

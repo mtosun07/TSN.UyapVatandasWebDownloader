@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: Hakkında</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="about.css">
+</head>
+<body data-page="about">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main main-narrow">
+    <header class="page-head">
+      <div>
+        <h1>Hakkında</h1>
+        <p class="lead">
+          <strong id="nameVersion">Kâtip</strong> – UYAP Vatandaş Toplu Evrak İndirici (Chrome eklentisi)
+        </p>
+      </div>
+    </header>
+
+    <section class="public-note" aria-label="Kamu yararı bildirimi">
+      <p>Bu yazılım kamu yararına geliştirilmiştir; yalnızca gerçek kişilerin kişisel kullanımına açıktır.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="licenceTitle">
+      <div class="panel-head"><h2 id="licenceTitle">Lisans ve belgeler</h2></div>
+      <div class="panel-body">
+      <dl class="facts">
+        <dt>Lisans</dt>
+        <dd>Kamu Yararı Bireysel Kullanım Lisansı 1.0 · <a href="doc.html?f=LICENSE">Metni</a> · <a class="gh" data-file="LICENSE" href="#" target="_blank" rel="noopener noreferrer">GitHub’da</a></dd>
+        <dt>Kullanıcı sözleşmesi</dt>
+        <dd><span id="agreementLine">Sürüm</span> · <a href="../agreement/agreement.html">Metni</a> · <a class="gh" data-file="SOZLESME.md" href="#" target="_blank" rel="noopener noreferrer">GitHub’da</a></dd>
+        <dt>Gizlilik politikası</dt>
+        <dd><a href="doc.html?f=GIZLILIK.md">Metni</a> · <a class="gh" data-file="GIZLILIK.md" href="#" target="_blank" rel="noopener noreferrer">GitHub’da</a></dd>
+        <dt>Değişiklik günlüğü</dt>
+        <dd><a href="doc.html?f=CHANGELOG.md">Metni</a> · <a class="gh" data-file="CHANGELOG.md" href="#" target="_blank" rel="noopener noreferrer">GitHub’da</a></dd>
+        <dt>Üçüncü taraf lisansları</dt>
+        <dd><a href="doc.html?f=UCUNCU-TARAF-LISANSLAR.md">Metni</a> · <a class="gh" data-file="UCUNCU-TARAF-LISANSLAR.md" href="#" target="_blank" rel="noopener noreferrer">GitHub’da</a></dd>
+      </dl>
+      <p class="small muted">“Metni” bağlantıları yüklü sürümün paketindeki kopyayı ağa bağlanmadan açar; “GitHub’da” bağlantıları belgenin GitHub’daki güncel hâlini yeni sekmede açar.</p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="devTitle">
+      <div class="panel-head"><h2 id="devTitle">Geliştirici ve kaynak kodu</h2></div>
+      <div class="panel-body">
+      <dl class="facts">
+        <dt>Geliştirici</dt>
+        <dd><span id="authorName"></span> · <a id="homeLink" href="#" target="_blank" rel="noopener noreferrer"></a></dd>
+        <dt>Kaynak kodu</dt>
+        <dd><a id="repoLink" href="#" target="_blank" rel="noopener noreferrer"></a></dd>
+        <dt>Sürümler</dt>
+        <dd><a id="releasesLink" href="#" target="_blank" rel="noopener noreferrer">GitHub sürüm sayfaları</a></dd>
+        <dt>Hata bildirimi</dt>
+        <dd><a id="issuesLink" href="#" target="_blank" rel="noopener noreferrer">GitHub’da hata bildir</a> (hata bildiriminde dava bilgisi, evrak ya da kişisel bilgi paylaşılmamalıdır)</dd>
+        <dt>Güvenlik açığı</dt>
+        <dd><a class="gh" data-file="SECURITY.md" href="#" target="_blank" rel="noopener noreferrer">Güvenlik bildirimi yolu</a> (güvenlik açıkları herkese açık bir kayıtla bildirilmez)</dd>
+      </dl>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="updateTitle">
+      <div class="panel-head"><h2 id="updateTitle">Güncellemeler</h2></div>
+      <div class="panel-body">
+      <p id="updateText" class="update-text" role="status"></p>
+      <div id="newerBox" class="newer" hidden>
+        <p><strong id="newerTitle"></strong></p>
+        <div class="button-row">
+          <a id="newerPage" class="btn btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Sürüm sayfasını aç</a>
+          <a id="newerLicence" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Yeni sürümün lisansı</a>
+          <a id="newerAgreement" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Yeni sürümün kullanıcı sözleşmesi</a>
+        </div>
+        <p class="small" id="installHow"></p>
+      </div>
+      <div class="update-row">
+        <button id="updateCheckBtn" class="btn btn-secondary btn-sm" type="button" disabled>Güncellemeleri denetle</button>
+        <label class="update-pref">Güncellemeleri kendiliğinden denetle
+          <select id="updatePref"></select>
+        </label>
+      </div>
+      <p class="small muted">
+        Denetimde yalnızca GitHub’daki herkese açık sürüm listesi okunur (yalnızca tam sürümler sayılır); dava, evrak, ayar ya
+        da kişisel bilgi gönderilmez. GitHub, her web isteğinde olduğu gibi isteğin geldiği IP adresini ve tarayıcı bilgisini
+        görebilir. Kendiliğinden denetim Chrome açılışında ve eklenti penceresi açıldığında, seçilen süre dolmuşsa yapılır;
+        kullanıcı sözleşmesi kabul edilmeden hiçbir denetim yapılmaz. Kâtip kendini güncellemez ve hiçbir şey indirmez; yeni
+        sürüm bildirilir (Chrome bildirim izni verildiyse masaüstü bildirimiyle de). Yeni sürüm kurulduğunda, kullanıcı
+        sözleşmesi ve lisansı okunup kabul edilmeden Kâtip kullanılamaz.
+      </p>
+      </div>
+    </section>
+
+    <p class="footnote">
+      Kâtip; T.C. Adalet Bakanlığı, UYAP veya herhangi bir kamu kurumuyla bağlantılı değildir ve resmî bir uygulama değildir.
+      UYAP adı yalnızca yazılımın birlikte çalıştığı sistemi belirtmek için kullanılır.
+    </p>
+  </main>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/update-check.js"></script>
+  <script src="../ui/update-ui.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="about.js"></script>
+</body>
+</html>

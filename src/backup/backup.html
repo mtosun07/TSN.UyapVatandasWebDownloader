@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: Yedekleme</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="backup.css">
+</head>
+<body data-page="backup">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main main-narrow">
+    <header class="page-head">
+      <div>
+        <h1>Yedekleme</h1>
+        <p class="lead">
+          Kâtip’in bu bilgisayardaki kayıtları (ayarlar, takip listesi, indirme geçmişi, notlar, hatırlatıcılar ve ötekiler)
+          parolayla şifrelenmiş tek bir dosyaya yedeklenir; yedek bu ya da başka bir bilgisayardaki Kâtip’e geri yüklenebilir.
+        </p>
+      </div>
+    </header>
+
+    <p id="filesWarn" class="notice" data-tone="warn"><strong>İndirilen evraklar ve klasörler bu yedeğe girmez; onları ayrıca yedekleyin.</strong></p>
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+    <p id="restoreNotice" class="notice" data-tone="warn" role="status" hidden></p>
+
+    <div class="tabs" role="tablist" aria-label="Yedekleme bölümleri" id="paneTabs">
+      <button role="tab" type="button" id="tab-al" data-pane="al" aria-controls="pane-al" aria-selected="true">Yedek al</button>
+      <button role="tab" type="button" id="tab-geri-yukle" data-pane="geri-yukle" aria-controls="pane-geri-yukle" aria-selected="false">Geri yükle</button>
+      <button role="tab" type="button" id="tab-otomatik" data-pane="otomatik" aria-controls="pane-otomatik" aria-selected="false">Otomatik yedek<span id="autoTabState" class="n"></span></button>
+    </div>
+
+    <!-- ------------------------------------------------------------ Yedek al -->
+    <div id="pane-al" class="tab-pane" role="tabpanel" aria-labelledby="tab-al">
+      <dl class="stats" aria-label="Yedeğe girecekler">
+        <div class="stat"><dt>Not</dt><dd id="statNotes">–</dd></div>
+        <div class="stat"><dt>Hatırlatıcı</dt><dd id="statReminders">–</dd></div>
+        <div class="stat"><dt>Takipteki dava</dt><dd id="statWatch">–</dd></div>
+        <div class="stat" data-tone="accent"><dt>İndirilen dava</dt><dd id="statCases">–</dd></div>
+      </dl>
+
+      <section class="panel" aria-labelledby="makeTitle">
+        <div class="panel-head"><h2 id="makeTitle">Yedek al</h2></div>
+        <div class="panel-body opts">
+          <!-- The Kâtip password is offered first when it is set; a password of the backup's own otherwise -->
+          <fieldset class="choices pw-kind" id="makePwKind">
+            <legend class="field-label">Yedeğin parolası</legend>
+            <label class="choice" id="makeKatipChoice">
+              <input type="radio" name="makePwKind" value="katip">
+              <span><span class="choice-title">Kâtip parolası</span><span class="choice-text">Ayarlar › Gelişmiş’te belirlenen parola; bir kez yazılır.</span></span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="makePwKind" value="own">
+              <span><span class="choice-title choice-plain">Bu yedeğe ayrı parola</span><span class="choice-text">Yalnızca bu yedek için, iki kez yazılır.</span></span>
+            </label>
+          </fieldset>
+          <p id="makeNoKatip" class="notice" data-tone="info" hidden>Kâtip parolası belirlenmedi: otomatik yedek açılamaz; etkinlik kaydı tutuluyorsa okunamaz. Bu yedeğe ayrı bir parola verilmelidir. Kâtip parolası <button id="makeKatipLink" class="link" type="button">Ayarlar › Gelişmiş</button> bölümünden belirlenebilir.</p>
+          <div class="pw-grid">
+            <label class="pw-field"><span class="field-label" id="makePwLabel">Parola</span><input id="makePw" type="password" autocomplete="new-password" minlength="12"></label>
+            <label class="pw-field" id="makePw2Row"><span class="field-label">Parola (yeniden)</span><input id="makePw2" type="password" autocomplete="new-password" minlength="12"></label>
+          </div>
+          <p class="muted small">En az 12 karakter. Kâtip parolayı hiçbir yerde saklamaz. <strong>Parola unutulursa yedek açılamaz</strong>; yedeği açacak başka bir yol yoktur.</p>
+          <label class="opt-check"><input id="makeActivity" type="checkbox" checked><span><strong>Etkinlik kaydını da yedekle</strong><small>Kayıt yedeğe şifreli hâliyle girer ve Kâtip parolasıyla okunur.</small></span></label>
+          <p id="makeActivityWarn" class="notice" data-tone="warn" hidden><strong>Kâtip parolası henüz belirlenmediği için etkinlik kaydının okuma anahtarı bu yedeğin içine konur: bu yedekte kayıt, yedeğin parolasını bilen herkes tarafından okunabilir.</strong> Bunu istemiyorsanız önce Kâtip parolasını belirleyin ya da “Etkinlik kaydını da yedekle” kutusunu kaldırın.</p>
+          <label id="makeActivityOk" class="opt-check" hidden><input id="makeActivityBox" type="checkbox"><span><strong>Bu yedekte etkinlik kaydının yedek parolasıyla okunabileceğini anladım</strong></span></label>
+          <p id="makeUnreadable" class="notice" data-tone="warn" hidden></p>
+          <label id="makeUnreadableOk" class="opt-check" hidden><input id="makeUnreadableBox" type="checkbox"><span><strong>Okunamayan kayıtlar olmadan yedek al</strong><small>Bu kayıtlar yedeğe girmez; bu bilgisayarda oldukları gibi kalır.</small></span></label>
+          <div class="btn-row">
+            <button id="makeBtn" class="btn btn-primary" type="button"><i data-i="yedek"></i>Yedek al…</button>
+          </div>
+          <p class="muted small">Kayıt yeri için Chrome’un “Farklı kaydet” penceresi açılır. Dosya adı <code>katip-yedek-YYYYMMDDHHmmss.tsnkatip.backup</code> biçimindedir.</p>
+          <p id="makeResult" class="notice" data-tone="info" role="status" hidden></p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="contentTitle">
+        <div class="panel-head"><h2 id="contentTitle">Yedeğe girenler</h2></div>
+        <div class="panel-body">
+          <ul id="contentList" class="cat-list"></ul>
+          <details class="out-list">
+            <summary>Yedeğe girmeyenler</summary>
+            <ul class="prose">
+              <li><strong>İndirilen evraklar ve dava klasörleri.</strong> Onları ayrıca (ör. bir diske ya da bulut klasörüne kopyalayarak) yedekleyin.</li>
+              <li>Klasör izinleri: geri yüklemeden sonra indirme yeri ve öteki klasörler yeniden seçilir.</li>
+              <li>Bu Chrome profilinin şifreleme anahtarı: kayıtlar yedekte sizin parolanızla yeniden şifrelenir.</li>
+              <li>Onaylar (kullanıcı sözleşmesi, sayfa yenileme, Chrome indirme klasörü): yeni bilgisayarda yeniden verilir. Sayfa yenileme yedekte açıksa kapalı gelir.</li>
+              <li>Tarayıcı oturumu boyunca tutulan geçici kayıtlar (işlem kaydı, dava listesinin satırları, süren işler).</li>
+              <li>Chrome’un indirme kimlikleri başka bilgisayarda anlam taşımaz: indirme geçmişine “yedekten” işaretiyle girer.</li>
+            </ul>
+          </details>
+        </div>
+      </section>
+    </div>
+
+    <!-- ------------------------------------------------------------ Geri yükle -->
+    <div id="pane-geri-yukle" class="tab-pane" role="tabpanel" aria-labelledby="tab-geri-yukle" hidden>
+      <section class="panel" aria-labelledby="openTitle">
+        <div class="panel-head"><h2 id="openTitle">Yedek dosyası</h2></div>
+        <div class="panel-body opts">
+          <label class="opt-row"><span class="opt-name">Dosya</span><input id="fileInput" type="file" accept=".backup"></label>
+          <label class="opt-row"><span class="opt-name">Parola</span><input id="openPw" type="password" autocomplete="current-password"></label>
+          <div class="btn-row"><button id="openBtn" class="btn btn-secondary" type="button">Yedeği aç</button></div>
+          <p class="muted small">Dosya açılınca içindekiler bu bilgisayardakilerle karşılaştırılır; onaylanmadan hiçbir şey yazılmaz.</p>
+        </div>
+      </section>
+
+      <section id="previewPanel" class="panel" aria-labelledby="previewTitle" hidden>
+        <div class="panel-head"><h2 id="previewTitle">Önizleme</h2><span id="previewMeta" class="muted small"></span></div>
+        <div class="panel-body opts">
+          <fieldset class="look">
+            <legend class="field-label">Geri yükleme biçimi</legend>
+            <div class="seg" id="modeSeg">
+              <label><input type="radio" name="mode" value="merge" checked>Birleştir</label>
+              <label><input type="radio" name="mode" value="replace">Değiştir</label>
+            </div>
+            <p id="modeHint" class="muted small"></p>
+          </fieldset>
+          <div class="table-wrap">
+            <table class="data-table" id="previewTable">
+              <thead>
+                <tr>
+                  <th class="col-check"><span class="sr-only">Seç</span></th>
+                  <th>Bölüm</th>
+                  <th class="num">Yedekte</th>
+                  <th class="num">Bu bilgisayarda</th>
+                  <th id="effectHead">Yapılacak</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="unknownNote" class="notice" data-tone="warn" hidden></p>
+          <label id="unknownOk" class="opt-check" hidden><input id="unknownBox" type="checkbox"><span><strong>Tanınmayan kayıtlar olmadan geri yükle</strong><small>Bu kayıtlar yazılmaz.</small></span></label>
+          <p id="unreadableHere" class="notice" data-tone="warn" hidden></p>
+          <p id="busyNote" class="notice" data-tone="warn" hidden></p>
+          <p class="muted small">Geri yüklemeden önce bu bilgisayardaki kayıtlar bir <strong>güvenlik yedeğine</strong> alınır (kayıt yeri sorulur). Bu yedek, açılan yedeğin parolasıyla değil sizin parolanızla şifrelenir: Kâtip parolası belirlenmişse onunla, belirlenmemişse o sırada yazılan bir parolayla. Yazma tek adımda yapılır: bir kısmı yazılamazsa hiçbiri yazılmaz.</p>
+          <div class="btn-row"><button id="restoreBtn" class="btn btn-primary" type="button">Geri yükle…</button></div>
+        </div>
+      </section>
+      <p id="restoreResult" class="notice" data-tone="info" role="status" hidden></p>
+    </div>
+
+    <!-- ------------------------------------------------------------ Otomatik yedek -->
+    <div id="pane-otomatik" class="tab-pane" role="tabpanel" aria-labelledby="tab-otomatik" hidden>
+      <section id="autoOnPanel" class="panel" aria-labelledby="autoOnTitle" hidden>
+        <div class="panel-head"><h2 id="autoOnTitle">Otomatik yedek açık</h2><span class="badge" data-tone="ok" id="autoBadge">Açık</span></div>
+        <div class="panel-body opts">
+          <dl class="facts">
+            <div><dt>Son yedek</dt><dd id="autoLast">–</dd></div>
+            <div><dt>Sonraki denetim</dt><dd id="autoNext">–</dd></div>
+            <div><dt>Yer</dt><dd id="autoPlace">–</dd></div>
+            <div><dt>Saklanan</dt><dd id="autoKept">–</dd></div>
+          </dl>
+          <p id="autoError" class="notice" data-tone="error" role="alert" hidden></p>
+          <p id="autoUnreadable" class="notice" data-tone="warn" hidden></p>
+          <div class="btn-row">
+            <button id="autoPermBtn" class="btn btn-secondary btn-sm" type="button" hidden>Klasör iznini yenile</button>
+            <button id="autoNowBtn" class="btn btn-secondary btn-sm" type="button">Şimdi yedek al</button>
+            <button id="autoPwBtn" class="btn btn-quiet btn-sm" type="button">Kâtip parolasını değiştir…</button>
+            <button id="autoOffBtn" class="btn btn-quiet btn-sm" type="button">Otomatik yedeği kapat…</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="autoSetTitle">
+        <div class="panel-head"><h2 id="autoSetTitle">Otomatik yedek</h2></div>
+        <div class="panel-body opts">
+          <p id="autoIntro" class="muted">Otomatik yedek varsayılan olarak kapalıdır; yalnızca siz açarsanız alınır. Açıkken Kâtip seçilen sıklıkta, Kâtip parolasıyla şifrelenmiş bir yedek alır.</p>
+          <ul class="prose info-list">
+            <li><strong>Son yedekten sonra veri değişmediyse yedek alınmaz.</strong></li>
+            <li><strong>Yalnızca Kâtip’in kendi aldığı otomatik yedekler silinir; elle aldığınız yedeklere dokunulmaz.</strong></li>
+            <li>Yedek Kâtip parolasıyla şifrelenir. Parolanın kendisi saklanmaz; ondan türetilen ve dışarı aktarılamayan anahtar bu bilgisayarda tutulur. Geri yüklerken parola yine gerekir.</li>
+          </ul>
+
+          <div class="opt-row">
+            <span class="opt-name" id="freqName">Sıklık</span>
+            <div class="seg" id="freqSeg" role="radiogroup" aria-labelledby="freqName">
+              <label><input type="radio" name="freq" value="day">Günde bir</label>
+              <label><input type="radio" name="freq" value="week" checked>Haftada bir</label>
+              <label><input type="radio" name="freq" value="month">Ayda bir</label>
+            </div>
+          </div>
+          <div class="opt-row">
+            <span class="opt-name" id="keepName">Saklanacak yedek</span>
+            <div class="seg" id="keepSeg" role="radiogroup" aria-labelledby="keepName">
+              <label><input type="radio" name="keep" value="3">Son 3</label>
+              <label><input type="radio" name="keep" value="5" checked>Son 5</label>
+              <label><input type="radio" name="keep" value="10">Son 10</label>
+              <label><input type="radio" name="keep" value="0">Hepsi</label>
+            </div>
+          </div>
+
+          <fieldset class="choices" aria-labelledby="placeName">
+            <legend class="field-label" id="placeName">Yedeklerin yeri</legend>
+            <label class="choice">
+              <input type="radio" name="place" value="folder" checked>
+              <span>
+                <span class="choice-title">Seçtiğim klasör</span>
+                <span class="choice-text">Ör. başka bir diskte ya da bulutla eşitlenen bir klasör. Chrome yeniden açıldığında klasörün izni kalmamışsa yedek alınamaz; bu sayfada ve eklenti penceresinde uyarılır, izin yenilenince yedek alınır. İzin isteğinde “Her ziyarette izin ver” seçilirse izin kalıcı olur.</span>
+                <span class="place-folder"><span id="folderName" class="muted">Klasör seçilmedi</span> <button id="folderBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="klasor"></i>Klasör seç…</button></span>
+              </span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="place" value="downloads">
+              <span>
+                <span class="choice-title">Chrome indirme klasörü › Kâtip Yedekleri</span>
+                <span class="choice-text">İzin gerektirmez; ancak yedek, evraklarla aynı bilgisayarda ve aynı diskte kalır. Bilgisayar bozulur ya da kaybolursa yedek de gider.</span>
+              </span>
+            </label>
+          </fieldset>
+          <p id="downloadsWarn" class="notice" data-tone="warn" hidden><strong>Chrome indirme klasöründeki yedekler bu bilgisayarla birlikte kaybolabilir. Yedekleri düzenli olarak başka bir diske ya da bulut klasörüne taşıyın.</strong></p>
+          <label id="downloadsOk" class="opt-check" hidden><input id="downloadsBox" type="checkbox"><span><strong>Yedekleri güvenli bir yere taşımam gerektiğini anladım</strong></span></label>
+
+          <!-- The automatic backup is encrypted with the Kâtip password -->
+          <div id="autoPwFields" class="pw-grid">
+            <label class="pw-field"><span class="field-label">Kâtip parolası</span><input id="autoPw" type="password" autocomplete="current-password"></label>
+          </div>
+          <p id="autoPwHint" class="muted small">Otomatik yedek Kâtip parolasıyla şifrelenir. <strong>Parola unutulursa otomatik yedekler açılamaz.</strong> Parola Ayarlar › Gelişmiş’te değiştirilir; değiştirilince sonraki yedekler yeni parolayla alınır.</p>
+          <p id="autoNoKatip" class="notice" data-tone="info" hidden>Otomatik yedek için önce Kâtip parolası belirlenmelidir. <button id="autoKatipLink" class="link" type="button">Ayarlar › Gelişmiş’i aç</button></p>
+          <p id="autoSetError" class="notice" data-tone="error" role="alert" hidden></p>
+          <div class="btn-row">
+            <button id="autoOnBtn" class="btn btn-primary" type="button">Otomatik yedeği aç</button>
+            <button id="autoSaveBtn" class="btn btn-secondary" type="button" hidden>Değişiklikleri kaydet</button>
+          </div>
+          <p id="autoSetResult" class="notice" data-tone="info" role="status" hidden></p>
+        </div>
+      </section>
+    </div>
+  </main>
+  </div>
+
+  <dialog id="askDialog" class="dialog" aria-labelledby="askTitle">
+    <h2 id="askTitle" class="dialog-title"></h2>
+    <div id="askBody"></div>
+    <div id="askFields" hidden>
+      <div class="pw-grid">
+        <label class="pw-field"><span id="askPwLabel" class="field-label">Yeni parola</span><input id="askPw" class="input" type="password" autocomplete="new-password" minlength="12"></label>
+        <label id="askPw2Row" class="pw-field"><span class="field-label">Yeni parola (yeniden)</span><input id="askPw2" class="input" type="password" autocomplete="new-password" minlength="12"></label>
+      </div>
+      <p id="askError" class="notice" data-tone="error" role="alert" hidden></p>
+    </div>
+    <div class="btn-row">
+      <button id="askYes" class="btn btn-primary" type="button"></button>
+      <button id="askNo" class="btn btn-quiet" type="button">Vazgeç</button>
+    </div>
+  </dialog>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/backup.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="backup.js"></script>
+</body>
+</html>

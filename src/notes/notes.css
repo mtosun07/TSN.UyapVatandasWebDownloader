@@ -1,0 +1,50 @@
+/* Notlar: a page of the menu (ui/shell.css): summary strip, filters and the notes in a panel. */
+
+.notice {
+  margin: 0 0 var(--s4);
+}
+
+.filters {
+  justify-content: flex-start;
+  align-items: center;
+}
+
+/* The page's main action opens the list's row, beside the search: where the eye is (not far off in
+   the head of the page) */
+.filters > #newBtn {
+  flex: none;
+}
+
+.filter {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.filter-wide {
+  flex: 1 1 240px;
+  color: var(--ink-3);
+}
+
+.filter-wide input {
+  width: 100%;
+}
+
+.field-label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+#caseSel {
+  max-width: 340px;
+}
+
+.note-list:empty {
+  display: none;
+}
+
+[hidden] {
+  display: none !important;
+}

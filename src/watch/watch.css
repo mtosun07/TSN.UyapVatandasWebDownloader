@@ -1,0 +1,441 @@
+/* Dava takibi: frame, header, summary strip and tabs in ui/shell.css. */
+
+.card {
+  margin-bottom: var(--s5);
+  padding: var(--s4) var(--s5) var(--s5);
+  border: 1px solid var(--line);
+  border-radius: var(--r-tab);
+  background: var(--paper);
+}
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  margin-bottom: var(--s3);
+}
+
+.card-title {
+  margin: 0 0 var(--s3);
+  font: 600 var(--fs-lg)/1.3 var(--font-heading);
+}
+
+.card-head .card-title {
+  margin: 0;
+}
+
+.text {
+  margin: 0 0 var(--s3);
+  max-width: 75ch;
+}
+
+ul.text {
+  padding-left: var(--s5);
+}
+
+.muted {
+  color: var(--ink-3);
+}
+
+.small {
+  font-size: var(--fs-sm);
+}
+
+.summary-line {
+  margin: var(--s2) 0;
+  font-weight: 600;
+}
+
+.status {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.status[data-tone="busy"] { color: var(--stamp); }
+.status[data-tone="ok"] { color: var(--ok); }
+.status[data-tone="warn"] { color: var(--warn-ink); }
+.status[data-tone="error"] { color: var(--error); }
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin: var(--s4) 0;
+}
+
+.field {
+  display: inline-flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin-bottom: var(--s3);
+}
+
+.field-label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.watch-list {
+  margin: 0 0 var(--s4);
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+}
+
+.watch-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+  padding: var(--s2) var(--s3);
+}
+
+.watch-list .watch-new {
+  color: var(--stamp-ink);
+  font-weight: 600;
+}
+
+.watch-list > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.watch-no {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* The yargı türü before the name: the case is told by both */
+.watch-kind {
+  margin-right: var(--s2);
+  vertical-align: 1px;
+}
+
+.watch-new {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.watch-detail {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.watch-detail[data-tone="error"] {
+  color: var(--error);
+}
+
+.watch-detail[data-tone="warn"] {
+  color: var(--warn-ink);
+}
+
+.every {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.every-days {
+  width: 5em;
+}
+
+.every-time {
+  width: 7.5em;
+}
+
+.types {
+  border: 0;
+  margin: 0 0 var(--s3);
+  padding: 0;
+}
+
+.types-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+}
+
+.types-list .check {
+  margin: 0;
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2);
+  margin: 0 0 var(--s3);
+  font-size: var(--fs-sm);
+}
+
+.watch-item .check {
+  margin: 0;
+}
+
+/* The browser's own margins of a box (3px above and below) would move it off the line of its text. */
+.check input {
+  flex: none;
+  margin: 2px 0 0;
+}
+
+/* One look for every choice of the page: the selects and fields line up */
+.control,
+.every select,
+.every-days,
+.every-time {
+  font: inherit;
+  font-size: var(--fs-sm);
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  color: inherit;
+}
+
+/* A label and its choice on one line; every row of a card keeps the same label width */
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(200px, 300px) 1fr;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  margin-bottom: var(--s3);
+}
+
+.setting-row .check {
+  margin: 0;
+  align-items: center;
+}
+
+.setting-row .check input {
+  margin: 0;
+}
+
+.setting-row > .control,
+.setting-row > .every {
+  justify-self: start;
+}
+
+.sub-card {
+  margin: var(--s4) 0 0;
+  padding: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  min-width: 0;
+}
+
+.sub-title {
+  margin: 0 0 var(--s3);
+  padding: 0 var(--s1);
+  font-size: var(--fs-md);
+  font-weight: 700;
+}
+
+section.sub-card .sub-title {
+  padding: 0;
+}
+
+/* The rows of the list of cases: a table to filter and sort */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s3);
+  margin-bottom: var(--s2);
+}
+
+.filter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.filter-wide {
+  flex: 1 1 220px;
+}
+
+.filter-wide .control {
+  width: 100%;
+}
+
+.table-wrap {
+  max-height: 480px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+}
+
+.rows-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.rows-table th,
+.rows-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.rows-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--shelf);
+  white-space: nowrap;
+}
+
+.rows-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.rows-table tbody tr:hover {
+  background: var(--stamp-soft);
+}
+
+.rows-table .pick {
+  width: 28px;
+}
+
+.rows-table td.num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rows-table td[data-closed="true"] {
+  color: var(--ink-3);
+}
+
+.sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 700;
+  color: inherit;
+  cursor: pointer;
+}
+
+.sort::after {
+  content: "";
+  margin-left: 4px;
+  color: var(--ink-3);
+}
+
+th[aria-sort="ascending"] .sort::after { content: "▲"; }
+th[aria-sort="descending"] .sort::after { content: "▼"; }
+
+.sort:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The notes of the case under its name */
+.watch-case .case-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 2px 0 0 -6px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* The result of a hiding work: one line per case */
+#hideStatus { white-space: pre-line; }
+
+/* Notices above the cards stand apart from them */
+.main > .notice {
+  margin-bottom: var(--s4);
+}
+
+.tabs .n:empty {
+  display: none;
+}
+
+/* The watched cases: one row each */
+.watch-table {
+  font-size: var(--fs-sm);
+}
+
+.watch-table .num-col {
+  width: 36px;
+}
+
+.watch-table td {
+  vertical-align: top;
+}
+
+.watch-table .watch-case {
+  min-width: 120px;
+}
+
+.watch-table .watch-state {
+  min-width: 160px;
+  max-width: 420px;
+}
+
+.watch-table .watch-state .watch-detail {
+  display: block;
+}
+
+.watch-table .watch-state .watch-detail + .watch-detail {
+  margin-top: 2px;
+}
+
+.watch-table .every-pair {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+}
+
+.watch-table .links {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s1);
+}
+
+.watch-table tbody tr.watch-item[data-current="true"] td {
+  background: var(--stamp-soft);
+}
+
+.watch-table th.row-actions {
+  position: relative;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Defter: cards are ruled, not boxed */
+:root[data-design="defter"] .card {
+  border-width: 1px 0 0;
+  border-color: var(--ink);
+  border-radius: 0;
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+:root[data-design="defter"] .table-wrap,
+:root[data-design="defter"] .sub-card {
+  border-radius: 0;
+}

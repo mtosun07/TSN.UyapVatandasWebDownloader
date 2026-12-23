@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: Birleşik PDF</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="merge.css">
+</head>
+<body>
+  <main class="task task-narrow">
+    <p class="topline">
+      <img src="../../icons/icon32.png" alt="" width="20" height="20">
+      <span>Kâtip</span>
+    </p>
+    <header class="page-head">
+      <div>
+        <h1>Dava dosyasının birleşik PDF’i</h1>
+        <p class="lead">
+          Dava klasöründeki evraklar tarih sırasıyla, her evrak ekleriyle birlikte tek bir PDF’te
+          birleştirilir; kapak ve yer imleri eklenir. PDF bu bilgisayarda oluşturulur;
+          klasördeki özgün dosyalar değiştirilmez.
+        </p>
+        <div class="case-chip">
+          <span class="case-chip-tab">Dava klasörü</span>
+          <span class="case-chip-body" id="caseName">Okunuyor</span>
+        </div>
+      </div>
+    </header>
+
+    <p id="queueNote" class="notice" data-tone="info" hidden>Bu sayfa dava kuyruğu için açıldı: birleşik PDF kendiliğinden oluşturulur, bitince sayfa kapanır ve kuyruk sıradaki davayla sürer.</p>
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+
+    <section class="panel" aria-labelledby="sourceTitle">
+      <div class="panel-head"><h2 id="sourceTitle">Klasör</h2></div>
+      <div class="panel-body">
+        <p id="sourceText" class="text">Hazırlanıyor…</p>
+        <p id="sourceWarn" class="notice" data-tone="warn" hidden></p>
+        <div class="btn-row">
+          <button id="pickBtn" class="btn btn-primary" type="button" hidden><i data-i="klasor"></i>Dava klasörünü seç</button>
+          <button id="grantBtn" class="btn btn-primary" type="button" hidden>Klasöre erişim izni ver</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="optionsCard" aria-labelledby="optionsTitle" hidden>
+      <div class="panel-head">
+        <h2 id="optionsTitle">Ayarlar</h2>
+        <span class="muted small">Yalnızca bu birleşik PDF için; varsayılanlar Ayarlar sayfasının Dönüştürme bölümündedir.</span>
+      </div>
+      <div class="panel-body">
+      <div class="settings">
+        <label class="check"><input id="coverDetailsCheckbox" type="checkbox"><span>Kapakta taraf ve dosya ayrıntı bilgileri</span></label>
+        <label class="check"><input id="keepTogetherCheckbox" type="checkbox"><span>Ana evrak ekleriyle aynı bölümde kalsın</span></label>
+        <div>
+          <span class="field-label">PDF’e çevrilecek dosya türleri</span>
+          <div class="settings" id="pdfKindsList"></div>
+          <div class="radio-row sub-row" id="tableModeRow">
+            <label><input type="radio" name="tableMode" value="fit"><span>Sayfaya sığdır</span></label>
+            <label><input type="radio" name="tableMode" value="actual"><span>Gerçek boyut</span></label>
+          </div>
+          <p class="text muted small">İşareti kaldırılan türdeki dosyalar PDF’e çevrilmez, yerlerine bilgi sayfası konur; işaretsiz arşivler açılmaz. Word, OpenDocument, PowerPoint, XLSB, RTF, e-posta, HEIC/HEIF, SVG, RAR ve 7-Zip dosyaları hiçbir durumda PDF’e çevrilmez.</p>
+        </div>
+        <div>
+          <span class="field-label">Arşivlerin içeriği klasöre ayrı dosya olarak çıkarılsın</span>
+          <div class="radio-row">
+            <label><input type="radio" name="extractArchives" value="off"><span>Hayır</span></label>
+            <label><input type="radio" name="extractArchives" value="unmerged"><span>Yalnızca PDF’e eklenemeyenler</span></label>
+            <label><input type="radio" name="extractArchives" value="all"><span>Tümü</span></label>
+          </div>
+        </div>
+        <div>
+          <span class="field-label">Tekrarlanan evraklar (aynı evrak numarası ya da aynı içerik)</span>
+          <div class="radio-row">
+            <label><input type="radio" name="duplicates" value="first"><span>Bir kez, ilk geçtiği yerde</span></label>
+            <label><input type="radio" name="duplicates" value="last"><span>Bir kez, son geçtiği yerde</span></label>
+            <label><input type="radio" name="duplicates" value="all"><span>Her geçtiği yerde</span></label>
+          </div>
+        </div>
+        <label class="check"><input id="insertNewCheckbox" type="checkbox"><span>Yeni evrakları var olan dava birleşiğine tarih sırasına göre ekle</span></label>
+        <label class="check"><input id="repeatNotesCheckbox" type="checkbox"><span>Atlanan yinelemeler için yer imi notu yaz</span></label>
+        <label class="check"><input id="includeDataFilesCheckbox" type="checkbox"><span>Veri, imza ve paket dosyalarını da PDF’e al (XML, JSON, kayıt dosyası .log, e-Yazışma paketi .eyp, e-imza .p7s/.sgn/.imz/.sig, sertifika .cer/.crt, zaman damgası .tsr, paket yapı dosyaları .rels/.psmdcp)</span></label>
+        <div class="field-pair">
+          <label><span class="field-label">En büyük bölüm (MB)</span><input id="maxPartMBInput" type="number" min="1" max="600" step="1" placeholder="otomatik" inputmode="numeric"></label>
+          <label><span class="field-label">En çok sayfa</span><input id="maxPartPagesInput" type="number" min="1" max="10000" step="1" placeholder="otomatik" inputmode="numeric"></label>
+        </div>
+        <p class="text muted small">Bir bölüm en çok 600 MB ve 10 000 sayfa olabilir; daha büyük dava dosyaları bölümlere ayrılır (“-1”, “-2” …).</p>
+      </div>
+      </div>
+      <div class="panel-body run-block">
+      <h3 class="sub-title">Kayıt yeri</h3>
+      <p id="targetText" class="text"></p>
+      <p id="heldText" class="text small" hidden></p>
+      <p id="insertText" class="text" aria-live="polite" hidden></p>
+      <p id="goneText" class="notice" data-tone="warn" hidden></p>
+      <div class="folds" id="leaveOutBox" hidden>
+        <details id="leaveOutDetails">
+          <summary>Birleşik PDF’ten çıkarılacak evrakları seç <span class="figure" id="leaveOutCount">0</span></summary>
+          <p class="text small">İşaretlenen evraklar yeniden oluşturulan birleşik PDF’e alınmaz. Klasörde özgünü bulunmayan bir evrakın sayfaları yalnızca birleşik PDF’tedir; çıkarılırsa geri getirilemez. Klasördeki dosyalara dokunulmaz.</p>
+          <div class="settings" id="leaveOutList"></div>
+        </details>
+      </div>
+      <div class="btn-row">
+        <button id="startBtn" class="btn btn-primary" type="button">Birleşik PDF oluştur</button>
+        <button id="stopBtn" class="btn btn-secondary" type="button" hidden>Durdur</button>
+      </div>
+      <div id="progressBox" class="progress" hidden>
+        <div class="meter" role="progressbar" aria-labelledby="progressText" aria-valuemin="0" aria-valuemax="100" id="meter">
+          <div class="meter-fill" id="meterFill"></div>
+        </div>
+        <p id="progressText" class="text small"></p>
+      </div>
+      <p id="statusText" class="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section class="panel" id="resultCard" aria-labelledby="resultTitle" hidden>
+      <div class="panel-head"><h2 id="resultTitle">Sonuç</h2></div>
+      <div class="panel-body">
+      <div class="result-block" id="partsBlock" hidden>
+        <h3>Birleşik PDF</h3>
+        <ul class="result-list" id="partsList"></ul>
+      </div>
+      <div class="result-block" id="goneBlock" hidden>
+        <h3>Portalın evrak listesinde artık bulunmayan evraklar</h3>
+        <p class="text small">Bu evraklar portalın evrak listesinde bulunamadı. Önceki birleşik PDF’teki sayfaları, tarih sırasındaki yerlerinde korundu.</p>
+        <ul class="result-list" id="goneList"></ul>
+      </div>
+      <div class="result-block" id="approvalsBlock" hidden>
+        <h3>Otomatik işleme sınırlarını aşan arşivler</h3>
+        <p class="text small">Bu arşivler (dosya sayısı, boyut ya da iç içelik sınırı nedeniyle) birleşik PDF’te yalnızca bilgi sayfasıyla yer aldı. İşlenmeleri uzun sürebilir ve çok bellek kullanabilir.</p>
+        <ul class="result-list" id="approvalsList"></ul>
+        <div class="btn-row">
+          <button id="approveBtn" class="btn btn-secondary" type="button">Yine de işle</button>
+        </div>
+      </div>
+      <div class="result-block" id="unmergedBlock" hidden>
+        <h3>PDF’e eklenemeyen ya da eksik giren içerikler</h3>
+        <ul class="result-list" id="unmergedList"></ul>
+      </div>
+      <div class="result-block" id="missingBlock" hidden>
+        <h3>Klasörde bulunamayan evraklar</h3>
+        <ul class="result-list" id="missingList"></ul>
+      </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="leaveOutDialog" class="dialog" aria-labelledby="leaveOutTitle">
+    <h2 id="leaveOutTitle" class="dialog-title">Evraklar birleşik PDF’ten çıkarılacak</h2>
+    <p id="leaveOutText"></p>
+    <ul id="leaveOutNames" class="result-list"></ul>
+    <div class="btn-row">
+      <button id="leaveOutCancelBtn" class="btn btn-secondary" type="button">Vazgeç</button>
+      <button id="leaveOutOkBtn" class="btn btn-primary" type="button">Çıkar ve oluştur</button>
+    </div>
+  </dialog>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/naming.js"></script>
+  <script src="../shared/file-type.js"></script>
+  <script src="../shared/generated-files.js"></script>
+  <script src="../shared/folder-sync.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/held-originals.js"></script>
+  <script src="../writer/safe-write.js"></script>
+  <script src="../shared/case-index.js"></script>
+  <script src="../writer/postprocess.js"></script>
+  <script src="../writer/case-index-steps.js"></script>
+  <script src="../../vendor/pdf-lib/pdf-lib.min.js"></script>
+  <script src="../../vendor/sheetjs/xlsx.full.min.js"></script>
+  <script src="../shared/zip-reader.js"></script>
+  <script src="../shared/archive-reader.js"></script>
+  <script src="../shared/udf-parser.js"></script>
+  <script src="../shared/ttf.js"></script>
+  <script src="../shared/qr.js"></script>
+  <script src="../writer/udf-pdf.js"></script>
+  <script src="../writer/ccitt.js"></script>
+  <script src="../writer/tiff-pdf.js"></script>
+  <script src="../writer/doc-convert.js"></script>
+  <script src="../writer/convert-pdf.js"></script>
+  <script src="../writer/pdf-merge.js"></script>
+  <script src="../writer/merged-map.js"></script>
+  <script src="../writer/merged-pdf.js"></script>
+  <script src="../writer/udf-pdf-step.js"></script>
+  <script src="../writer/merged-pdf-steps.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="merge.js"></script>
+</body>
+</html>

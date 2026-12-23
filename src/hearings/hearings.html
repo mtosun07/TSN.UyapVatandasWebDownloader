@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: duruşmalar</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="../ui/settings-form.css">
+  <link rel="stylesheet" href="hearings.css">
+</head>
+<body data-page="hearings">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main">
+    <header class="page-head">
+      <div>
+        <h1>Duruşmalar</h1>
+      <p class="lead">
+        Duruşmalar, UYAP Vatandaş Portal’ın Duruşma Sorgulama sayfasından, açık UYAP sekmesi üzerinden okunur.
+        Portal bir sorguda en çok 30 günü gösterdiği için dönem, 30 günlük ardışık sorgulara bölünür. Bulunan
+        duruşmalar süzülüp seçildikten sonra takvim dosyası, e-tablo, CSV ya da metin olarak kaydedilebilir.
+      </p>
+      </div>
+    </header>
+
+    <p id="globalError" class="notice" data-tone="error" role="alert" hidden></p>
+    <!-- “Takvime ekle” of a row on the portal: that hearing's calendar file -->
+    <div id="portalHearing" class="notice" data-tone="info" role="status" hidden>
+      <span id="portalHearingText"></span>
+      <button id="portalHearingBtn" class="btn btn-secondary btn-sm" type="button" hidden>Takvim dosyasını kaydet</button>
+    </div>
+
+    <!-- What is asked for -->
+    <section id="queryBlock" class="panel" aria-labelledby="queryTitle">
+      <div class="panel-head">
+        <h2 id="queryTitle">Sorgu</h2>
+      </div>
+      <div class="panel-body">
+      <div class="query-grid">
+        <fieldset class="query-box">
+          <legend>Gelecek duruşmalar</legend>
+          <div class="field-row">
+            <label class="field">
+              <span class="field-label">Bugünden itibaren</span>
+              <input type="number" id="aheadAmount" min="1" max="730" step="1" inputmode="numeric">
+            </label>
+            <label class="field">
+              <span class="field-label">Süre</span>
+              <select id="aheadUnit">
+                <option value="day">gün</option>
+                <option value="week">hafta</option>
+                <option value="month">ay</option>
+                <option value="year">yıl</option>
+              </select>
+            </label>
+          </div>
+          <p id="aheadText" class="plan-text" aria-live="polite"></p>
+          <button id="aheadBtn" class="btn btn-primary" type="button"><i data-i="takvim"></i>Gelecek duruşmaları getir</button>
+        </fieldset>
+
+        <fieldset class="query-box">
+          <legend>Tarih aralığıyla (geçmiş duruşmalar da)</legend>
+          <div class="field-row">
+            <label class="field">
+              <span class="field-label">Başlangıç</span>
+              <input type="date" id="fromDay">
+            </label>
+            <label class="field">
+              <span class="field-label">Bitiş</span>
+              <input type="date" id="toDay">
+            </label>
+          </div>
+          <p id="rangeText" class="plan-text" aria-live="polite"></p>
+          <button id="rangeBtn" class="btn btn-secondary" type="button">Bu aralıktaki duruşmaları getir</button>
+        </fieldset>
+      </div>
+      <p id="limitsText" class="muted small"></p>
+      </div>
+    </section>
+
+    <!-- The queries under way, or the last ones -->
+    <section id="runBlock" class="panel" aria-labelledby="runTitle" hidden>
+      <div class="panel-head">
+        <h2 id="runTitle">Sorgu durumu</h2>
+        <p id="runStatus" class="status" data-tone="neutral" role="status"></p>
+      </div>
+      <div class="panel-body">
+      <div class="meter" role="progressbar" id="runMeter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Tamamlanan sorgular">
+        <div class="meter-fill" id="runFill"></div>
+      </div>
+      <p id="runNow" class="now" aria-live="polite"></p>
+      <p id="runNotes" class="notice" data-tone="warn" hidden></p>
+      <div class="button-row">
+        <button id="stopBtn" class="btn btn-quiet btn-danger-text" type="button" hidden>Sorguyu durdur</button>
+      </div>
+      <p id="runHint" class="muted small" hidden>
+        Sorgular sürerken UYAP sekmesinde işlem yapılmamalıdır. Sorguyu bu sayfa yürütür: sayfa
+        kapatılırsa sorgu durur, o ana kadar bulunanlar da kaybolur.
+      </p>
+      </div>
+    </section>
+
+    <!-- What was found -->
+    <section id="resultBlock" class="panel" aria-labelledby="resultTitle" hidden>
+      <div class="panel-head">
+        <h2 id="resultTitle">Bulunan duruşmalar</h2>
+        <p id="resultSummary" class="summary-line" role="status"></p>
+      </div>
+      <div class="panel-body result-tools">
+
+      <form class="filters" id="filters" role="search" aria-label="Süzgeç">
+        <label class="field grow">
+          <span class="field-label">Ara</span>
+          <input type="search" id="q" placeholder="Birim, dosya no…" autocomplete="off">
+        </label>
+        <label class="check">
+          <input type="checkbox" id="fUpcoming">
+          <span>Yalnızca gelecek tarihli duruşmalar</span>
+        </label>
+      </form>
+      <fieldset class="results-box">
+        <legend>Sonuç</legend>
+        <div id="fResults" class="result-checks"></div>
+      </fieldset>
+
+      <div class="bulk">
+        <span id="shownText" class="muted" role="status"></span>
+        <span class="bulk-actions">
+          <button type="button" class="link" id="selectShown">Görünenlerin tümünü seç</button>
+          <button type="button" class="link" id="unselectShown">Görünenlerin seçimini kaldır</button>
+        </span>
+      </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table hearing-table" id="hearingTable">
+          <thead>
+            <tr>
+              <th scope="col" class="col-check"><span class="sr-only">Kaydedilecek</span></th>
+              <th scope="col">Tarih</th>
+              <th scope="col">Saat</th>
+              <th scope="col">Birim</th>
+              <th scope="col">Dosya No</th>
+              <th scope="col">Dosya Türü</th>
+              <th scope="col">İşlem</th>
+              <th scope="col">Sonuç</th>
+            </tr>
+          </thead>
+          <tbody id="hearingRows"></tbody>
+        </table>
+      </div>
+      <p id="emptyText" class="muted empty-line" hidden></p>
+    </section>
+
+    <!-- How the chosen hearings are saved -->
+    <section id="saveBlock" class="panel" aria-labelledby="saveTitle" hidden>
+      <div class="panel-head">
+        <h2 id="saveTitle">Kaydetme</h2>
+      </div>
+      <div class="panel-body">
+      <fieldset class="formats">
+        <legend class="field-label">Dosya türleri</legend>
+        <label class="check"><input type="checkbox" name="format" value="ics"><span><strong>Takvim (.ics)</strong> — Google Takvim, Outlook ve telefon takvimlerine aktarılabilir</span></label>
+        <label class="check"><input type="checkbox" name="format" value="xlsx"><span><strong>E-tablo (.xlsx)</strong> — biçimlendirilmiş tablo; başlık satırı sabit, süzgeçli</span></label>
+        <label class="check"><input type="checkbox" name="format" value="csv"><span><strong>CSV</strong> — başka programlara aktarmak için</span></label>
+        <label class="check"><input type="checkbox" name="format" value="txt"><span><strong>Metin (.txt)</strong> — günlere göre okunur liste</span></label>
+      </fieldset>
+      <label class="check">
+        <input type="checkbox" id="reminder">
+        <span>Takvimde duruşmadan bir gün önce hatırlatma</span>
+      </label>
+      <p class="muted small">
+        UYAP duruşmanın bitiş saatini göstermediği için takvimde her duruşma bir saat olarak yer alır. Her duruşmanın
+        değişmeyen bir kimliği vardır; bunu tanıyan takvimler yeniden içe aktarmada kopya oluşturmaz, ancak Outlook (masaüstü)
+        gibi bazıları aynı duruşmayı ikinci kez ekler: yeniden aktarmadan önce eskileri silinmelidir.
+      </p>
+      <p id="whereText" class="text"></p>
+      <p id="savedText" class="notice" data-tone="info" role="status" hidden></p>
+      </div>
+    </section>
+
+    <footer class="bar" id="bar" hidden>
+      <span id="selectedText" class="bar-text" role="status"></span>
+      <button id="saveBtn" class="btn btn-primary" type="button" disabled>Seçilenleri kaydet</button>
+    </footer>
+  </main>
+  </div>
+
+  <dialog id="confirmDialog" class="confirm" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle" class="confirm-title">Duruşmalar UYAP’tan sorgulanacak</h2>
+    <p id="confirmText"></p>
+    <p>
+      Bu sorgular, ekranda elle yapılacak sorgularla aynıdır ve portala sizin adınıza gönderilir; portalın
+      kullanım koşullarına uygun kullanım sizin sorumluluğunuzdadır.
+    </p>
+    <p>
+      Sorgular sürerken UYAP sekmesinde başka işlem yapılmamalıdır. İşlem istendiği an durdurulabilir; o ana
+      kadar bulunan duruşmalar korunur. Sonuçlar bilgisayarınızdan dışarı gönderilmez.
+    </p>
+    <div class="button-row end">
+      <button id="cancelBtn" class="btn btn-quiet" type="button">Vazgeç</button>
+      <button id="confirmBtn" class="btn btn-primary" type="button">Sorgula</button>
+    </div>
+  </dialog>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/naming.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/zip-writer.js"></script>
+  <script src="../shared/xlsx-writer.js"></script>
+  <script src="../shared/hearings.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="hearings.js"></script>
+</body>
+</html>

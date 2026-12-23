@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="case-tab.css">
+</head>
+<!--
+  The Notlar and Hatırlatıcılar tabs Kâtip adds to the case window of the portal: a page of the
+  extension in a frame, so the portal's scripts cannot read what it shows. The case is the one open in
+  the UYAP tab the frame is in, asked of that tab; nothing of it is in the address.
+-->
+<body class="case-tab">
+  <main class="ct">
+    <header class="ct-head">
+      <p class="ct-title"><span id="tabName">Notlar</span> <span id="tabCount" class="badge">0</span></p>
+      <div class="toolbar">
+        <button id="addBtn" class="btn btn-primary btn-sm" type="button" disabled>Not ekle</button>
+        <button id="pageBtn" class="btn btn-quiet btn-sm" type="button">Sayfada aç</button>
+      </div>
+    </header>
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+    <p id="waitBox" class="muted ct-wait" role="status">Dava dosyası bekleniyor…</p>
+    <p id="emptyBox" class="muted ct-empty" hidden></p>
+    <div id="list" class="note-list ct-list"></div>
+    <p id="endedBox" class="muted ct-ended" hidden></p>
+  </main>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/signature.js"></script>
+  <script src="../shared/notes.js"></script>
+  <script src="../shared/reminders.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="../ui/notes-ui.js"></script>
+  <script src="../ui/reminders-ui.js"></script>
+  <script src="case-tab.js"></script>
+</body>
+</html>

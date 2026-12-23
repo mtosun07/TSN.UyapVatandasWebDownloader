@@ -1,0 +1,467 @@
+/* Açık dava: frame, header and summary strip in ui/shell.css. */
+.main.page {
+  max-width: 1180px;
+  padding-bottom: 0;
+}
+
+/* The open case, as on the popup: a white card under a manila band (dark: the manila folder) */
+.case-head {
+  margin: 0 0 var(--s4);
+  padding: 12px 18px 14px;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--manila-band);
+  border-radius: var(--r-tab);
+  background: var(--paper);
+}
+
+:root[data-mode="dark"] .case-head {
+  border-color: var(--manila-edge);
+  border-top-color: var(--manila-band);
+  background: var(--manila);
+  color: var(--manila-ink);
+}
+
+.case-head p {
+  margin: 0;
+}
+
+.case-kind span {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--manila-tag);
+  color: var(--manila-tag-ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.case-no {
+  margin-top: 6px !important;
+  font: 600 var(--fs-2xl)/1.1 var(--font-figure);
+  font-stretch: 87.5%;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.case-court {
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.case-title-line {
+  display: none;
+}
+
+:root[data-design="defter"] .case-head {
+  padding: 12px 0 14px;
+  border: 0;
+  border-top: 1px solid var(--ink);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+}
+
+:root[data-design="defter"] .case-kind span {
+  padding: 0;
+  background: transparent;
+  color: var(--stamp-ink);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+:root[data-design="defter"] .case-no {
+  font-family: var(--font-heading);
+  font-size: 34px;
+  font-stretch: normal;
+}
+
+.ask {
+  margin-bottom: var(--s4);
+}
+
+.empty-state {
+  margin-bottom: var(--s4);
+}
+
+.notice {
+  margin-bottom: var(--s4);
+}
+
+.muted {
+  color: var(--ink-3);
+}
+
+.small {
+  font-size: var(--fs-sm);
+}
+
+.loading {
+  padding: var(--s5);
+  border: 1px solid var(--line);
+  border-radius: var(--r-tab);
+  background: var(--paper);
+}
+
+.status-line,
+.summary-line {
+  margin: 0 0 var(--s2);
+  font-weight: 600;
+}
+
+.actions-inline {
+  display: flex;
+  gap: var(--s3);
+  margin-top: var(--s3);
+}
+
+/* Filters */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s3) var(--s4);
+  margin: var(--s4) 0 var(--s2);
+  padding: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-tab);
+  background: var(--paper);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.field.grow {
+  flex: 1 1 220px;
+}
+
+.field-label {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.filters input[type="search"],
+.filters input[type="date"] {
+  min-height: var(--target);
+  padding: 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--target);
+  cursor: pointer;
+}
+
+.types {
+  flex-basis: 100%;
+}
+
+.types summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.types-actions {
+  display: flex;
+  gap: var(--s4);
+  margin: var(--s2) 0;
+}
+
+.types-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 0 var(--s4);
+  max-height: 280px;
+  overflow: auto;
+}
+
+.types-list .check {
+  min-height: 30px;
+}
+
+.bulk {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s2) var(--s4);
+  margin: var(--s4) 0 var(--s2);
+}
+
+.bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s4);
+}
+
+/* The tree: folder › main document › attachments */
+.tree {
+  border: 1px solid var(--line);
+  border-radius: var(--r-tab);
+  background: var(--paper);
+}
+
+.group + .group {
+  border-top: 1px solid var(--line);
+}
+
+.group > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s4);
+  background: var(--shelf);
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+}
+
+.group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.group > summary::before {
+  content: "\25B8";
+  color: var(--ink-3);
+}
+
+.group[open] > summary::before {
+  content: "\25BE";
+}
+
+.group-name {
+  flex: 1;
+}
+
+.group-count {
+  font-weight: 400;
+  font-size: var(--fs-sm);
+}
+
+.row {
+  border-top: 1px solid var(--line);
+}
+
+.doc {
+  display: grid;
+  grid-template-columns: auto 88px 1fr auto;
+  align-items: start;
+  gap: var(--s3);
+  padding: var(--s2) var(--s4);
+  cursor: pointer;
+}
+
+.doc:hover {
+  background: var(--stamp-soft);
+}
+
+.doc input {
+  margin-top: 3px;
+}
+
+.doc.att {
+  padding-left: calc(var(--s4) + 28px);
+  font-size: var(--fs-md);
+}
+
+.doc-date {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.doc-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.doc-name {
+  overflow-wrap: anywhere;
+}
+
+.doc.main .doc-name {
+  font-weight: 600;
+}
+
+.doc-meta {
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+.doc-badges {
+  display: flex;
+  gap: var(--s1);
+}
+
+.badge {
+  padding: 0 var(--s2);
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge[data-tone="new"] {
+  background: var(--stamp);
+  color: var(--on-stamp);
+}
+
+.badge[data-tone="done"] {
+  background: var(--shelf);
+  color: var(--ok);
+  border: 1px solid var(--line);
+}
+
+/* The sticky bar with the count and the start button */
+.bar {
+  position: sticky;
+  bottom: 0;
+  margin: var(--s5) -36px 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3) var(--s5);
+  padding: var(--s3) var(--s6);
+  border-top: 1px solid var(--line-strong);
+  background: var(--paper);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+}
+
+.bar-text {
+  font-weight: 600;
+}
+
+.bar-status {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  max-width: 48ch;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---------- Notes of the case ---------- */
+
+.notes-panel {
+  margin-bottom: var(--s4);
+}
+
+.notes-panel + .panel {
+  margin-top: 0;
+}
+
+.notes-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.notes-panel .notice {
+  margin-bottom: var(--s3);
+}
+
+.notes-sub {
+  margin: var(--s4) 0 var(--s2);
+  color: var(--ink-2);
+  font: 600 var(--fs-md)/1.3 var(--font-heading);
+}
+
+.notes-panel .panel-body > div:first-of-type .notes-sub,
+.notes-panel #notesEmpty + div .notes-sub {
+  margin-top: 0;
+}
+
+.doc-notes {
+  display: grid;
+  gap: var(--s4);
+}
+
+.doc-notes-group {
+  display: grid;
+  gap: var(--s2);
+}
+
+.doc-notes-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: var(--fs-sm);
+}
+
+.doc-notes-head .doc-ref {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.doc-notes-group:target,
+.doc-notes-group[data-flash="true"] {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+/* A document line: the check box line and its notes button */
+.doc-line {
+  display: flex;
+  align-items: flex-start;
+}
+
+.doc-line > .doc {
+  flex: 1;
+  min-width: 0;
+}
+
+.doc-line > .doc-note-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 5px var(--s3) 0 0;
+}
+
+/* ---------- Reminders of the case ---------- */
+
+.rem-panel {
+  margin-bottom: var(--s4);
+}
+
+.rem-panel + .panel {
+  margin-top: 0;
+}
+
+.rem-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.rem-panel .notice {
+  margin-bottom: var(--s3);
+}
+
+.rem-panel #remEmpty,
+.rem-panel #remEnded {
+  margin: 0;
+}
+
+.rem-panel #remList + #remEnded {
+  margin-top: var(--s3);
+}
+
+.doc-rem-add[data-n]:not([data-n="0"]) {
+  color: var(--stamp-ink);
+}

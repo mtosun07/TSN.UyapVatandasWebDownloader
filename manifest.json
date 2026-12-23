@@ -3,8 +3,8 @@
   "name": "__MSG_extName__",
   "short_name": "__MSG_extShortName__",
   "description": "__MSG_extDescription__",
-  "version": "1.1.0",
-  "version_name": "1.1",
+  "version": "2.0.0",
+  "version_name": "2.0",
   "default_locale": "tr",
   "minimum_chrome_version": "110",
   "author": "Mustafa Tosun",
@@ -29,10 +29,15 @@
     "service_worker": "src/background/service-worker.js"
   },
   "permissions": [
+    "alarms",
     "downloads",
     "storage",
     "scripting",
     "offscreen"
+  ],
+  "optional_permissions": [
+    "notifications",
+    "background"
   ],
   "host_permissions": [
     "https://vatandas.uyap.gov.tr/*"
@@ -43,14 +48,54 @@
         "https://vatandas.uyap.gov.tr/*"
       ],
       "js": [
+        "src/portal/definitions.js",
         "src/shared/constants.js",
         "src/shared/naming.js",
+        "src/shared/refresh-record.js",
+        "src/shared/selection.js",
+        "src/shared/case-queue.js",
+        "src/shared/case-watch.js",
+        "src/shared/portal-additions.js",
+        "src/shared/file-type.js",
         "src/shared/signature.js",
-        "src/content/dom-adapter.js",
+        "src/portal/error-page.js",
+        "src/portal/dom.js",
+        "src/portal/loading.js",
+        "src/portal/case-window.js",
+        "src/portal/compat.js",
+        "src/portal/page-state.js",
+        "src/portal/bridge.js",
+        "src/portal/query.js",
+        "src/portal/case-list.js",
+        "src/portal/hiding.js",
+        "src/portal/navigation.js",
+        "src/portal/hearings.js",
+        "src/portal/document-tree.js",
+        "src/portal/save-document.js",
+        "src/portal/case-tabs.js",
+        "src/portal/additions.js",
+        "src/ui/card-colors.js",
         "src/content/overlay-pill.js",
+        "src/content/watch-notice.js",
+        "src/content/portal-items.js",
         "src/content/content-main.js"
       ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/case-tab/case-tab.html"
+      ],
+      "matches": [
+        "https://vatandas.uyap.gov.tr/*"
+      ]
+    }
+  ],
+  "sandbox": {
+    "pages": [
+      "src/index/frame.html"
+    ]
+  }
 }

@@ -5,37 +5,84 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Kâtip: kullanıcı sözleşmesi</title>
+  <script src="../ui/theme.js"></script>
   <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
   <link rel="stylesheet" href="agreement.css">
 </head>
 <body>
-  <main class="page">
-    <header class="masthead">
-      <p class="brand">
-        <img src="../../icons/icon32.png" alt="" width="20" height="20">
-        <span>Kâtip</span>
-      </p>
+  <main class="task task-narrow agreement-page">
+    <p class="topline">
+      <img src="../../icons/icon32.png" alt="" width="20" height="20">
+      <span>Kâtip</span>
+    </p>
+    <header class="page-head">
       <p id="introText" class="lead">
         Kâtip’i kullanmaya başlamadan önce aşağıdaki sözleşmenin tamamı okunmalı ve kabul edilmelidir.
-        Sözleşme kabul edilmeden eklenti hiçbir işlem yapmaz.
+        Sözleşme kabul edilmeden eklenti hiçbir işlem yapmaz: sayfaları açılmaz; hatırlatıcılar, bildirimler ve otomatik yedek bekler.
+        Onay bölümü sözleşme metninin sonundadır.
       </p>
     </header>
 
+    <p id="lockedNote" class="notice" data-tone="info" role="status" hidden>Açılmak istenen Kâtip sayfası sözleşme kabul edilmeden kullanılamaz. Sözleşme kabul edildikten sonra sayfa yeniden açılabilir.</p>
+
     <p id="loadError" class="notice" data-tone="error" role="alert" hidden></p>
 
-    <article id="agreementText" class="agreement" aria-live="polite">
+    <article id="agreementText" class="doc-sheet" aria-live="polite">
       <p class="muted">Sözleşme metni yükleniyor…</p>
     </article>
-  </main>
+    <!-- The end of the text: the consent can be ticked once it has been scrolled into view -->
+    <div id="agreementEnd" class="agreement-end" aria-hidden="true"></div>
 
-  <footer class="consent" id="consentBar" aria-label="Sözleşme onayı" hidden>
+  <!-- The consent, after the text (the whole window is for reading it) -->
+  <section class="consent" id="consentBar" aria-label="Sözleşme onayı" hidden>
     <div class="consent-inner">
       <div id="acceptBlock" hidden>
-        <label class="check">
-          <input id="consentCheckbox" type="checkbox">
-          <span>Sözleşmenin tamamını okudum, anladım ve kabul ediyorum.</span>
+        <!-- Asked with the agreement, neither choice made; the agreement is accepted only after a choice -->
+        <fieldset class="choices portal-choice" id="portalChoice" aria-describedby="portalChoiceNote">
+          <legend class="field-label">UYAP Vatandaş Portal’da Kâtip</legend>
+          <label class="choice">
+            <input type="radio" name="portalMode" value="add">
+            <span>
+              <span class="choice-title">Portala Kâtip özelliklerini ekle</span>
+              <span class="choice-text" id="portalAddText"></span>
+            </span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="portalMode" value="none">
+            <span>
+              <span class="choice-title choice-plain">Hiçbiri</span>
+              <span class="choice-text" id="portalNoneText"></span>
+            </span>
+          </label>
+          <p class="field-hint" id="portalChoiceNote"></p>
+        </fieldset>
+        <!-- Asked with the agreement, neither choice made, "Açık" in bold -->
+        <fieldset class="choices portal-choice" id="logChoice" aria-describedby="logChoiceNote">
+          <legend class="field-label">Etkinlik kaydı</legend>
+          <label class="choice">
+            <input type="radio" name="logMode" value="on">
+            <span>
+              <span class="choice-title">Açık</span>
+              <span class="choice-text">Kâtip’te yapılan işlemler (tıklamalar, ayar değişiklikleri, indirmeler, hatalar, otomatik işler) bu bilgisayarda şifreli olarak kaydedilir ve yalnızca Kâtip parolasıyla okunur. Evrak ve taraf adları, not ve hatırlatıcı metinleri yazılmaz.</span>
+            </span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="logMode" value="off">
+            <span>
+              <span class="choice-title choice-plain">Kapalı</span>
+              <span class="choice-text">Kayıt tutulmaz; sonradan Ayarlar › Gelişmiş’ten açılabilir.</span>
+            </span>
+          </label>
+          <p class="field-hint" id="logChoiceNote">Kaydın güvenliği, doğruluğu ve saklanması kullanıcının sorumluluğundadır. Kayıt yalnızca bu Chrome profilinde tutulur; istenirse bir klasöre de yazılır.</p>
+        </fieldset>
+        <p id="logUnsupported" class="notice" data-tone="warn" hidden></p>
+        <label class="check consent-check">
+          <input id="consentCheckbox" type="checkbox" disabled aria-describedby="readHint">
+          <span>Sözleşmenin ve <a href="../about/doc.html?f=LICENSE" target="_blank" rel="noopener">Kamu Yararı Bireysel Kullanım Lisansı 1.0</a>’ın tamamını okudum, anladım ve kabul ediyorum.</span>
         </label>
-        <div class="consent-actions">
+        <p id="readHint" class="field-hint read-hint">Onay kutusu, sözleşmenin sonuna inildiğinde etkinleşir.</p>
+        <div class="btn-row">
           <button id="acceptBtn" class="btn btn-primary" type="button" disabled>Kabul ediyorum</button>
           <button id="declineBtn" class="btn btn-quiet" type="button">Kabul etmiyorum</button>
         </div>
@@ -48,14 +95,40 @@
 
       <div id="acceptedBlock" hidden>
         <p id="acceptedText" class="accepted"></p>
-        <div class="consent-actions">
+        <div class="btn-row">
+          <button id="wantedBtn" class="btn btn-primary" type="button" hidden>Açılmak istenen sayfayı aç</button>
           <button id="closeBtn" class="btn btn-secondary" type="button">Kapat</button>
         </div>
       </div>
-    </div>
-  </footer>
 
+      <div class="update-box" id="updateBox">
+        <label class="update-pref">Güncellemeleri kendiliğinden denetle
+          <select id="updatePref" class="control"></select>
+        </label>
+        <button id="updateCheckBtn" class="link" type="button" disabled>Güncelliği şimdi denetle</button>
+        <p id="updateText" class="update-text" role="status"></p>
+        <p class="update-note">Denetimde yalnızca GitHub’daki herkese açık sürüm listesi okunur; dava, evrak ya da kişisel bilgi gönderilmez. Sözleşme kabul edilmeden hiçbir denetim yapılmaz. Kâtip kendini güncellemez; yeni sürüm yalnızca bildirilir.</p>
+      </div>
+    </div>
+  </section>
+  </main>
+
+  <!-- While the agreement is to be accepted: how much of it has been read; the consent is at its end -->
+  <div class="read-bar" id="readBar" role="status" hidden>
+    <div class="read-bar-inner">
+      <span id="readText">Okunan: %0. Onay bölümü sözleşme metninin sonundadır.</span>
+      <span class="read-meter" aria-hidden="true"><span id="readFill" class="read-fill"></span></span>
+    </div>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
   <script src="../shared/constants.js"></script>
+  <script src="../shared/portal-additions.js"></script>
+  <script src="../shared/activity-log.js"></script>
+  <script src="../shared/update-check.js"></script>
+  <script src="../ui/markdown.js"></script>
+  <script src="../ui/update-ui.js"></script>
+  <script src="../ui/shell.js"></script>
   <script src="agreement.js"></script>
 </body>
 </html>

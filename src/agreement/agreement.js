@@ -1,7 +1,7 @@
 (function initKatipAgreementPage() {
   'use strict';
 
-  const { STORAGE_KEYS, AGREEMENT_VERSION, isAgreementAccepted, readAgreementRecord } = globalThis.UyapDownloader;
+  const { STORAGE_KEYS, AGREEMENT_VERSION, LICENSE_NAME, isAgreementAccepted, readAgreementRecord, portalAdditions } = globalThis.UyapDownloader;
 
   const $ = (id) => document.getElementById(id);
   const els = {
@@ -17,134 +17,91 @@
     uninstallBtn: $('uninstallBtn'),
     acceptedBlock: $('acceptedBlock'),
     acceptedText: $('acceptedText'),
-    closeBtn: $('closeBtn')
+    closeBtn: $('closeBtn'),
+    portalChoice: $('portalChoice'),
+    agreementEnd: $('agreementEnd'),
+    readHint: $('readHint'),
+    readBar: $('readBar'),
+    readText: $('readText'),
+    readFill: $('readFill'),
+    lockedNote: $('lockedNote'),
+    wantedBtn: $('wantedBtn')
   };
 
-  /**
-   * Renders the subset of Markdown used in SOZLESME.md (headings, paragraphs, lists, quotes,
-   * rules, bold, inline code, links). Every piece of text is inserted with textContent; no HTML
-   * from the file is ever interpreted.
+  /*
+   * The page of Kâtip the gate (ui/agreement-gate.js) sent here, offered again once the agreement is
+   * accepted: only a page of this extension (src/<folder>/<name>.html with its query), never this one.
    */
-  function appendInline(parent, text) {
-    const pattern = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|<(https:\/\/[^>\s]+)>/g;
-    let last = 0;
-    let m;
-    while ((m = pattern.exec(text)) !== null) {
-      if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
-      if (m[1] !== undefined) {
-        const strong = document.createElement('strong');
-        appendInline(strong, m[1]);
-        parent.append(strong);
-      } else if (m[2] !== undefined) {
-        const code = document.createElement('code');
-        code.textContent = m[2];
-        parent.append(code);
-      } else if (m[3] !== undefined) {
-        parent.append(makeLink(m[3], m[4]));
-      } else if (m[5] !== undefined) {
-        parent.append(makeLink(m[5], m[5]));
-      }
-      last = pattern.lastIndex;
+  const params = new URLSearchParams(location.search);
+  const locked = params.get('kilit') === '1';
+  const wantedPath = (() => {
+    const p = String(params.get('sayfa') || '');
+    return /^src\/[a-z-]+\/[a-z-]+\.html(?:[?#][^\s]*)?$/.test(p) && !p.startsWith('src/agreement/') ? p : '';
+  })();
+  els.wantedBtn.addEventListener('click', () => location.assign(chrome.runtime.getURL(wantedPath)));
+
+  /*
+   * The agreement is read to its end before it can be accepted (as banks do): the consent box is off
+   * until the end of the text has come into view, measured on every scroll and resize (also in a tab
+   * in the background, where an IntersectionObserver may wait). Once reached it stays on. A thin bar
+   * at the bottom tells how much has been read; the consent itself is after the text.
+   */
+  let gating = false;
+  let readToEnd = false;
+
+  function checkRead() {
+    if (!gating || readToEnd) return;
+    const view = window.innerHeight || document.documentElement.clientHeight;
+    const text = els.agreementText.getBoundingClientRect();
+    const share = text.height > 0 ? Math.max(0, Math.min(1, (view - text.top) / text.height)) : 0;
+    const percent = Math.floor(share * 100);
+    els.readFill.style.width = `${percent}%`;
+    els.readText.textContent = `Okunan: %${percent}. Onay bölümü sözleşme metninin sonundadır.`;
+    if (els.agreementEnd.getBoundingClientRect().top > view) return;
+    readToEnd = true;
+    els.consentCheckbox.disabled = false;
+    els.readHint.hidden = true;
+    els.readBar.hidden = true;
+    syncAccept();
+  }
+  window.addEventListener('scroll', checkRead, { passive: true });
+  window.addEventListener('resize', checkRead);
+
+  /*
+   * The question of Kâtip's additions to the portal, asked with the agreement: neither choice is
+   * made beforehand; the agreement can be accepted once one is.
+   */
+  const portalRadios = () => Array.from(document.querySelectorAll('input[name="portalMode"]'));
+  const portalMode = () => (portalRadios().find((r) => r.checked) || {}).value || '';
+  $('portalAddText').textContent = portalAdditions.TEXTS.ADD_HINT;
+  $('portalNoneText').textContent = portalAdditions.TEXTS.NONE_HINT;
+  $('portalChoiceNote').textContent = portalAdditions.TEXTS.LATER;
+
+  /*
+   * The activity log's question, asked the same way: neither choice made, "Açık" in bold. In a
+   * Chrome without ML-KEM no log can be kept: the reason is told and nothing is asked.
+   */
+  const logRadios = () => Array.from(document.querySelectorAll('input[name="logMode"]'));
+  const logMode = () => (logRadios().find((r) => r.checked) || {}).value || '';
+  let logSupported = true;
+  const activityLog = globalThis.UyapDownloader.activityLog;
+  activityLog.supported().then((yes) => {
+    logSupported = yes;
+    if (!yes) {
+      $('logChoice').hidden = true;
+      $('logUnsupported').textContent = activityLog.TEXTS.UNSUPPORTED;
+      $('logUnsupported').hidden = false;
     }
-    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+    syncAccept();
+  });
+
+  function syncAccept() {
+    els.acceptBtn.disabled = !(readToEnd && els.consentCheckbox.checked && portalMode() && (logMode() || !logSupported));
   }
 
-  function makeLink(label, href) {
-    if (!/^https:\/\//i.test(href)) {
-      // Repository-relative links (GIZLILIK.md) are not part of the extension package.
-      const span = document.createElement('span');
-      span.textContent = label;
-      return span;
-    }
-    const a = document.createElement('a');
-    a.href = href;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.textContent = label;
-    return a;
-  }
-
-  function renderMarkdown(md, target) {
-    target.replaceChildren();
-    const lines = String(md).replace(/\r\n?/g, '\n').split('\n');
-    let paragraph = [];
-    let list = null;
-    let quote = null;
-
-    const flushParagraph = (host) => {
-      if (paragraph.length === 0) return;
-      const p = document.createElement('p');
-      paragraph.forEach((line, i) => {
-        if (i > 0) p.append(document.createElement('br'));
-        appendInline(p, line);
-      });
-      (host || target).append(p);
-      paragraph = [];
-    };
-    const closeList = () => {
-      list = null;
-    };
-    const closeQuote = () => {
-      if (quote) {
-        flushParagraph(quote);
-        quote = null;
-      }
-    };
-
-    for (const raw of lines) {
-      const line = raw.trimEnd();
-      if (line.startsWith('>')) {
-        flushParagraph();
-        closeList();
-        if (!quote) {
-          quote = document.createElement('blockquote');
-          target.append(quote);
-        }
-        const inner = line.replace(/^>\s?/, '');
-        if (inner) paragraph.push(inner);
-        else flushParagraph(quote);
-        continue;
-      }
-      closeQuote();
-
-      if (!line.trim()) {
-        flushParagraph();
-        closeList();
-        continue;
-      }
-      const heading = line.match(/^(#{1,3})\s+(.*)$/);
-      if (heading) {
-        flushParagraph();
-        closeList();
-        const h = document.createElement(heading[1].length === 1 ? 'h1' : 'h2');
-        appendInline(h, heading[2]);
-        target.append(h);
-        continue;
-      }
-      if (/^-{3,}$/.test(line.trim())) {
-        flushParagraph();
-        closeList();
-        target.append(document.createElement('hr'));
-        continue;
-      }
-      const item = line.match(/^\s*-\s+(.*)$/);
-      if (item) {
-        flushParagraph();
-        if (!list) {
-          list = document.createElement('ul');
-          target.append(list);
-        }
-        const li = document.createElement('li');
-        appendInline(li, item[1]);
-        list.append(li);
-        continue;
-      }
-      if (list) closeList();
-      paragraph.push(line.trim());
-    }
-    closeQuote();
-    flushParagraph();
-  }
+  // Documents the agreement links to, opened from the package (never from the network)
+  const resolveDoc = (href) => (/^(GIZLILIK\.md|LICENSE|UCUNCU-TARAF-LISANSLAR\.md|CHANGELOG\.md)$/.test(href) ? `../about/doc.html?f=${encodeURIComponent(href)}` : null);
+  const renderMarkdown = (md, target) => globalThis.UyapDownloader.renderMarkdown(md, target, { resolve: resolveDoc });
 
   function formatDate(ts) {
     try {
@@ -155,19 +112,36 @@
   }
 
   function showAccepted(record, justAccepted) {
+    gating = false;
+    els.readBar.hidden = true;
     els.acceptBlock.hidden = true;
     els.acceptedBlock.hidden = false;
     els.consentBar.hidden = false;
     els.acceptedText.textContent = justAccepted
-      ? 'Sözleşme kabul edildi. Kâtip kullanıma hazır: UYAP Vatandaş Portal’da dava dosyası açılıp araç çubuğundaki Kâtip simgesine basılabilir.'
-      : `Bu sözleşmenin ${AGREEMENT_VERSION} sürümü ${formatDate(record.acceptedAt)} tarihinde kabul edildi.`;
+      ? `Sözleşme kabul edildi. Kâtip kullanıma hazır: UYAP Vatandaş Portal’da dava dosyası açılıp araç çubuğundaki Kâtip simgesine basılabilir.${logMode() === 'on' ? ' Etkinlik kaydının okunabilmesi için Ayarlar › Gelişmiş’ten Kâtip parolası belirlenmelidir.' : ''}`
+      : `Bu sözleşmenin ${AGREEMENT_VERSION} sürümü${record.license ? ` ve ${record.license}` : ''} ${formatDate(record.acceptedAt)} tarihinde kabul edildi.`;
     els.introText.textContent = 'Kâtip kullanıcı sözleşmesinin güncel metni aşağıdadır.';
+    els.wantedBtn.hidden = !(locked && wantedPath);
+    if (locked && !justAccepted) {
+      // Sent here although the agreement was accepted: Kâtip's background did not answer the page
+      els.lockedNote.textContent = 'Sözleşme kabul edilmiş durumda; açılmak istenen sayfa, Kâtip’in arka plan hizmeti yanıt vermediği için açılamadı. Sayfa yeniden açılabilir; sorun sürerse eklenti chrome://extensions sayfasında yeniden yüklenmelidir.';
+      els.lockedNote.dataset.tone = 'warn';
+      els.lockedNote.hidden = false;
+    } else if (locked) {
+      els.lockedNote.hidden = true;
+    }
   }
 
   function showAcceptForm(previous) {
+    // Opened in place of another page of Kâtip (src/ui/agreement-gate.js)
+    els.lockedNote.hidden = !locked;
     els.acceptBlock.hidden = false;
     els.acceptedBlock.hidden = true;
     els.consentBar.hidden = false;
+    gating = true;
+    els.readBar.hidden = false;
+    // A text short enough for the window is read at once
+    checkRead();
     if (previous && previous.version && previous.version !== AGREEMENT_VERSION) {
       els.introText.textContent =
         `Kullanıcı sözleşmesi güncellendi (önceki onay: ${previous.version} sürümü). ` +
@@ -197,20 +171,31 @@
     }
   }
 
-  els.consentCheckbox.addEventListener('change', () => {
-    els.acceptBtn.disabled = !els.consentCheckbox.checked;
-  });
+  els.consentCheckbox.addEventListener('change', syncAccept);
+  for (const r of portalRadios()) r.addEventListener('change', syncAccept);
+  for (const r of logRadios()) r.addEventListener('change', syncAccept);
 
   els.acceptBtn.addEventListener('click', async () => {
-    if (!els.consentCheckbox.checked) return;
-    const record = { version: AGREEMENT_VERSION, acceptedAt: Date.now() };
+    const mode = portalMode();
+    const log = logMode();
+    if (!readToEnd || !els.consentCheckbox.checked || !mode || (logSupported && !log)) return;
+    // The licence of this version is accepted with it (named in the consent and kept with the record)
+    const record = { version: AGREEMENT_VERSION, license: LICENSE_NAME, acceptedAt: Date.now() };
+    const LOG_KEY = 'katip_etkinlik_v1';
+    const got = await chrome.storage.local.get([STORAGE_KEYS.PORTAL_ADDITIONS, LOG_KEY]).catch(() => ({}));
+    const portal = portalAdditions.choose(got && got[STORAGE_KEYS.PORTAL_ADDITIONS], mode);
+    const put = { [STORAGE_KEYS.PORTAL_ADDITIONS]: portal };
+    // The log's answer first (the background makes the log and writes its first line once the agreement is there)
+    if (logSupported && log) put[LOG_KEY] = { ...((got && got[LOG_KEY]) || {}), on: log === 'on' };
+    await chrome.storage.local.set(put);
     await chrome.storage.local.set({ [STORAGE_KEYS.AGREEMENT]: record });
     showAccepted(record, true);
+    updateUi.refresh();
   });
 
   els.declineBtn.addEventListener('click', () => {
     els.consentCheckbox.checked = false;
-    els.acceptBtn.disabled = true;
+    syncAccept();
     els.declineNote.hidden = false;
   });
 
@@ -223,6 +208,10 @@
   });
 
   els.closeBtn.addEventListener('click', () => window.close());
+
+  // The look for a new version: its preference may be set before the agreement is accepted; no look is
+  // made before that (the button stays off, and the background refuses it).
+  const updateUi = globalThis.UyapDownloader.bindUpdateControls({ select: $('updatePref'), button: $('updateCheckBtn'), text: $('updateText') });
 
   init();
 })();

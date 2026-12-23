@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: hatırlatma</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="due.css">
+</head>
+<body>
+  <main class="task task-narrow due-window">
+    <p class="topline">
+      <img src="../../icons/icon32.png" alt="" width="20" height="20">
+      <span>Kâtip</span>
+    </p>
+    <header class="page-head">
+      <div>
+        <h1>Hatırlatma</h1>
+        <p class="lead" id="lead">Zamanı gelen hatırlatmalar.</p>
+      </div>
+    </header>
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+    <div id="dueList" class="rem-list" aria-live="polite"></div>
+    <div id="emptyText" class="empty-state" hidden>
+      <h2>Bekleyen hatırlatma yok</h2>
+      <p>Zamanı gelen bütün hatırlatmalar yanıtlandı.</p>
+    </div>
+    <div class="btn-row">
+      <button id="pageBtn" class="btn btn-secondary btn-sm" type="button">Hatırlatıcılar sayfasını aç</button>
+      <button id="closeBtn" class="btn btn-quiet btn-sm" type="button">Kapat</button>
+    </div>
+  </main>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/reminders.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="../ui/reminders-ui.js"></script>
+  <script src="due.js"></script>
+</body>
+</html>

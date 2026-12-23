@@ -1,86 +1,43 @@
-.page {
-  max-width: 680px;
-  margin: 0 auto;
-  padding: var(--s8) var(--s6) var(--s8);
-}
+/* İndirme yeri: a task page (ui/shell.css). */
 
-.brand {
+.current {
   display: flex;
   align-items: center;
   gap: var(--s2);
-  margin: 0 0 var(--s4);
-  font-family: var(--font-figure);
+  margin: 0 0 var(--s3);
   font-size: var(--fs-lg);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
-h1 {
-  margin: 0 0 var(--s2);
-  font-size: 24px;
-  line-height: 1.25;
-}
-
-.lead {
-  margin: 0 0 var(--s6);
-  color: var(--ink-2);
-  font-size: 15px;
-  line-height: 1.6;
-}
-
-.card {
-  margin-bottom: var(--s5);
-  padding: var(--s5) var(--s6);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--paper);
-}
-
-.card-title {
-  margin: 0 0 var(--s3);
-  font-size: 15px;
-}
-
-.current {
-  margin: 0 0 var(--s3);
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.current code,
-.explain code {
-  padding: 0 3px;
-  border-radius: 3px;
-  background: var(--shelf);
-  font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 0.92em;
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
-  margin-top: var(--s3);
+.current .icon {
+  color: var(--ink-3);
 }
 
 .status {
   min-height: 1.4em;
   margin: var(--s3) 0 0;
   color: var(--ok);
-  font-size: 14px;
+  font-size: var(--fs-sm);
 }
 
-.explain ul {
-  margin: 0;
-  padding-left: var(--s5);
-  color: var(--ink-2);
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.explain li {
-  margin-bottom: var(--s1);
-}
-
-.notice {
+.panel-body .notice {
   margin: var(--s3) 0 0;
+}
+
+.consent .prose {
+  margin-bottom: var(--s4);
+}
+
+.consent-check {
+  font-weight: 600;
+}
+
+.status:empty {
+  min-height: 0;
+  margin: 0;
+}
+
+[hidden] {
+  display: none !important;
 }

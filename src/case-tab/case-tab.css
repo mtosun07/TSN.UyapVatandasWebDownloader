@@ -1,0 +1,42 @@
+/* Kâtip's tabs in the portal's case window: Kâtip's design and mode, in a narrow frame. */
+html,
+body.case-tab {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.ct {
+  padding: var(--s3) var(--s4) var(--s4);
+}
+
+.ct-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}
+
+.ct-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+.ct-wait,
+.ct-empty,
+.ct-ended {
+  margin: var(--s2) 0;
+}
+
+.ct-list {
+  display: grid;
+  gap: var(--s2);
+}
+
+[hidden] {
+  display: none !important;
+}

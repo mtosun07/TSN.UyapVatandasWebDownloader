@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: ZIP olarak kaydet</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="zip.css">
+</head>
+<body>
+  <main class="task task-narrow">
+    <p class="topline">
+      <img src="../../icons/icon32.png" alt="" width="20" height="20">
+      <span>Kâtip</span>
+    </p>
+    <header class="page-head">
+      <div>
+        <h1>Dava klasörünü ZIP olarak kaydet</h1>
+        <p class="lead">
+          Dava klasöründeki bütün dosyalar, klasör yapısı korunarak tek bir ZIP dosyasına yazılır.
+          ZIP bu bilgisayarda oluşturulur; klasördeki dosyalar değiştirilmez.
+        </p>
+        <div class="case-chip">
+          <span class="case-chip-tab">Dava klasörü</span>
+          <span class="case-chip-body" id="caseName">Okunuyor</span>
+        </div>
+      </div>
+    </header>
+
+    <p id="errorBox" class="notice" data-tone="error" role="alert" hidden></p>
+
+    <section class="panel" aria-labelledby="sourceTitle">
+      <div class="panel-head"><h2 id="sourceTitle">Klasör</h2></div>
+      <div class="panel-body">
+        <p id="sourceText" class="text">Hazırlanıyor…</p>
+        <p id="sourceWarn" class="notice" data-tone="warn" hidden></p>
+        <div class="btn-row">
+          <button id="pickBtn" class="btn btn-primary" type="button" hidden><i data-i="klasor"></i>Dava klasörünü seç</button>
+          <button id="grantBtn" class="btn btn-primary" type="button" hidden>Klasöre erişim izni ver</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="contentCard" aria-labelledby="contentTitle" hidden>
+      <div class="panel-head"><h2 id="contentTitle">İçerik</h2></div>
+      <div class="panel-body">
+        <p id="contentText" class="text"></p>
+        <p id="excludedText" class="text muted small" hidden></p>
+      </div>
+    </section>
+
+    <section class="panel" id="optionsCard" aria-labelledby="optionsTitle" hidden>
+      <div class="panel-head"><h2 id="optionsTitle">Sıkıştırma</h2></div>
+      <div class="panel-body">
+      <fieldset class="choices">
+        <legend class="sr-only">Sıkıştırma biçimi</legend>
+        <label class="choice">
+          <input type="radio" name="compression" value="fast" checked>
+          <span>
+            <span class="choice-title">Hızlı</span>
+            <span class="choice-text">PDF, UDF, görüntü, arşiv, ses ve video dosyaları olduğu gibi saklanır (bu türler zaten sıkıştırılmıştır; yeniden sıkıştırmak çok az yer kazandırır); metin, HTML, CSV, XML ve diğer türler sıkıştırılır.</span>
+          </span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="compression" value="all">
+          <span>
+            <span class="choice-title">Tümünü sıkıştır</span>
+            <span class="choice-text">Bütün dosyalar sıkıştırılır. ZIP biraz daha küçük olur; büyük dava dosyalarında belirgin şekilde daha uzun sürer.</span>
+          </span>
+        </label>
+      </fieldset>
+      <h3 class="sub-title">Kayıt yeri</h3>
+      <p id="targetText" class="text"></p>
+      <div class="btn-row">
+        <button id="startBtn" class="btn btn-primary" type="button">ZIP oluştur</button>
+        <button id="stopBtn" class="btn btn-secondary" type="button" hidden>Durdur</button>
+      </div>
+      <div id="progressBox" class="progress" hidden>
+        <div class="meter" role="progressbar" aria-labelledby="progressText" aria-valuemin="0" aria-valuemax="100" id="meter">
+          <div class="meter-fill" id="meterFill"></div>
+        </div>
+        <p id="progressText" class="text small"></p>
+      </div>
+      <p id="statusText" class="status" aria-live="polite"></p>
+      </div>
+    </section>
+  </main>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/zip-writer.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="zip.js"></script>
+</body>
+</html>

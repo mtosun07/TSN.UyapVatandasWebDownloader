@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Kâtip: açık dava</title>
+  <script src="../ui/agreement-gate.js"></script>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/shell.css">
+  <link rel="stylesheet" href="select.css">
+</head>
+<body data-page="case">
+  <div class="app">
+  <aside id="katipSide" class="side"></aside>
+  <main class="main page">
+    <header class="page-head">
+      <div>
+        <h1>Açık dava</h1>
+        <p class="lead">
+          UYAP sekmesinde açık dava dosyasının özeti ve bütün evrakları. Evraklar UYAP’taki klasör düzeniyle
+          listelenir; süzgeçlerle daraltılıp işaretlenenler Ayarlar sayfasındaki indirme ayarlarıyla indirilir. Dosya adları
+          seçimden bağımsızdır: bir evrak seçilerek de, tümüyle birlikte de indirilse aynı adı alır.
+        </p>
+      </div>
+    </header>
+
+    <section class="case-head" aria-label="Açık dava dosyası">
+      <p class="case-kind"><span id="caseKind">Dava dosyası</span></p>
+      <p class="case-no" id="caseNo">—</p>
+      <p class="case-court" id="caseCourt"></p>
+      <!-- The full title as UYAP gives it (also for the tests) -->
+      <p class="case-title-line muted small" id="caseTitle">Okunuyor</p>
+    </section>
+
+    <dl class="stats" id="caseStats" aria-label="Davanın özeti" hidden>
+      <div class="stat"><dt>Ana evrak</dt><dd id="statMain">0</dd></div>
+      <div class="stat"><dt>Ek</dt><dd id="statAtt">0</dd></div>
+      <div class="stat" id="statNewBox"><dt>Yeni evrak</dt><dd id="statNew">0</dd></div>
+      <div class="stat"><dt>İndirilmiş</dt><dd><span id="statDone">0</span><small id="statDoneSub"></small></dd></div>
+    </dl>
+
+    <!-- Notes of the case and of its documents; shown once the case is known -->
+    <section id="notesPanel" class="panel notes-panel" aria-labelledby="notesTitle" hidden>
+      <div class="panel-head">
+        <h2 id="notesTitle">Notlar <span id="notesCount" class="badge">0</span></h2>
+        <div class="toolbar">
+          <button id="addCaseNoteBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="not"></i>Davaya not ekle</button>
+          <button id="notesPageBtn" class="btn btn-quiet btn-sm" type="button">Notlar sayfasında aç</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <p id="notesError" class="notice" data-tone="error" role="alert" hidden></p>
+        <p id="notesEmpty" class="muted">Bu davaya henüz not yazılmamış. Evrak notu, evrak listesindeki evrakın yanındaki not düğmesiyle eklenir.</p>
+        <div id="caseNotesBox" hidden>
+          <h3 class="notes-sub">Dava notları</h3>
+          <div id="caseNotes" class="note-list"></div>
+        </div>
+        <div id="docNotesBox" hidden>
+          <h3 class="notes-sub">Evrak notları</h3>
+          <div id="docNotes" class="doc-notes"></div>
+        </div>
+        <div id="orphanNotesBox" hidden>
+          <h3 class="notes-sub">Evrakı bulunamayan notlar</h3>
+          <p class="muted small">Bu notların bağlı olduğu evrak, okunan evrak listesinde bulunamadı; portal evrakın adını ya da bilgilerini değiştirmiş olabilir. Notlar silinmedi: “Düzenle” ile başka bir evraka bağlanabilir ya da yalnızca davaya bağlı bırakılabilir.</p>
+          <div id="orphanNotes" class="note-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Reminders of the case and of its documents; shown once the case is known -->
+    <section id="remPanel" class="panel rem-panel" aria-labelledby="remTitle" hidden>
+      <div class="panel-head">
+        <h2 id="remTitle">Hatırlatıcılar <span id="remCount" class="badge">0</span></h2>
+        <div class="toolbar">
+          <button id="addCaseRemBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="zil"></i>Davaya hatırlatıcı ekle</button>
+          <button id="remPageBtn" class="btn btn-quiet btn-sm" type="button">Hatırlatıcılar sayfasında aç</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <p id="remError" class="notice" data-tone="error" role="alert" hidden></p>
+        <p id="remEmpty" class="muted">Bu davaya bağlı etkin hatırlatıcı yok. Evrak hatırlatıcısı, evrak listesindeki evrakın yanındaki zil düğmesiyle eklenir.</p>
+        <div id="remList" class="rem-list"></div>
+        <p id="remEnded" class="muted small" hidden></p>
+      </div>
+    </section>
+
+    <!-- Opened from the menu: the list is read only when asked (all pages and folders of the case are opened) -->
+    <section id="askBlock" class="panel ask" hidden>
+      <div class="panel-body">
+        <p>Evrak listesi okunurken UYAP sekmesinde davanın bütün sayfaları ve klasörleri açılır; bu sırada hiçbir dosya indirilmez ve UYAP sekmesinde işlem yapılmamalıdır.</p>
+        <p><button id="readListBtn" class="btn btn-primary" type="button">Evrak listesini oku</button></p>
+      </div>
+    </section>
+
+    <section id="noCaseBlock" class="empty-state" hidden>
+      <h2>Açık dava dosyası yok</h2>
+      <p id="noCaseText">UYAP Vatandaş Portal’da bir dava dosyası açıldığında (Dosya Görüntüle) özeti ve evrakları burada görünür.</p>
+      <p><button id="recheckBtn" class="btn btn-secondary" type="button">Yeniden bak</button></p>
+    </section>
+
+    <p id="globalError" class="notice" data-tone="error" role="alert" hidden></p>
+
+    <section id="loadingBlock" class="loading" aria-live="polite">
+      <p id="scanStatus" class="status-line">UYAP sekmesindeki liste okunuyor…</p>
+      <p class="muted">Tüm sayfalar ve klasörler açılarak liste çıkarılır; bu sırada hiçbir dosya indirilmez. Bitene kadar UYAP sekmesinde işlem yapılmamalıdır.</p>
+      <div class="actions-inline">
+        <button id="cancelScanBtn" class="btn btn-quiet" type="button">Durdur</button>
+        <button id="rescanBtn" class="btn btn-secondary" type="button" hidden>Listeyi yeniden oku</button>
+      </div>
+    </section>
+
+    <section id="pickerBlock" hidden>
+      <p id="listSummary" class="summary-line"></p>
+      <p id="newSummary" class="notice" data-tone="info" hidden></p>
+      <p id="doneNote" class="muted small" hidden></p>
+
+      <form class="filters" id="filters" role="search" aria-label="Süzgeç">
+        <label class="field grow">
+          <span class="field-label">Ara</span>
+          <input type="search" id="q" placeholder="Evrak adı, tür, evrak no…" autocomplete="off">
+        </label>
+        <label class="field">
+          <span class="field-label">Başlangıç tarihi</span>
+          <input type="date" id="from">
+        </label>
+        <label class="field">
+          <span class="field-label">Bitiş tarihi</span>
+          <input type="date" id="to">
+        </label>
+        <label class="check" id="onlyNewRow">
+          <input type="checkbox" id="onlyNew">
+          <span>Yalnızca yeni evraklar</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="onlyNotDone">
+          <span>Yalnızca indirilmemiş olanlar</span>
+        </label>
+        <details class="types" id="typesBox">
+          <summary>Evrak türü: <span id="typesSummary">tümü</span></summary>
+          <div class="types-actions">
+            <button type="button" class="link" id="typesAll">Tümünü işaretle</button>
+            <button type="button" class="link" id="typesNone">Hiçbirini işaretleme</button>
+          </div>
+          <div id="typesList" class="types-list"></div>
+        </details>
+        <button type="button" class="link" id="resetFilters">Süzgeçleri temizle</button>
+      </form>
+      <p class="muted small">Süzgeçler ana evraka uygulanır; ekler ana evrakıyla birlikte görünür. Tarih aralığı seçiliyken tarihi bilinmeyen evraklar gösterilmez.</p>
+
+      <div class="bulk">
+        <span id="shownText" class="muted" role="status"></span>
+        <span class="bulk-actions">
+          <button type="button" class="link" id="selectShown">Görünenlerin tümünü seç</button>
+          <button type="button" class="link" id="unselectShown">Görünenlerin seçimini kaldır</button>
+          <button type="button" class="link" id="expandAll">Tümünü aç</button>
+          <button type="button" class="link" id="collapseAll">Tümünü kapat</button>
+        </span>
+      </div>
+
+      <div id="tree" class="tree"></div>
+    </section>
+
+    <footer class="bar" id="bar" hidden>
+      <span id="selectedText" class="bar-text" role="status">Seçili evrak yok</span>
+      <span id="startStatus" class="bar-status" aria-live="polite"></span>
+      <button id="startBtn" class="btn btn-primary" type="button" disabled>Seçilenleri indir</button>
+    </footer>
+  </main>
+  </div>
+
+  <script src="../portal/definitions.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/signature.js"></script>
+  <script src="../shared/notes.js"></script>
+  <script src="../shared/reminders.js"></script>
+  <script src="../ui/card-colors.js"></script>
+  <script src="../content/watch-notice.js"></script>
+  <script src="../shared/selection.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../ui/shell.js"></script>
+  <script src="../ui/notes-ui.js"></script>
+  <script src="../ui/reminders-ui.js"></script>
+  <script src="select.js"></script>
+</body>
+</html>
