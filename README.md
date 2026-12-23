@@ -10,7 +10,25 @@
 </p>
 
 <p align="center">
-  <img src="docs/acilir-pencere.png" width="380" alt="Kâtip açılır penceresi: dava dosyası ve evrak sayıları">
+  <a href="https://github.com/mtosun07/TSN.UyapVatandasWebDownloader/releases/latest"><img src="https://img.shields.io/github/v/release/mtosun07/TSN.UyapVatandasWebDownloader?label=s%C3%BCr%C3%BCm&color=blue" alt="Son sürüm"></a>
+  <a href="#lisans"><img src="https://img.shields.io/badge/lisans-Kamu%20Yarar%C4%B1%20Bireysel%20Kullan%C4%B1m%201.0-blue" alt="Lisans: Kamu Yararı Bireysel Kullanım Lisansı 1.0"></a>
+  <a href="#kurulum"><img src="https://img.shields.io/badge/Chrome-110%2B-blue" alt="Chrome 110 ve üzeri"></a>
+  <a href="#kapsam"><img src="https://img.shields.io/badge/kapsam-UYAP%20Vatanda%C5%9F%20Portal-blue" alt="Kapsam: yalnızca UYAP Vatandaş Portal"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/mtosun07/TSN.UyapVatandasWebDownloader/releases/latest"><b>Son sürümü indir</b></a> ·
+  <a href="#kurulum">Kurulum</a> ·
+  <a href="#kullanım">Kullanım</a> ·
+  <a href="#özellikler">Özellikler</a> ·
+  <a href="#sık-sorulan-sorular">Sık sorulan sorular</a> ·
+  <a href="CHANGELOG.md">Değişiklikler</a>
+</p>
+
+<p align="center">
+  <img src="docs/acilir-pencere.png" width="360" alt="Eklenti penceresi: açık dava dosyası, evrak sayıları ve Tümünü indir düğmesi">
+  &nbsp;&nbsp;
+  <img src="docs/indirme-suruyor.png" width="360" alt="Eklenti penceresi: indirme sürüyor, 37 dosyadan 16’sı indirildi">
 </p>
 
 > **Resmî bir uygulama değildir.** Kâtip; T.C. Adalet Bakanlığı, UYAP, e-Devlet veya herhangi bir kamu kurumuyla bağlantılı değildir ve bu kurumlarca onaylanmamıştır. “UYAP” adı yalnızca eklentinin çalıştığı hizmeti belirtmek için geçer. Kâtip, kamu yararı amacıyla, ücretsiz ve bağımsız olarak geliştirilmiştir.
@@ -26,45 +44,58 @@
 
 ## İçindekiler
 
-- [Ne işe yarar](#ne-işe-yarar)
-- [Kapsam](#kapsam)
-- [Özellikler](#özellikler)
-- [Kurulum](#kurulum)
-- [Kullanım](#kullanım)
-- [Seçerek indirme ve yeni evraklar](#seçerek-indirme-ve-yeni-evraklar)
-- [Birden çok davanın indirilmesi](#birden-çok-davanın-indirilmesi)
-- [Duruşmalar](#duruşmalar)
-- [Dava takibi](#dava-takibi)
-- [Dava dosyası gizleme ve gizliliğin kaldırılması](#dava-dosyası-gizleme-ve-gizliliğin-kaldırılması)
-- [Eklerin sayısı ve “Ekleri Göster”](#eklerin-sayısı-ve-ekleri-göster)
-- [Oturum süresi dolduğunda](#oturum-süresi-dolduğunda)
-- [Önceki indirme klasörüyle eşitleme](#önceki-indirme-klasörüyle-eşitleme)
-- [Dava dosyası dizini ve bütünlük raporu](#dava-dosyası-dizini-ve-bütünlük-raporu)
-- [İndirilen davalar](#i̇ndirilen-davalar)
-- [Dava klasörünü ZIP olarak kaydetme](#dava-klasörünü-zip-olarak-kaydetme)
-- [PDF’e çevirme ve birleşik PDF](#pdfe-çevirme-ve-birleşik-pdf)
-- [Klasör düzeni ve dosya adları](#klasör-düzeni-ve-dosya-adları)
-- [Görünüm ve ayarlar](#görünüm-ve-ayarlar)
-- [Notlar](#notlar)
-- [Hatırlatıcılar](#hatırlatıcılar)
-- [UYAP Vatandaş Portal’da Kâtip](#uyap-vatandaş-portalda-kâtip)
-- [Yedekleme ve geri yükleme](#yedekleme-ve-geri-yükleme)
-- [Kâtip parolası ve etkinlik kaydı](#kâtip-parolası-ve-etkinlik-kaydı)
-- [Tanılama dosyası](#tanılama-dosyası)
-- [Tüm verileri sıfırla](#tüm-verileri-sıfırla)
-- [Hakkında ve güncellemeler](#hakkında-ve-güncellemeler)
-- [Gizlilik](#gizlilik)
-- [Kullanıcı sözleşmesi](#kullanıcı-sözleşmesi)
-- [Sık sorulan sorular](#sık-sorulan-sorular)
-- [Geliştirme](#geliştirme)
-- [Katkıda bulunma](#katkıda-bulunma)
-- [Lisans](#lisans)
+| Konu | Bölümler |
+|---|---|
+| **Başlangıç** | [Ne işe yarar](#ne-işe-yarar) · [Ekran görüntüleri](#ekran-görüntüleri) · [Kapsam](#kapsam) · [Özellikler](#özellikler) · [Kurulum](#kurulum) · [Kullanım](#kullanım) |
+| **İndirme** | [Seçerek indirme ve yeni evraklar](#seçerek-indirme-ve-yeni-evraklar) · [Birden çok davanın indirilmesi](#birden-çok-davanın-indirilmesi) · [Eklerin sayısı ve “Ekleri Göster”](#eklerin-sayısı-ve-ekleri-göster) · [Oturum süresi dolduğunda](#oturum-süresi-dolduğunda) · [Önceki indirme klasörüyle eşitleme](#önceki-indirme-klasörüyle-eşitleme) |
+| **İndirilen dosyalar** | [Dava dosyası dizini ve bütünlük raporu](#dava-dosyası-dizini-ve-bütünlük-raporu) · [İndirilen davalar](#i̇ndirilen-davalar) · [Dava klasörünü ZIP olarak kaydetme](#dava-klasörünü-zip-olarak-kaydetme) · [PDF’e çevirme ve birleşik PDF](#pdfe-çevirme-ve-birleşik-pdf) · [Klasör düzeni ve dosya adları](#klasör-düzeni-ve-dosya-adları) |
+| **Takip ve kişisel** | [Dava takibi](#dava-takibi) · [Duruşmalar](#duruşmalar) · [Notlar](#notlar) · [Hatırlatıcılar](#hatırlatıcılar) |
+| **Portal** | [UYAP Vatandaş Portal’da Kâtip](#uyap-vatandaş-portalda-kâtip) · [Dava dosyası gizleme ve gizliliğin kaldırılması](#dava-dosyası-gizleme-ve-gizliliğin-kaldırılması) |
+| **Ayarlar ve veriler** | [Görünüm ve ayarlar](#görünüm-ve-ayarlar) · [Yedekleme ve geri yükleme](#yedekleme-ve-geri-yükleme) · [Kâtip parolası ve etkinlik kaydı](#kâtip-parolası-ve-etkinlik-kaydı) · [Tanılama dosyası](#tanılama-dosyası) · [Tüm verileri sıfırla](#tüm-verileri-sıfırla) · [Hakkında ve güncellemeler](#hakkında-ve-güncellemeler) |
+| **Proje** | [Gizlilik](#gizlilik) · [Kullanıcı sözleşmesi](#kullanıcı-sözleşmesi) · [Sık sorulan sorular](#sık-sorulan-sorular) · [Geliştirme](#geliştirme) · [Katkıda bulunma](#katkıda-bulunma) · [Lisans](#lisans) |
 
 ## Ne işe yarar
 
 UYAP Vatandaş Portal’da bir dava dosyasındaki evraklar ağaç biçiminde listelenir ve her evrak tek tek seçilip kaydedilir. Yüzlerce, hatta binlerce evrak içeren dosyalarda bu işlem saatler alır.
 
 Kâtip bu işi kullanıcı adına yapar: dosyadaki bütün klasörleri, alt klasörleri, sayfaları ve ekleri dolaşır; her evrak için portalın kendi indirme işlemini (evraka çift tıklama; portal bunu bağlamamışsa “Kaydet” menüsü) kullanır ve dosyaları anlaşılır adlarla, düzenli klasörlere kaydeder.
+
+## Ekran görüntüleri
+
+Görüntülerdeki dava, mahkeme ve kişi bilgileri örnektir. Görüntüye basıldığında ilgili bölüm açılır.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="#birden-çok-davanın-indirilmesi"><img src="docs/birden-cok-dava.png" alt="Birden çok dava"></a><br>
+      <b>Birden çok dava</b><br>Davalar listeden seçilir, sırayla kendi klasörlerine iner.
+    </td>
+    <td width="50%" valign="top">
+      <a href="#dava-dosyası-dizini-ve-bütünlük-raporu"><img src="docs/dava-dizini.png" alt="Dava dizini"></a><br>
+      <b>Dava dizini</b><br>İndirilen evraklar aranır, süzülür ve dizinden açılır.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="#dava-takibi"><img src="docs/dava-takibi.png" alt="Dava takibi"></a><br>
+      <b>Dava takibi</b><br>Takip edilen davalara eklenen yeni evraklar gösterilir.
+    </td>
+    <td width="50%" valign="top">
+      <a href="#duruşmalar"><img src="docs/durusmalar.png" alt="Duruşmalar"></a><br>
+      <b>Duruşmalar</b><br>Duruşmalar sorgulanır; takvim ya da e-tablo olarak kaydedilir.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="#notlar"><img src="docs/notlar.png" alt="Notlar"></a><br>
+      <b>Notlar</b><br>Davaya ya da evraka bağlı, şifreli saklanan notlar.
+    </td>
+    <td width="50%" valign="top">
+      <a href="#hatırlatıcılar"><img src="docs/hatirlaticilar.png" alt="Hatırlatıcılar"></a><br>
+      <b>Hatırlatıcılar</b><br>Bir kez, yinelenen ya da tarihsiz hatırlatıcılar.
+    </td>
+  </tr>
+</table>
 
 ## Kapsam
 
@@ -180,6 +211,10 @@ Bir dava dosyasının indirmesi ya da klasörle eşitlemesi tamamlandığında, 
 
 ## Birden çok davanın indirilmesi
 
+<p align="center">
+  <img src="docs/birden-cok-dava.png" width="760" alt="Birden çok dava sayfası: dava listesi, seçilen davalar ve indirme sırası">
+</p>
+
 1. UYAP Vatandaş Portal’a giriş yapılmış bir sekme açıkken eklenti penceresindeki **Birden çok dava indir…** düğmesine ya da **Birden çok dava** satırına basılır.
 2. Yeni sekmede açılan sayfada **Listesi alınacak yargı türleri** işaretlenir (varsayılan: hepsi) ve **Tüm davaları listele** düğmesine basılır. Kâtip, UYAP sekmesinde Dosya Sorgulama’da her yargı türü için bütün mahkemeleri, Danıştay Dosya Sorgulama’da davası bulunan her daireyi sorgular; takip sayfasındaki dava listesi de bununla güncellenir (bkz. [Dava listesi](#dava-listesi)). Bu Chrome oturumunda daha önce alınmış bir liste varsa sayfa açılınca alınış zamanıyla gösterilir.
 3. Davalar bir tabloda görünür: yargı türü, mahkeme ya da daire, esas no, dosya türü, açılış tarihi, durum, taraf rolü ve bu tarayıcıdaki son indirme. Tablo sütun başlıklarına tıklanarak sıralanır; metin, mahkeme, dosya türü, taraf rolü ve durumla süzülür; **Yalnızca bu tarayıcıda hiç indirilmemiş davalar** seçeneği vardır. Aynı dava birden çok taraf rolüyle listeleniyorsa tek satırda gösterilir. Davalar onay kutularıyla işaretlenir; liste başka yargı türleriyle yeniden alınırsa önceki seçimler korunur.
@@ -216,6 +251,10 @@ Bu işlemlerin hiçbirinde inmiş dosyalar silinmez.
 
 ## Duruşmalar
 
+<p align="center">
+  <img src="docs/durusmalar.png" width="760" alt="Duruşmalar sayfası: gelecek duruşmalar ve tarih aralığıyla sorgu">
+</p>
+
 Eklenti penceresindeki **Duruşmalar** satırı yeni sekmede duruşmalar sayfasını açar. Duruşmalar, açık UYAP sekmesi üzerinden portalın **Duruşma Sorgulama** sayfasından okunur; sorgu yalnızca bu sayfadaki düğmeyle ve onaydan sonra başlar.
 
 1. **Dönem seçilir.**
@@ -236,6 +275,10 @@ Eklenti penceresindeki **Duruşmalar** satırı yeni sekmede duruşmalar sayfas�
 Duruşmalar hiçbir yerde saklanmaz: yalnızca duruşmalar sayfasının belleğinde tutulur ve sayfa kapatılınca silinir. Saklanan tek şey sayfadaki seçimlerdir (süre, dosya türleri, hatırlatma).
 
 ## Dava takibi
+
+<p align="center">
+  <img src="docs/dava-takibi.png" width="760" alt="Dava takibi sayfası: takip edilen davalar, sıklıkları, son denetimler ve yeni evrak sayıları">
+</p>
 
 Dava takibi, seçilen davalarda son indirmeden bu yana yeni evrak eklenip eklenmediğini belirli aralıklarla denetlemeyi kolaylaştırır. Takip listesi bu bilgisayarda saklanır ve Chrome kapatılınca silinmez; bu nedenle **dava takibi yalnızca kişinin kendi kullanımındaki, başkalarıyla paylaşılmayan bir cihazda kullanılmalıdır** (bilgisayar, işletim sistemi kullanıcı hesabı ve tarayıcı profili kişiye özel olmak üzere). Kişinin kendi güvenliği için, portaldan “Güvenli Çıkış” yapılana kadar bilgisayarın başından ayrılmamak önerilir. Liste davaların adlarını da içerir; şifreli saklanır ve hiçbir yere gönderilmez.
 
@@ -378,6 +421,10 @@ Aynı evrakın “ (1)”, “ (2)” gibi ikinci kopyaları (aynı global evrak
 Eşitlemenin doğru sonuç vermesi için **Ayarlar** bölümündeki seçeneklerin (özellikle klasör yapısı ve ek yerleşimi) ilk indirmedeki gibi bırakılması gerekir. Uzun yollar için indirmede yapılan kısaltma seçimi dava dosyası için saklanır ve eşitlemede de kullanılır.
 
 ## Dava dosyası dizini ve bütünlük raporu
+
+<p align="center">
+  <img src="docs/dava-dizini.png" width="760" alt="Dava dizini: evrak sayıları, süzgeçler ve evrak listesi">
+</p>
 
 Her indirmenin (yeniden denemeler dahil) ve her eşitlemenin sonunda dava klasörüne aşağıdaki dosyalar yazılır. İşlem kaydı dışındakiler önceki sürümlerinin üzerine yazılır; bu dosyalarda yapılan değişiklikler korunmaz. Bu dosyalar eşitlemede “eklentinin ürettiği dosyalar” arasında sayılır; evrak ya da yabancı dosya sayılmaz.
 
@@ -735,6 +782,10 @@ Windows, çok uzun dosya yollarını açamayabilir. Bu nedenle indirme klasörü
 Evrak türü kısaltması yalnızca türün dosya adında yer aldığı yapılarda sunulur; UYAP’taki klasör yapısında tür, kısaltılmayan UYAP klasöründen anlaşıldığı için bu seçenekler yer almaz. Evrak türü kısaltılırken aynı türdeki her dosyada aynı kısa biçim kullanılır. Farklı türler aynı kısa biçime düşmez; çakışanların sonuna numara eklenir. Dava klasörü dışındaki klasörler hiçbir seçenekte kısaltılmaz. Yapılan seçim dava dosyası için saklanır; sonraki indirmelerde ve klasör eşitlemede aynı adlar kullanılır. Eklenti penceresindeki **Bu dava dosyasının indirme geçmişini sıfırla** ile seçim de silinir.
 
 ## Görünüm ve ayarlar
+
+<p align="center">
+  <img src="docs/gorunum-koyu.png" width="760" alt="Ayarlar › Görünüm: Defter tasarımı, koyu kip">
+</p>
 
 Kâtip’in sayfaları iki tasarımla, her biri açık ve koyu kipte gösterilir: **Sade** (açık gri zemin, beyaz yüzeyler, mavi vurgu) ve **Defter** (kâğıt ve mürekkep görünümü, bordo vurgu, kutular yerine çizgiler). Seçim **Ayarlar › Görünüm** bölümünde yapılır: Tasarım (**Sade** / **Defter**) ve Kip (**Sistem** / **Açık** / **Koyu**); varsayılan Sade ve Sistem’dir. Seçim açık bütün Kâtip sayfalarına, eklenti penceresine ve UYAP sekmesindeki Kâtip kartlarına hemen yansır; dava klasörüne yazılan dizin ve PDF kapakları bu seçimden etkilenmez.
 
