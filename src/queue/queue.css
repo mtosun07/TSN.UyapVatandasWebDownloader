@@ -15,9 +15,18 @@
   position: sticky;
   top: var(--s5);
   display: grid;
+  /* The cards take the width that is left when the column gets a scroll bar */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s4);
   max-height: calc(100vh - 40px);
   overflow: auto;
+}
+
+/* The settings form is long: once opened, the column goes with the page and is not scrolled in itself */
+.split-side:has(> .settings-card[open]:not([hidden])) {
+  position: static;
+  max-height: none;
+  overflow: visible;
 }
 
 .split-side .card {

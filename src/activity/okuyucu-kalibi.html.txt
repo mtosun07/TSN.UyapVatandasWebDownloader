@@ -153,6 +153,7 @@
         },
         records: async function (z) { return (data.chains.find(function (c) { return c.z === z; }) || { records: [] }).records; },
         keyring: async function (z) { return data.keyrings[z] || { z: z, kesimler: {} }; },
+        keylessNote: 'Anahtar, kesim Kâtip parolası belirlenmeden açıldıysa klasöre hiç yazılmaz; anahtarlık dosyası (' + lib.FILE_NAMES.KEYRING + '), eklenti kaldırılıp yeniden yüklendikten ya da tüm veriler sıfırlandıktan sonra bu kesim olmadan yeniden yazılmış da olabilir. Kayıt, yazıldığı Chrome profilinde duruyorsa Kâtip’teki Ayarlar › Gelişmiş › Kaydı oku… ile açılır; anahtarlık dosyasının bu kesimi içeren eski bir kopyası varsa klasöre geri konduğunda burada da açılır.',
         unlock: async function (password) {
           if (!(await lib.supported())) return { ok: false, error: lib.TEXTS.READER_UNSUPPORTED };
           if (!data.chains.length) return { ok: false, error: 'Önce kayıt dosyaları seçilmelidir.' };

@@ -4,7 +4,7 @@
  * It holds no reading key: a segment's private key exists here only for the moment it is made (then
  * it is wrapped with the Kâtip password, or sealed with the device key until a password is set) and
  * while the password is changed. Lines are encrypted with a writing key made for encrypting only
- * (shared/activity-log.js), renewed each time the worker wakes, after 1 000 lines and after an hour.
+ * (shared/activity-log.js), renewed each time the worker wakes, after 100 lines and after 15 minutes.
  *
  * Kept in chrome.storage.local (no personal data): { on, z, chains: [{ z, kaynak, at }] }
  *   on      true / false / null (not asked yet: the agreement asks)

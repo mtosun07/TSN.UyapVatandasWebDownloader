@@ -33,6 +33,8 @@ const {
   LIMITS,
   PORT_NAMES,
   MSG,
+  PORTAL_WORK,
+  cleanHideItems,
   PORTAL_STATUS,
   isSupportedPortalUrl,
   isOtherUyapPortalUrl,
@@ -1106,14 +1108,16 @@ async function getKnownDocs(caseHash) {
 async function saveKnownDocs(caseHash, hashes, att) {
   if (!caseHash || !Array.isArray(hashes)) return { ok: false };
   return withStorageLock(async () => {
+    // Read here, right before the writing: a case put on the watch list while this waited for its turn
+    // is not taken for one that is not watched. A watch list that could not be read is no empty one:
+    // nothing is removed for the limit this time
+    const watch = await loadWatchList();
+    const watched = watchUnreadable ? null : new Set(caseWatch.isValidWatch(watch) ? watch.cases.map((c) => c.h) : []);
     const stored = await readKept(STORAGE_KEYS.KNOWN_DOCS);
     const all = (stored && stored[STORAGE_KEYS.KNOWN_DOCS]) || {};
-    all[caseHash] = globalThis.UyapDownloader.selection.buildKnownRecord(hashes, Date.now(), LIMITS.MAX_HASHES_PER_CASE, att);
-    const keys = Object.keys(all);
-    if (keys.length > LIMITS.MAX_STORED_CASES) {
-      keys.sort((a, b) => (all[a].at || 0) - (all[b].at || 0));
-      for (const k of keys.slice(0, keys.length - LIMITS.MAX_STORED_CASES)) delete all[k];
-    }
+    const selection = globalThis.UyapDownloader.selection;
+    all[caseHash] = selection.buildKnownRecord(hashes, Date.now(), LIMITS.MAX_HASHES_PER_CASE, att);
+    if (watched) selection.pruneKnown(all, watched, LIMITS.MAX_STORED_CASES, caseHash);
     await writeKept({ [STORAGE_KEYS.KNOWN_DOCS]: all });
     return { ok: true, at: all[caseHash].at };
   });
@@ -1433,6 +1437,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
   updateQueue({ type: 'retab', from: removedTabId, to: addedTabId }).catch(() => {});
   updateWatch({ type: 'retab', from: removedTabId, to: addedTabId }).catch(() => {});
+  retabHideJob(removedTabId, addedTabId).catch(() => {});
 });
 
 // Answered before the agreement was accepted: whether it was (the pages' gate), the agreement page's
@@ -1527,6 +1532,7 @@ const BACKGROUND_MESSAGE_TYPES = new Set([
   MSG.HIDE_JOB_GET,
   MSG.HIDE_JOB_CONSENT,
   MSG.HIDE_JOB_STEP,
+  MSG.PORTAL_BUSY,
   MSG.ACTIVITY_EVENT,
   MSG.ACTIVITY_INFO,
   MSG.ACTIVITY_SET,
@@ -2510,7 +2516,7 @@ async function workUnderWay() {
   const { run } = await readWatchState().catch(() => ({ run: null }));
   if (run) return 'Dava takibi denetimi sürüyor. Geri yükleme, denetim bittikten sonra yapılabilir.';
   const hide = await readHideJob().catch(() => null);
-  if (hide && hide.state === 'running') return 'Dava dosyası gizleme işi sürüyor. Geri yükleme, iş bittikten sonra yapılabilir.';
+  if (hideJobRunning(hide)) return 'Dava dosyası gizleme işi sürüyor. Geri yükleme, iş bittikten sonra yapılabilir.';
   const tabs = await chrome.tabs.query({ url: ADDRESS.TAB_PATTERN }).catch(() => []);
   for (const t of tabs || []) {
     const resp = await Promise.race([
@@ -2963,6 +2969,8 @@ let activityFolderTimer = 0;
 // it asks for the Kâtip password, and whoever can write into the folder could have changed it
 const READER_CHECK_MS = 10 * 60 * 1000;
 let readerCheckedAt = 0;
+// The keyring file could not be read the last time: it is read again with the next record
+let keyringLookAgain = false;
 
 async function readActivityFolder() {
   const got = await chrome.storage.local.get(ACTIVITY_FOLDER_KEY).catch(() => ({}));
@@ -2998,7 +3006,8 @@ async function activityReaderHtml() {
 
 /**
  * Writes what the chosen folder lacks: the reader and the format (with each new version of Kâtip),
- * the keyring (when it changed; only password wraps), then the records of the chain written now
+ * the keyring (when it changed, and now and then; only password wraps, and what the file holds for
+ * other chains is kept), then the records of the chain written now
  * that are not there yet, at the end of the month's file. Without the folder's permission the
  * records wait here and are written once it is given: nothing is lost, nothing written twice.
  */
@@ -3017,6 +3026,8 @@ function flushActivityFolder({ checkReader = false } = {}) {
       await save({});
       return { ok: false, error: f.error };
     };
+    // The folder is looked at again now and then: what someone else wrote there is not known otherwise
+    const look = f.reader !== katipVersion() || checkReader || keyringLookAgain || Date.now() - readerCheckedAt > READER_CHECK_MS;
     if (f.reader !== katipVersion()) {
       let r = await call('activityWrite', activityLib.FILE_NAMES.READER, await activityReaderHtml());
       if (r && r.ok) r = await call('activityWrite', activityLib.FILE_NAMES.FORMAT, await packagedText('src/activity/etkinlik-kaydi-bicimi.txt'));
@@ -3034,16 +3045,37 @@ function flushActivityFolder({ checkReader = false } = {}) {
         logActivity({ y: activityLib.WHO.KATIP, k: 'guvenlik', o: 'okuyucu-degismis', m: 'Klasördeki okuyucu sayfa Kâtip’in yazdığından farklıydı; yeniden yazıldı', yer: 'arka-plan' });
       }
     }
-    const own = st.chains.filter((c) => c.kaynak === 'bu');
-    const keyrings = [];
-    for (const c of own) keyrings.push(await activity.keyring(c.z));
-    const krText = `${JSON.stringify({ bicim: activityLib.FORMAT, v: activityLib.VERSION, zincirler: keyrings }, null, 2)}\n`;
-    const krHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(krText))), (b) => b.toString(16).padStart(2, '0')).join('');
-    if (krHash !== f.keyring) {
-      const r = await call('activityWrite', activityLib.FILE_NAMES.KEYRING, krText);
-      if (!r || !r.ok) return failed(r);
-      f.keyring = krHash;
-      await save({});
+    // The keyrings of every chain of this profile (one taken from a backup may have its records in the
+    // folder from before), and with them what the file holds for chains that are not this profile's: a
+    // chain written before the extension was taken out and put in again, or by another profile. Written
+    // over, their records in the folder could not be opened with the right password any more.
+    // (A copy kept apart, “<z>~…”, is not written: its records bear the name of the chain it was copied
+    // from, whose keyring would be taken for it.)
+    const own = [];
+    const taken = [];
+    for (const c of st.chains) {
+      if (c.kaynak === 'bu') own.push(await activity.keyring(c.z));
+      else if (!c.z.includes('~')) taken.push(await activity.keyring(c.z));
+    }
+    const krOwn = JSON.stringify([own, taken]);
+    const krHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(krOwn))), (b) => b.toString(16).padStart(2, '0')).join('');
+    if (krHash !== f.keyring || look) {
+      const there = await call('activityRead', activityLib.FILE_NAMES.KEYRING);
+      // A file that could not be read is not taken for one that is not there: nothing is written over it,
+      // and it is read again with the next record
+      keyringLookAgain = !there || !there.ok;
+      if (keyringLookAgain) return failed(there);
+      const krText = activityLib.keyringFileText(own, there.text, taken);
+      if (krText !== there.text) {
+        // No file is written that could not be read back
+        if (new TextEncoder().encode(krText).length > activityLib.KEYRING_FILE_MAX) return failed({ error: 'Etkinlik kaydının anahtarlığı klasördeki dosyaya sığmıyor; dosya yazılmadı.' });
+        const r = await call('activityWrite', activityLib.FILE_NAMES.KEYRING, krText);
+        if (!r || !r.ok) return failed(r);
+      }
+      if (krHash !== f.keyring) {
+        f.keyring = krHash;
+        await save({});
+      }
     }
     if (f.z !== st.z) Object.assign(f, { z: st.z, n: 0 });
     let written = 0;
@@ -3411,23 +3443,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 const WATCHED_SETTING_KEYS = [STORAGE_KEYS.SETTINGS, STORAGE_KEYS.PORTAL_ADDITIONS, 'katip_gorunum', STORAGE_KEYS.REMINDER_PREFS, STORAGE_KEYS.WATCH_PREFS, STORAGE_KEYS.HEARING_PREFS, globalThis.UyapDownloader.updateCheck.PREF_KEY];
 
-function settingChanges(before, after) {
-  const out = [];
-  const a = before && typeof before === 'object' ? before : {};
-  const b = after && typeof after === 'object' ? after : {};
-  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
-    if (JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
-    out.push({ ad: k.slice(0, 30), eski: diagnosticsLib.settingValue(a[k]), yeni: diagnosticsLib.settingValue(b[k]) });
-  }
-  return out;
-}
-
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   for (const key of WATCHED_SETTING_KEYS) {
     const ch = changes[key];
     if (!ch) continue;
-    const list = typeof ch.newValue === 'object' || typeof ch.oldValue === 'object' ? settingChanges(ch.oldValue, ch.newValue) : [{ ad: key, eski: diagnosticsLib.settingValue(ch.oldValue), yeni: diagnosticsLib.settingValue(ch.newValue) }];
+    const list = typeof ch.newValue === 'object' || typeof ch.oldValue === 'object' ? diagnosticsLib.settingChanges(ch.oldValue, ch.newValue) : [{ ad: key, eski: diagnosticsLib.settingValue(ch.oldValue), yeni: diagnosticsLib.settingValue(ch.newValue) }];
     for (const c of list.slice(0, 20)) logActivity({ y: activityLib.WHO.USER, k: 'ayar', o: 'ayar-degisti', m: 'Ayar değiştirildi', a: { bolum: key.replace(/^(katip|uyap_dl)_/, '').slice(0, 30), ...c } });
   }
 });
@@ -3619,6 +3640,8 @@ async function openCaseForSync(caseHash) {
   if (!c || !c.query) {
     return { ok: false, error: 'Bu davanın hangi sorguyla açıldığı kayıtlı değil. Davayı UYAP’ta kendiniz açıp eklenti penceresindeki “Eşitle” ile eşitleyebilirsiniz.' };
   }
+  // The case would be opened in the tab that hides cases: the hiding would be left half done
+  if (hideJobRunning(await readHideJob().catch(() => null))) return { ok: false, error: PORTAL_WORK.TEXT.HIDE };
   const tab = await findPortalTab();
   if (!tab) {
     return { ok: false, error: 'Açık bir UYAP sekmesi yok. Kâtip portalı kendisi açmaz: UYAP Vatandaş Portal’a kendiniz giriş yapıp yeniden deneyin.' };
@@ -3645,6 +3668,13 @@ async function openCaseForSync(caseHash) {
 const SYNC_OPEN_KEY = 'katip_esitleme_acilisi';
 const SYNC_OPEN_TRIES = 4;
 const SYNC_OPEN_MS = 5 * 60 * 1000;
+
+/** A case is being opened for a folder sync (in the given tab; in any tab when none is given). */
+async function syncOpenRunning(tabId = null) {
+  const got = await chrome.storage.session.get(SYNC_OPEN_KEY).catch(() => ({}));
+  const rec = got && got[SYNC_OPEN_KEY];
+  return Boolean(rec && rec.state === 'opening' && Date.now() - Number(rec.at) <= SYNC_OPEN_MS && (tabId === null || rec.tabId === tabId));
+}
 
 async function syncOpenStep(op, tabId, error) {
   const got = await chrome.storage.session.get(SYNC_OPEN_KEY).catch(() => ({}));
@@ -3749,31 +3779,16 @@ async function readHideJob() {
 
 const hideJobRunning = (job) => Boolean(job && job.state === 'running' && Date.now() - Number(job.updatedAt || job.at) < HIDE_JOB_MS);
 
-/** The cases a page asks to hide or to show again, in the shape the UYAP tab looks for them. */
-function cleanHideItems(kind, items) {
-  const list = Array.isArray(items) ? items.slice(0, 200) : [];
-  if (kind === 'read') return [{}];
-  if (kind === 'hide') {
-    return list.map((x) => {
-      const m = String((x && x.no) || '').match(/^\s*(\d{4})\s*\/\s*(\d+)\s*$/);
-      const key = String((x && x.key) || '');
-      if (!m || !/^\d{1,4}$/.test(key) || !String((x && x.court) || '').trim()) return null;
-      return { h: /^[0-9a-f]{64}$/.test(String(x.h || '')) ? x.h : '', key, no: `${m[1]}/${m[2]}`, esas: { yil: m[1], sira: m[2] }, court: String(x.court).trim(), type: String(x.type || ''), opened: String(x.opened || '').trim() };
-    }).filter(Boolean);
-  }
-  // A row given twice is done once. An esas no alone does not tell a case: the unit, the type and the
-  // opening date are part of what tells it.
-  const seen = new Set();
-  return list.map((x) => (x && String(x.no || '').trim() ? { no: String(x.no).trim(), unit: String(x.unit || '').trim(), type: String(x.type || ''), opened: String(x.opened || '').trim() } : null))
-    .filter((x) => x && !seen.has(`${x.no}|${x.unit}|${x.type}|${x.opened}`) && seen.add(`${x.no}|${x.unit}|${x.type}|${x.opened}`));
-}
-
 async function startHideJob(kind, items) {
   if (!HIDE_KINDS.includes(kind)) return { ok: false, error: 'Geçersiz istek.' };
-  const clean = cleanHideItems(kind, items);
+  // The cases named in the user's consent are the cases done: none is left out without being told
+  const { list: clean, over, dropped } = cleanHideItems(kind, items);
+  if (over) return { ok: false, error: `Bir seferde en çok ${LIMITS.MAX_HIDE_ITEMS} dava dosyası ${kind === 'hide' ? 'gizlenebilir' : 'için gizlilik kaldırılabilir'}; ${over} dava dosyası seçildi. Hiçbir işlem yapılmadı; seçim azaltılıp yeniden denenmelidir.` };
   if (!clean.length) return { ok: false, error: kind === 'hide' ? 'Gizlenebilecek dava dosyası seçilmedi (Danıştay dava dosyaları gizlenemez).' : 'Dava dosyası seçilmedi.' };
+  if (dropped) return { ok: false, error: `Seçilen dava dosyalarından ${dropped} tanesinin esas numarası, yargı türü ya da mahkemesi okunamadığı için işlem yapılamaz. Hiçbir işlem yapılmadı; bu dava dosyaları seçimden çıkarılıp yeniden denenmelidir.` };
   const BUSY = { ok: false, error: 'Gizleme işlemi zaten sürüyor; bitmesi beklenmelidir.' };
   if (hideJobRunning(await readHideJob())) return BUSY;
+  if (await syncOpenRunning()) return { ok: false, error: 'Eşitleme için bir dava açılıyor; dava açıldıktan sonra yeniden denenmelidir.' };
   const tab = await findPortalTab();
   if (!tab) return { ok: false, error: 'Açık bir UYAP sekmesi yok. Kâtip portalı kendisi açmaz: UYAP Vatandaş Portal’a kendiniz giriş yapıp yeniden deneyin.' };
   const { run } = await readWatchState();
@@ -3911,6 +3926,22 @@ function hideJobStep(op, tabId, data) {
       return save({ ...rec, results, i, tries: 0, state: i >= rec.items.length ? 'done' : 'running' });
     }
     return save({ ...rec, state: 'failed', error: String((data && data.error) || 'İşlem yarıda kaldı.').slice(0, 600) });
+  });
+  hideChain = job.catch(() => {});
+  return job;
+}
+
+/**
+ * Chrome gave the tab a new id: the cases being hidden there follow it. Left with the old id, the
+ * reloaded page could not go on with them, and every other work in every UYAP tab would be refused
+ * until the work's time limit.
+ */
+function retabHideJob(from, to) {
+  const job = hideChain.then(async () => {
+    const rec = await readHideJob();
+    if (!rec || rec.state !== 'running' || rec.tabId !== from) return { ok: false };
+    await chrome.storage.session.set({ [HIDE_JOB_KEY]: { ...rec, tabId: to } });
+    return { ok: true };
   });
   hideChain = job.catch(() => {});
   return job;
@@ -4707,7 +4738,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await appendLog(entries.map((e) => ({ ...e, tab: senderTabId })));
         // Errors and warnings go into the activity log too, scrubbed (the case by its title, encrypted)
         for (const e of entries.filter((x) => x && (x.level === 'error' || x.level === 'warn')).slice(0, 20)) {
-          logActivity({ y: activityLib.WHO.KATIP, k: 'hata', o: e.level === 'error' ? 'hata' : 'uyari', m: diagnosticsLib.scrub(e.text).slice(0, 200), dava: typeof e.c === 'string' ? e.c : '', yer: typeof senderTabId === 'number' ? 'portal' : 'sayfa', s: e.level === 'error' ? 'hata' : '' });
+          logActivity({ y: activityLib.WHO.KATIP, k: 'hata', o: e.level === 'error' ? 'hata' : 'uyari', m: diagnosticsLib.scrub(typeof e.a === 'string' ? e.a : e.text).slice(0, 200), dava: typeof e.c === 'string' ? e.c : '', yer: typeof senderTabId === 'number' ? 'portal' : 'sayfa', s: e.level === 'error' ? 'hata' : '' });
         }
         return { ok: true };
       }
@@ -4876,6 +4907,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return hideJobStep(String(message.op || ''), senderTabId, message.result || message);
       }
 
+      case MSG.PORTAL_BUSY: {
+        if (typeof senderTabId !== 'number' || !isSupportedPortalUrl(senderTabUrl)) return { ok: false, error: 'Geçersiz sekme.' };
+        return { ok: true, hide: hideJobRunning(await readHideJob().catch(() => null)), syncOpen: await syncOpenRunning(senderTabId) };
+      }
+
       case MSG.WATCH_ACTION: {
         const action = message.action && typeof message.action === 'object' ? { ...message.action } : {};
         if (['tabClosed', 'retab'].includes(action.type)) return { ok: false, error: 'Geçersiz istek.' };
@@ -4992,7 +5028,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const hs = (Array.isArray(message.hs) ? message.hs : []).map(String).filter((h) => /^[0-9a-f]{16,128}$/i.test(h));
         const { list } = await readWatchState();
         const watched = new Set(list ? list.cases.map((c) => c.h) : []);
-        for (const h of hs) await clearCaseHistory(h, watched.has(h));
+        for (const h of hs) {
+          await clearCaseHistory(h, watched.has(h));
+          await namingDecision('clear', h).catch(() => {});
+        }
         const tabs = await chrome.tabs.query({ url: ADDRESS.TAB_PATTERN }).catch(() => []);
         for (const t of tabs || []) chrome.tabs.sendMessage(t.id, { type: MSG.DOWNLOAD_HISTORY_CHANGED, staleHashes: [] }).catch(() => {});
         return { ok: true, removed: hs.length };

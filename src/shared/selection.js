@@ -65,6 +65,22 @@
   }
 
   /**
+   * The records past the limit go, the one not written for the longest time first. The cases being
+   * watched are neither counted nor removed: a watched case whose record went would take the list of
+   * its next check as its base, and the documents added meanwhile would never be told. A case taken
+   * out of the watch counts again. keep: the case whose record was written now. Returns the cases removed.
+   */
+  function pruneKnown(all, watched, maxCases, keep = '') {
+    const others = Object.keys(all).filter((h) => !(watched && watched.has(h)));
+    const over = others.length - Number(maxCases);
+    if (!(over > 0)) return [];
+    others.sort((a, b) => (Number(all[a] && all[a].at) || 0) - (Number(all[b] && all[b].at) || 0));
+    const out = others.filter((h) => h !== keep).slice(0, over);
+    for (const h of out) delete all[h];
+    return out;
+  }
+
+  /**
    * Attachments of each main document now, from the entries of a full scan of the list:
    * { mainHash: { total, pending, opened: [attachment hashes] } }. total counts the attachments
    * shown and those announced by unopened "Ekleri Göster" links (pending), at least as many as the
@@ -266,6 +282,7 @@
     BASELINE,
     computeNewHashes,
     buildKnownRecord,
+    pruneKnown,
     pageSignature,
     fullScanHolds,
     attachmentsOf,

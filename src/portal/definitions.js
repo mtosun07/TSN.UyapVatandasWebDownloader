@@ -49,7 +49,8 @@
     ERROR_NAME_START: /^hata/,
     // As found in a folder (an older version saved it)
     SAVED_NAME: /^hata( \(\d+\))?\.html?$/,
-    MESSAGE_CELL: /Hata\s*Mesaj[ıi]\s*:?\s*<\/b>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i,
+    // (\uFFFD: the last letter of “Mesajı” in a page of the older Turkish encoding read as UTF-8)
+    MESSAGE_CELL: /Hata\s*Mesaj[ıi\uFFFD]\s*:?\s*<\/b>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i,
     // Lower case, Turkish rules
     SESSION_MESSAGES: [/doğrulama\s*hatası/],
     DENIED_MESSAGES: [/http\.?status\s*:\s*403(?!\d)/],

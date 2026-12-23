@@ -25,6 +25,8 @@
     convertsFiles,
     sanitizeSettings,
     AGREEMENT_REQUIRED_MESSAGE,
+    PORTAL_WORK,
+    logNames,
     isAgreementAccepted,
     readAgreementRecord,
     createPathPlanner,
@@ -196,9 +198,12 @@
   /** Documents in a row whose attachments the portal does not open, after which no more are tried. */
   const ATTACHMENT_FAILURE_STREAK_LIMIT = 3;
 
+  // Told when the download history could not be written (the files themselves are saved all the same)
+  const HISTORY_NOT_KEPT = 'İndirme geçmişi tarayıcıya kaydedilemedi; kaydedilen dosyalar bundan etkilenmez, ancak bu evraklar sonraki indirmede yeniden indirilebilir.';
+
   /** "A, B, C ve 4 evrak daha" */
-  function listLabels(items, max = 12) {
-    const labels = items.slice(0, max).map((it) => it.label);
+  function listLabels(items, max = 12, wrap = (label) => label) {
+    const labels = items.slice(0, max).map((it) => wrap(it.label));
     return labels.join(', ') + (items.length > max ? ` ve ${items.length - max} evrak daha` : '');
   }
 
@@ -419,7 +424,13 @@
 
       this.overlay = new InPageOverlayPill({
         onPause: () => this.pauseBatch(),
-        onResume: () => {
+        onResume: async () => {
+          // Cases being hidden in another UYAP tab: not gone on with now (as the message is refused)
+          const refused = PORTAL_WORK.refusal(MSG.RESUME_BATCH, await this._keptWork());
+          if (refused) {
+            this._log('warn', refused, { general: true });
+            return;
+          }
           if (
             this.pauseReason === 'SESSION_EXPIRED' &&
             !window.confirm('UYAP Vatandaş Portal\'a yeniden giriş yaptınız mı?\n\nGiriş yapmadan devam edilirse portal yine hata sayfası döndürür ve indirme tekrar duraklar.')
@@ -516,7 +527,7 @@
             this.heartbeatTimer = null;
           }
           // Reconnect automatically if batch is still active
-          if (this._isRunActive() || this._hearingsRunning()) {
+          if (this._isRunActive() || this._hearingsRunning() || this.hideRunning || this.syncOpening) {
             setTimeout(() => this._ensureBackgroundPort(), 500);
           }
         });
@@ -595,7 +606,8 @@
     }
 
     _closeBackgroundPortIfIdle() {
-      if (this._isRunActive()) {
+      // The works that open it again when it drops (onDisconnect above) are the works it is kept for
+      if (this._isRunActive() || this._hearingsRunning() || this.hideRunning || this.syncOpening) {
         return;
       }
       if (this.heartbeatTimer) {
@@ -614,10 +626,12 @@
 
     /** @param {{ general?: boolean }} [opts] general: a line of the queue, not of the case open now */
     _log(level, text, { general = false } = {}) {
+      // Names marked in the line (logNames.mark): shown as they are; the activity log gets the line without them
+      const bare = logNames.bare(text);
       const entry = {
         ts: Date.now(),
         level,
-        text: String(text || '')
+        text: logNames.shown(text)
       };
       this.recentLogs.unshift(entry);
       if (this.recentLogs.length > LIMITS.MAX_RECENT_LOGS) {
@@ -629,7 +643,7 @@
         this.fullLog.splice(0, drop);
         this.fullLogDropped += drop;
       }
-      this.unsentLog.push({ ...entry, c: general ? '' : (this.caseInfo && this.caseInfo.title) || '' });
+      this.unsentLog.push({ ...entry, c: general ? '' : (this.caseInfo && this.caseInfo.title) || '', ...(bare === null ? {} : { a: bare }) });
       // Told at once when it matters (the page may go away), otherwise at most once a second. In a
       // hidden tab at once as well: Chrome may hold its timers back for a minute.
       if (level === 'error' || level === 'warn' || document.hidden || Date.now() - this.logSentAt > 1000) this._sendLog();
@@ -835,7 +849,7 @@
         });
       };
       const busyNow = () => this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || Boolean(this.watchRun) ||
-        this._hearingsRunning() || Boolean(this.queueRun || this.queueWaiting || this.queueMergeWait);
+        this._hearingsRunning() || Boolean(this.queueRun || this.queueWaiting || this.queueMergeWait || this.hideRunning || this.syncOpening);
       const listMenu = () => (portalQuery.isDanistayQueryPage() ? 'danistay' : 'dosya');
       // The query the list on screen was made with (the queue and the watch open its cases with it)
       const listQuery = () => {
@@ -914,12 +928,14 @@
             downloadedAt: c.downloadedAt || 0,
             canIndex: Boolean(c.downloadedAt),
             newCount: same && this.newInfo ? Number(this.newInfo.count) || 0 : 0,
-            busy: this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || Boolean(this.watchRun) || this._hearingsRunning()
+            busy: this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || Boolean(this.watchRun) || this._hearingsRunning() ||
+              Boolean(this.hideRunning || this.syncOpening)
           };
         },
         act: async (name) => {
           if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
           if (this._isRunActive() || this.watchRun || this._hearingsRunning()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
+          if (name === 'watch' || name === 'download' || name === 'onlyNew') await this._refuseWhileKeptWork();
           if (name === 'index' || name === 'sync' || name === 'select') {
             // The case on screen, not the one last read in this tab (another case after a queue)
             const info = caseWindow.openCaseInfo();
@@ -958,6 +974,7 @@
     async _portalEvrakAct(name, docs, caseHash) {
       if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
       if (this._katipBusy()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
+      if (name === 'read' || name === 'download') await this._refuseWhileKeptWork();
       const rows = await this._evrakRowsNow();
       if (!rows || rows.caseHash !== caseHash) throw new Error('Açık dava dosyası değişti; seçim yeniden yapılmalıdır.');
       const list = (Array.isArray(docs) ? docs : []).filter((d) => d && /^[0-9a-f]{64}$/.test(String(d.h || '')));
@@ -1009,6 +1026,8 @@
         await this._sendBgMessage(MSG.OPEN_INDEX_PAGE, { caseHash: one.h, active: true });
         return '';
       }
+      // (The hiding page is opened all the same: a work under way is told there.)
+      if (name !== 'hide' && name !== 'unwatch') await this._refuseWhileKeptWork();
       if (busyNow()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
       if (name === 'hide') {
         const q = listQuery();
@@ -1167,9 +1186,9 @@
       if (outcome === TYPE_CHECK.FOUND) {
         this._log('ok', `Uzantısız gelen evrak: ${label}. İçeriğinden türü anlaşıldı (${entry.typeLabel}); “.${entry.ext}” uzantısıyla kaydedildi.`);
       } else if (outcome === TYPE_CHECK.NOT_FOUND) {
-        this._log('warn', `Uzantısız gelen evrak: ${label}. Türü içeriğinden anlaşılamadı; dosya olduğu gibi, uzantısız kaydedildi.`);
+        this._log('warn', `Uzantısız gelen evrak: ${logNames.mark(label)}. Türü içeriğinden anlaşılamadı; dosya olduğu gibi, uzantısız kaydedildi.`);
       } else {
-        this._log('error', `Uzantısız gelen evrak: ${label}. Kaydedilemedi. Neden: ${entry.error || 'bilinmiyor'}`);
+        this._log('error', `Uzantısız gelen evrak: ${logNames.mark(label)}. Kaydedilemedi. Neden: ${entry.error ? logNames.mark(entry.error) : 'bilinmiyor'}`);
       }
     }
 
@@ -1306,7 +1325,7 @@
       }
       if (resp.pdfError) {
         this.pdfCopies.push({ label, outcome: 'failed', error: resp.pdfError });
-        this._log('warn', `${label}: PDF kopyası oluşturulamadı; dosya özgün haliyle kaydedildi. Neden: ${resp.pdfError}`);
+        this._log('warn', `${logNames.mark(label)}: PDF kopyası oluşturulamadı; dosya özgün haliyle kaydedildi. Neden: ${logNames.mark(resp.pdfError)}`);
       }
       if (Array.isArray(resp.extracted) && resp.extracted.length) {
         this.pdfCopies.push({ label, outcome: 'extracted', count: resp.extracted.length });
@@ -1315,13 +1334,14 @@
       if (resp.leftOut) this._log('ok', `${label}: içeriğinin tamamı PDF’te ve yanına çıkarılan dosyalarda bulunduğu için arşivin kendisi kaydedilmedi.`);
       if (resp.extractError) {
         this.pdfCopies.push({ label, outcome: 'extractFailed', error: resp.extractError });
-        this._log('warn', `${label}: ${resp.extractError}`);
+        // The reason may name the files inside the archive
+        this._log('warn', `${logNames.mark(label)}: ${logNames.mark(resp.extractError)}`);
       }
       if (Array.isArray(resp.approval)) {
         // Path in the case folder (as the folder steps name it)
         const caseRel = String(relPath || '').split('/').slice(1, -1).concat(String(resp.path || '').split('/').pop()).join('/');
         this._addApprovals([{ path: caseRel, title: label, reasons: resp.approval }]);
-        this._log('warn', `${label}: arşiv otomatik işleme sınırlarını aşıyor (${resp.approval.join('; ')}); PDF’e çevrilmedi, özgün haliyle kaydedildi. Özetteki “Yine de işle” ile işlenebilir.`);
+        this._log('warn', `${logNames.mark(label)}: arşiv otomatik işleme sınırlarını aşıyor (${resp.approval.join('; ')}); PDF’e çevrilmedi, özgün haliyle kaydedildi. Özetteki “Yine de işle” ile işlenebilir.`);
       }
     }
 
@@ -1333,7 +1353,7 @@
       for (const x of list || []) {
         const fields = [...new Set((x.variants || []).map((v) => `“${v.field}”`))];
         if (!fields.length) continue;
-        this._log('warn', `${x.document}: UDF’de ${fields.join(', ')} ${fields.length > 1 ? 'alanları' : 'alanı'} için birbirinden farklı değerler var; PDF’e ilk değer yazıldı. Diğer değerler dizin.html ve dizin.csv’dedir.`);
+        this._log('warn', `${logNames.mark(x.document)}: UDF’de ${fields.join(', ')} ${fields.length > 1 ? 'alanları' : 'alanı'} için birbirinden farklı değerler var; PDF’e ilk değer yazıldı. Diğer değerler dizin.html ve dizin.csv’dedir.`);
       }
     }
 
@@ -1381,6 +1401,40 @@
 
     async _sendBgMessage(type, payload = {}) {
       return chrome.runtime.sendMessage({ type, ...payload });
+    }
+
+    /**
+     * The works kept in the background over the page reloads of the portal's menu: cases being hidden
+     * (in whichever UYAP tab), a case being opened here for a folder sync. The background is asked, as
+     * a page just loaded does not know yet; when it does not answer, what this page knows counts.
+     */
+    async _keptWork() {
+      const resp = await this._sendBgMessage(MSG.PORTAL_BUSY).catch(() => null);
+      const known = resp && resp.ok ? resp : {};
+      return { hide: Boolean(this.hideRunning || known.hide), syncOpen: Boolean(this.syncOpening || known.syncOpen) };
+    }
+
+    /** A work asked for meanwhile is refused with the reason (PORTAL_WORK); type: the message it is asked with. */
+    async _refuseWhileKeptWork(type = MSG.START_BATCH) {
+      const text = PORTAL_WORK.refusal(type, await this._keptWork());
+      if (text) throw new Error(text);
+    }
+
+    /**
+     * A record the background could not write (its store is full or cannot be read) is told in the
+     * log: once for each kind of record until one is written again, not for every document.
+     */
+    _storeAnswer(kind, resp, text) {
+      if (!this.storeFailed) this.storeFailed = new Set();
+      if (resp && resp.ok !== false) {
+        this.storeFailed.delete(kind);
+        return true;
+      }
+      if (!this.storeFailed.has(kind)) {
+        this.storeFailed.add(kind);
+        this._log('warn', `${text} Neden: ${(resp && resp.error) || 'Kâtip’in arka planından yanıt alınamadı'}.`);
+      }
+      return false;
     }
 
     /** A line of the activity log (written by the background only when the log is on): the case by its title, counts only. */
@@ -1591,7 +1645,7 @@
       for (const e of errors.filter(isPdfStep)) {
         outcome.pdfCopies.failed += 1;
         outcome.pdfCopies.message = e.message || '';
-        this._log('warn', e.message || 'Bazı dosyaların PDF kopyası oluşturulamadı.');
+        this._log('warn', e.message ? logNames.mark(e.message) : 'Bazı dosyaların PDF kopyası oluşturulamadı.');
       }
       if (outcome.pdfCopies.made > 0) this._log('ok', `Klasörde bulunan ${outcome.pdfCopies.made} dosyanın PDF kopyası oluşturuldu.`);
       if (pc) this._logVariants(pc.made.map((m) => ({ document: m.source, variants: m.variants })));
@@ -1622,7 +1676,7 @@
         this._logVariants([...byDocument.values()]);
       }
       outcome.variants = (results.caseIndex && Number(results.caseIndex.variants)) || 0;
-      if (outcome.documentMerged.notOurs > 0) this._log('warn', `${outcome.documentMerged.notOurs} evrakın birleşik PDF’i, aynı adda Kâtip’in üretmediği bir dosya bulunduğu için yazılmadı: ${dm.notOurs.join(', ')}`);
+      if (outcome.documentMerged.notOurs > 0) this._log('warn', `${outcome.documentMerged.notOurs} evrakın birleşik PDF’i, aynı adda Kâtip’in üretmediği bir dosya bulunduğu için yazılmadı: ${dm.notOurs.map((n) => logNames.mark(n)).join(', ')}`);
       if (outcome.documentMerged.failed) this._log('warn', outcome.documentMerged.message);
       const heldOut = resp && resp.held;
       if (heldOut) {
@@ -1703,13 +1757,20 @@
     async _readCaseDetails(signal) {
       const absent = { shown: false, ok: false, fields: [], message: '' };
       const { shown, loaded, fields, opened } = await caseTabs.readCaseDetails(this._tabReadHooks(signal, 'Dosya ayrıntı bilgileri okunuyor'));
-      if (!shown) return absent;
+      // Told, so that the missing file is not taken for an error (no word of it was the rule before)
+      if (!shown) {
+        this._log('info', `Bu dava dosyasında Dosya Ayrıntı Bilgileri sekmesi bulunmadı; ${CASE_DETAILS_FILE} yazılmayacak.`);
+        return absent;
+      }
       if (opened) await this._returnToEvrakTab(signal);
       if (fields.length > 0) {
         this._log('info', `Dosya ayrıntı bilgileri okundu: ${fields.length} alan.`);
         return { shown: true, ok: true, fields, message: '' };
       }
-      if (loaded) return absent;
+      if (loaded) {
+        this._log('info', `Dosya Ayrıntı Bilgileri sekmesinde alan–değer bilgisi bulunmadı; ${CASE_DETAILS_FILE} yazılmayacak.`);
+        return absent;
+      }
       const message = 'Dosya Ayrıntı Bilgileri sekmesi zamanında yüklenmedi.';
       this._log('warn', `Dosya ayrıntı bilgileri okunamadı: ${message} İndirme sürüyor; ${CASE_DETAILS_FILE} yazılmayacak.`);
       return { shown: true, ok: false, fields: [], message };
@@ -2009,14 +2070,14 @@
      * has no new documents after it.
      */
     async _saveKnownDocs(hashes, items = null, attachments = null) {
-      if (!this.caseHash || !Array.isArray(hashes)) return;
+      if (!this.caseHash || !Array.isArray(hashes)) return false;
       const per = attachments || (Array.isArray(items) ? selectionLib.attachmentsOf(items) : null);
       const att = per ? selectionLib.attachmentTotals(per) : undefined;
       const resp = await this._sendBgMessage(MSG.SAVE_KNOWN_DOCS, { caseHash: this.caseHash, hashes, att }).catch(() => null);
-      if (resp && resp.ok) {
-        this.newInfo = { baseline: selectionLib.BASELINE.KNOWN, at: Number(resp.at) || Date.now(), count: 0, exact: true };
-        this._watchAction({ type: 'seen', h: this.caseHash }).catch(() => {});
-      }
+      if (!this._storeAnswer('known', resp, 'Davanın evrak listesi tarayıcıya kaydedilemedi; yeni evraklar bu listeyle belirlendiği için bu davada yeni evrak sayısı ve dava takibi önceki kayda göre çalışır.')) return false;
+      this.newInfo = { baseline: selectionLib.BASELINE.KNOWN, at: Number(resp.at) || Date.now(), count: 0, exact: true };
+      this._watchAction({ type: 'seen', h: this.caseHash }).catch(() => {});
+      return true;
     }
 
     /** Watches the page for a case window being opened or its list changing (debounced). */
@@ -2406,7 +2467,7 @@
           } else {
             streak += 1;
             gaveUp.add(waiting[i].ref);
-            this._log('warn', `${waiting[i].label}: ekleri portalda açılamadı (${res.message}).`);
+            this._log('warn', `${logNames.mark(waiting[i].label)}: ekleri portalda açılamadı (${logNames.mark(res.message || 'neden bildirilmedi')}).`);
             if (streak >= ATTACHMENT_FAILURE_STREAK_LIMIT) {
               this._log('warn', `UYAP art arda ${streak} evrakın eklerini açmadığı için bu sayfadaki diğer ekler denenmedi.`);
               break;
@@ -2450,13 +2511,13 @@
         this._log('info', `UYAP’ın bildirdiği toplam: ${items.length + missing} dosya. Portalda listelenen: ${items.length}; bildirilip gösterilmeyen ek: ${missing}.`);
       }
       if (notShown.length > 0) {
-        this._log('warn', `UYAP ${notShown.length} evrakın eki olduğunu bildiriyor ancak “Ekleri Göster” açıldığında ek göstermiyor; bu ekler indirilemez (dava dosyasında kendi başına zaten listelenen belgeler olmaları beklenir; portal hangi belge olduklarını bildirmez): ${listLabels(notShown)}.`);
+        this._log('warn', `UYAP ${notShown.length} evrakın eki olduğunu bildiriyor ancak “Ekleri Göster” açıldığında ek göstermiyor; bu ekler indirilemez (dava dosyasında kendi başına zaten listelenen belgeler olmaları beklenir; portal hangi belge olduklarını bildirmez): ${listLabels(notShown, 12, logNames.mark)}.`);
       }
       if (fewer.length > 0) {
-        this._log('warn', `UYAP ${fewer.length} evrakta bildirdiğinden az ek gösteriyor: ${fewer.slice(0, 12).map((it) => `${it.label} (bildirilen ${it.announcedAttachments}, gösterilen ${it.childCount})`).join(', ')}.`);
+        this._log('warn', `UYAP ${fewer.length} evrakta bildirdiğinden az ek gösteriyor: ${fewer.slice(0, 12).map((it) => `${logNames.mark(it.label)} (bildirilen ${it.announcedAttachments}, gösterilen ${it.childCount})`).join(', ')}.`);
       }
       if (notRead.length > 0) {
-        this._log('warn', `${notRead.length} evrakın ekleri portalda açılamadığı için bu indirmede inmeyecek: ${listLabels(notRead)}.`);
+        this._log('warn', `${notRead.length} evrakın ekleri portalda açılamadığı için bu indirmede inmeyecek: ${listLabels(notRead, 12, logNames.mark)}.`);
       }
     }
 
@@ -2554,13 +2615,20 @@
      *   → { caseHash, page, totalPages, reason: '' | 'pages' | 'lazy', byEl: Map(el → doc), docs }
      */
     async _evrakRowsNow() {
-      const info = caseWindow.openCaseInfo();
+      // Every row's addition asks, and the signature reads the whole tree: read anew for each row, the
+      // work grew with the square of the rows and a tree of many documents froze the tab.
+      if (!this._treeNow) {
+        this._treeNow = ns.portal.dom.oncePerTurn(() => {
+          const open = caseWindow.openCaseInfo();
+          return { info: open, sig: open && open.title ? documentTree.treeSignature() : '' };
+        });
+      }
+      const { info, sig } = this._treeNow();
       if (!info || !info.title) {
         this.treeKnown = null;
         this._evrakCache = null;
         return null;
       }
-      const sig = documentTree.treeSignature();
       const cached = this._evrakCache;
       if (cached && sig && cached.sig === sig && Date.now() - cached.at < 4000) return cached.value;
       // Every row's addition asks at once: one reading serves them all
@@ -2634,7 +2702,8 @@
     /** Whether a work of Kâtip runs in this tab (the Evrak tab's additions are taken away meanwhile). */
     _katipBusy() {
       return this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || this.runStatus === RUN_STATUS.STOPPING ||
-        Boolean(this.watchRun) || this._hearingsRunning() || Boolean(this.queueRun || this.queueWaiting || this.queueMergeWait);
+        Boolean(this.watchRun) || this._hearingsRunning() || Boolean(this.queueRun || this.queueWaiting || this.queueMergeWait) ||
+        Boolean(this.hideRunning || this.syncOpening);
     }
 
     /**
@@ -3308,8 +3377,14 @@
             const timer = setTimeout(() => ctrl.abort(), 6000);
             try {
               const resp = await fetch(parsed.href, { credentials: 'include', signal: ctrl.signal });
-              const buf = await resp.arrayBuffer();
-              if (buf.byteLength <= 64 * 1024) html = new TextDecoder('utf-8').decode(buf);
+              // An error page is small. What is larger (asked again, UYAP may give the document itself)
+              // is not read at all.
+              if ((Number(resp.headers.get('content-length')) || 0) > 64 * 1024) {
+                ctrl.abort();
+              } else {
+                const buf = await resp.arrayBuffer();
+                if (buf.byteLength <= 64 * 1024) html = new TextDecoder('utf-8').decode(buf);
+              }
             } finally {
               clearTimeout(timer);
             }
@@ -3336,7 +3411,7 @@
         );
         this.currentActionText = 'UYAP oturumu sona erdi. Yeniden giriş bekleniyor.';
         this._logPageState('oturum sona erdi');
-        this._log('error', `Oturum sona erdi (${item && item.label ? item.label : 'evrak'}): ${err && err.message ? err.message : ''}${err && err.detail ? ` [${err.detail}]` : ''}`);
+        this._log('error', `Oturum sona erdi (${item && item.label ? logNames.mark(item.label) : 'evrak'}): ${err && err.message ? err.message : ''}${err && err.detail ? ` [${logNames.mark(err.detail)}]` : ''}`);
         await this._keepSessionCheckpoint('SESSION_EXPIRED');
       }
     }
@@ -3425,7 +3500,7 @@
         // A portal download that belonged to no document in progress (e.g. a late answer to an
         // attempt that had already failed or been stopped): removed instead of left in Chrome's
         // download folder under UYAP's own name.
-        this._log('warn', `Hiçbir evrakla eşleşmeyen geç bir indirme (${evt.name || 'adı bilinmiyor'}) silindi; dava klasörü dışına kaydedilmedi.`);
+        this._log('warn', `Hiçbir evrakla eşleşmeyen geç bir indirme (${evt.name ? logNames.mark(evt.name) : 'adı bilinmiyor'}) silindi; dava klasörü dışına kaydedilmedi.`);
         // It may come after the run's log was written into the case folder
         if (this.writeTarget && !this._isRunActive()) this._saveCaseLog();
         this._emitStateUpdate();
@@ -3704,7 +3779,7 @@
           await saveOutcome.cleanup(signal);
           if (directEvt.completedByChrome) {
             await bridge.call('CLEAR_CAPTURE');
-            this._log('warn', `"${displayLabel}" Chrome indirme klasörüne kaydedildi (seçilen klasöre yazılamadı).`);
+            this._log('warn', `"${logNames.mark(displayLabel)}" Chrome indirme klasörüne kaydedildi (seçilen klasöre yazılamadı).`);
             await sleep(this._computeJitteredDelay(), signal);
             safeReleaseMutex();
             return { ok: true, downloadId: directEvt.downloadId, mode: DOWNLOAD_MODE.PRIMARY_EVENTS };
@@ -3803,7 +3878,7 @@
         }
 
         // Early detection: chrome.downloads.onCreated did not fire within earlyEventDetectMs
-        this._log('warn', `"${item.label}" için Chrome indirme olayı alınamadı; alternatif akış devreye alınıyor.`);
+        this._log('warn', `"${logNames.mark(item.label)}" için Chrome indirme olayı alınamadı; alternatif akış devreye alınıyor.`);
 
         const bridgeCaptureResp = await bridge.call('GET_CAPTURED', { includeDataUrl: true }, 6000);
         const captured = bridgeCaptureResp && bridgeCaptureResp.captured ? bridgeCaptureResp.captured : null;
@@ -4326,12 +4401,12 @@
               statsTracker.consecutiveEarlyNoEventFailures = 0;
               this.sessionCompletedHashes.add(item.docHash);
               if (item.inMemoryEvrakId) this.sessionSeenEvrakIds.add(item.inMemoryEvrakId);
-              await this._sendBgMessage(MSG.MARK_HASH_COMPLETED, {
+              this._storeAnswer('history', await this._sendBgMessage(MSG.MARK_HASH_COMPLETED, {
                 caseHash: this.caseHash,
                 docHash: item.docHash,
                 downloadId: res.downloadId || null,
                 location: this.writeTarget ? 'folder' : 'downloads'
-              }).catch(() => {});
+              }).catch(() => null), HISTORY_NOT_KEPT);
               const label = item.isAttachment && item.parentLabel ? `${item.parentLabel} › ${item.label}` : item.label;
               this._log('info', `Dosyası zaten kayıtlı: ${label} (“${res.existingName}”); kopya yazılmadı.`);
               this._emitStateUpdate();
@@ -4348,12 +4423,12 @@
               if (item.inMemoryEvrakId) {
                 this.sessionSeenEvrakIds.add(item.inMemoryEvrakId);
               }
-              await this._sendBgMessage(MSG.MARK_HASH_COMPLETED, {
+              this._storeAnswer('history', await this._sendBgMessage(MSG.MARK_HASH_COMPLETED, {
                 caseHash: this.caseHash,
                 docHash: item.docHash,
                 downloadId: res.downloadId || null,
                 location: this.writeTarget ? 'folder' : 'downloads'
-              }).catch(() => {});
+              }).catch(() => null), HISTORY_NOT_KEPT);
 
               const displayLabel = item.isAttachment && item.parentLabel
                 ? `${item.parentLabel} › ${item.label}`
@@ -4390,7 +4465,7 @@
               }
               if (verdict.kind === ERROR_PAGE_KIND.DENIED && !this.deniedGuardOff) {
                 this.errorPageStreak = 0;
-                this._log('warn', `${item.label}: ${documentErrorText(verdict)}${err.detail ? ` [${err.detail}]` : ''}`);
+                this._log('warn', `${logNames.mark(item.label)}: ${documentErrorText(verdict, logNames.mark)}${err.detail ? ` [${logNames.mark(err.detail)}]` : ''}`);
                 await this._pauseForDeniedAccess(verdict);
                 await this._waitIfPausedOrAborted(signal);
                 if (this.streakDecision !== 'skip') {
@@ -4413,7 +4488,7 @@
                   const ms = waits[item.storageWaits - 1];
                   const label = item.isAttachment && item.parentLabel ? `${item.parentLabel} › ${item.label}` : item.label;
                   const when = ms >= 60000 ? `${Math.round(ms / 60000)} dakika` : `${Math.max(1, Math.round(ms / 1000))} saniye`;
-                  this._log('warn', `${label}: ${documentErrorText(verdict)}. Geçici olabilir; ${when} sonra yeniden denenecek (${item.storageWaits}/${waits.length}).`);
+                  this._log('warn', `${logNames.mark(label)}: ${documentErrorText(verdict, logNames.mark)}. Geçici olabilir; ${when} sonra yeniden denenecek (${item.storageWaits}/${waits.length}).`);
                   this.currentActionText = `UYAP evrakı şu an veremedi; “${label}” ${when} sonra yeniden denenecek (${item.storageWaits}/${waits.length}).`;
                   this._emitStateUpdate();
                   await sleep(ms, signal);
@@ -4425,7 +4500,8 @@
               this.errorPageStreak = (this.errorPageStreak || 0) + 1;
               lastErr = new Error(documentErrorText(verdict));
               lastErr.code = 'DOCUMENT_ERROR';
-              this._log('warn', `${item.label}: ${lastErr.message}${err.detail ? ` [${err.detail}]` : ''}`);
+              // UYAP's message and the name it sent are marked, as the document's name is
+              this._log('warn', `${logNames.mark(item.label)}: ${documentErrorText(verdict, logNames.mark)}${err.detail ? ` [${logNames.mark(err.detail)}]` : ''}`);
               if (![ERROR_PAGE_KIND.DOCUMENT, ERROR_PAGE_KIND.STORAGE].includes(verdict.kind)) this._logPageState('tanınmayan hata sayfası');
               if (this.errorPageStreak >= ERROR_PAGE_STREAK_LIMIT && !this.errorStreakGuardOff) {
                 // “Devam et”: this document is tried again and a new streak pauses again.
@@ -4511,7 +4587,7 @@
             }
 
             if (attempt < maxAttempts) {
-              this._log('warn', `Yeniden deneniyor (${attempt}/${maxAttempts - 1}): ${item.label}. Neden: ${err.message}`);
+              this._log('warn', `Yeniden deneniyor (${attempt}/${maxAttempts - 1}): ${logNames.mark(item.label)}. Neden: ${logNames.mark(err.message || String(err))}`);
               await sleep(1400 * attempt, signal);
             }
           }
@@ -4529,7 +4605,7 @@
             error: errMsg
           });
         }
-        this._log('error', `Başarısız: ${item.label}. Neden: ${errMsg}`);
+        this._log('error', `Başarısız: ${logNames.mark(item.label)}. Neden: ${logNames.mark(errMsg)}`);
         if (!lastErr || lastErr.code !== 'DOCUMENT_ERROR') this._logPageState('evrak indirilemedi');
         if (item.sentWithoutExtension) {
           this._recordTypeCheck(item, TYPE_CHECK.FAILED, { error: errMsg });
@@ -4645,12 +4721,12 @@
       if (this.progress.skipped > 0) this._emitStateUpdate();
       if (foundOnDisk.length > 0) {
         // Kept in the history as found in the folder (as the folder-sync page does).
-        await this._sendBgMessage(MSG.MARK_HASHES_BULK_COMPLETED, {
+        this._storeAnswer('history', await this._sendBgMessage(MSG.MARK_HASHES_BULK_COMPLETED, {
           caseHash: this.caseHash,
           docHashes: foundOnDisk,
           replaceExisting: false,
           location: 'folder'
-        }).catch(() => {});
+        }).catch(() => null), HISTORY_NOT_KEPT);
       }
 
       this._emitStateUpdate();
@@ -5021,9 +5097,9 @@
         this._log('warn', typeNotice);
       }
       if (unread.length > 0) {
-        const notice = `${unread.length} evrakın ekleri portalda açılamadığı için indirilmedi: ${listLabels(unread, 5)}. Bir süre sonra “Kalanları indir” ile yeniden denenmelidir.`;
-        this.warningBanner = [typeNotice, notice].filter(Boolean).join(' ');
-        this._log('warn', notice);
+        const noticeOf = (wrap) => `${unread.length} evrakın ekleri portalda açılamadığı için indirilmedi: ${listLabels(unread, 5, wrap)}. Bir süre sonra “Kalanları indir” ile yeniden denenmelidir.`;
+        this.warningBanner = [typeNotice, noticeOf()].filter(Boolean).join(' ');
+        this._log('warn', noticeOf(logNames.mark));
       }
       this.finishSummary = this._buildFinishSummary(outputs);
       this._alreadyCache = null;
@@ -5340,7 +5416,7 @@
      * opened next reads it. Nothing is started while another work runs in this tab.
      */
     openCaseForSync() {
-      if (this._isRunActive() || this.queueRun || this.queueWaiting || this.watchRun) {
+      if (this._isRunActive() || this.queueRun || this.queueWaiting || this.watchRun || this.hideRunning) {
         throw new Error('UYAP sekmesinde süren bir işlem var; bittikten sonra yeniden deneyin.');
       }
       // (Not _runInBackground: that marks the tab as busy with a queue, which this work checks.)
@@ -5367,12 +5443,24 @@
     }
 
     async _continueHideJob() {
+      const HIDE_CUT_LOG = 'Dava dosyası gizleme: bir adım tamamlanamadığı için işlem yarıda kaldı. Kalan dava dosyaları için işlem yapılmadı; sonuç Kâtip’in gizleme sayfasındadır.';
+      const HIDE_CUT_TEXT = 'İşlem yarıda kaldı: bir adım tamamlanamadı (Kâtip’in arka planından yanıt gelmedi ya da adım hata verdi).';
       if (this.hideRunning || this.syncOpening || this._watchBusy()) return false;
       const first = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'begin' }).catch(() => null);
+      // Not answered at all: were the work this tab's, its record would say “running” with nobody working
+      // on it. It is closed (the background does nothing when the work is over or is not this tab's).
+      if (!first) {
+        const closed = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', result: { error: HIDE_CUT_TEXT } }).catch(() => null);
+        if (closed && closed.ok) this._log('warn', HIDE_CUT_LOG, { general: true });
+      }
       if (!first || !first.ok || !first.job || first.job.state !== 'running') return false;
       this.hideRunning = true;
+      this._ensureBackgroundPort();
       const controller = new AbortController();
       const { signal } = controller;
+      // Whether the background's record may still say “running” when this page stops working on it
+      let open = true;
+      const over = (resp) => Boolean(resp && resp.ok && resp.job && resp.job.state !== 'running');
       try {
         await Promise.race([bridge.prepare().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 10000))]);
         let job = first.job;
@@ -5387,21 +5475,32 @@
           } catch (err) {
             if (err && err.name === 'AbortError') throw err;
             if (err && err.code === 'SESSION_EXPIRED') {
-              await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', result: { error: 'UYAP oturumu sona erdi.' } }).catch(() => null);
+              const told = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', result: { error: 'UYAP oturumu sona erdi.' } }).catch(() => null);
+              if (told && told.ok) open = false;
               this._log('warn', 'Dava dosyası gizleme: UYAP oturumu sona erdiği için işlem yarıda kaldı.', { general: true });
               break;
             }
             result = { outcome: 'failed', error: this._withoutCaseName((err && err.message) || String(err)) };
           }
           const next = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'item', result }).catch(() => null);
+          if (over(next)) open = false;
           if (!next || !next.ok || !next.job || next.job.state !== 'running') break;
           const again = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'begin' }).catch(() => null);
+          if (over(again)) open = false;
           if (!again || !again.ok || !again.job || again.job.state !== 'running') break;
           job = again.job;
         }
       } finally {
+        // A step that was not answered, or an error on the way: the record would say “running” until its
+        // time limit and every other work in every UYAP tab would be refused meanwhile. It is closed as
+        // cut off (the background does nothing when the work is over or is not this tab's).
+        if (open) {
+          const closed = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', result: { error: HIDE_CUT_TEXT } }).catch(() => null);
+          if (closed && closed.ok) this._log('warn', HIDE_CUT_LOG, { general: true });
+        }
         this.hideRunning = false;
         this.currentActionText = '';
+        this._closeBackgroundPortIfIdle();
         this._emitStateUpdate();
       }
       return true;
@@ -5548,11 +5647,12 @@
      * looked for with its query, then by its esas no; once open, the folder sync page is opened.
      */
     async _continueSyncOpen() {
-      if (this.syncOpening || this._isRunActive() || this.queueRun || this.queueWaiting || this.watchRun) return false;
+      if (this.syncOpening || this.hideRunning || this._isRunActive() || this.queueRun || this.queueWaiting || this.watchRun) return false;
       const step = await this._sendBgMessage(MSG.SYNC_OPEN_STEP, { op: 'begin' }).catch(() => null);
       if (!step || !step.ok || !step.rec) return false;
       const rec = step.rec;
       this.syncOpening = true;
+      this._ensureBackgroundPort();
       // The portal's menu links run "javascript:" addresses: clicked in the page's world.
       await Promise.race([bridge.prepare().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 10000))]);
       const queries = [rec.query, ...portalQuery.esasNoQueries(rec.query, rec.esas || null)];
@@ -5592,6 +5692,7 @@
         return true;
       } finally {
         this.syncOpening = false;
+        this._closeBackgroundPortIfIdle();
         this._emitStateUpdate();
       }
     }
@@ -6355,13 +6456,22 @@
       const until = Date.now() + 10000;
       while (!portalQuery.isMenuShown() && Date.now() < until) await sleep(500);
       if (!portalQuery.isMenuShown()) return;
-      const idle = !this._watchBusy() && isAgreementAccepted(await readAgreementRecord());
+      const idle = await this._watchIdle();
       // A queue of this tab that paused when the session ended: offered to go on, only by the user.
       if (idle && (await this._askQueueAfterLogin())) return;
       const answer = await this._sendBgMessage(MSG.WATCH_PORTAL, { idle }).catch(() => null);
       if (answer && answer.ask && Array.isArray(answer.due) && (answer.due.length || answer.listDue)) {
         this._askWatchCheck(answer.due, answer.listDue === true).catch((err) => this._log('error', `Dava takibi: ${(err && err.message) || err}`, { general: true }));
       }
+    }
+
+    /**
+     * Whether this page may ask about what fell due. Cases being hidden (in whichever tab), a case being
+     * opened for a sync: nothing is asked now, and the question is not spent either (the background marks
+     * it as asked when it answers “ask”).
+     */
+    async _watchIdle() {
+      return !this._watchBusy() && isAgreementAccepted(await readAgreementRecord()) && !PORTAL_WORK.refusal(MSG.WATCH_CHECK, await this._keptWork());
     }
 
     /**
@@ -6372,7 +6482,7 @@
       if (this.watchAsking || pageState.isSessionEndedPage() || !portalQuery.isMenuShown()) return;
       const st = await this._watchState();
       if (st && st.run) return;
-      const idle = !this._watchBusy() && isAgreementAccepted(await readAgreementRecord());
+      const idle = await this._watchIdle();
       const answer = await this._sendBgMessage(MSG.WATCH_PORTAL, { idle, timed: true }).catch(() => null);
       if (answer && answer.ask && Array.isArray(answer.due) && (answer.due.length || answer.listDue)) {
         this._askWatchCheck(answer.due, answer.listDue === true).catch((err) => this._log('error', `Dava takibi: ${(err && err.message) || err}`, { general: true }));
@@ -6398,7 +6508,8 @@
         });
         if (choice !== 'go') return;
         if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return;
-        await this.resumeQueue().catch((err) => this._log('error', `Dava kuyruğu sürdürülemedi: ${(err && err.message) || err}`, { general: true }));
+        // Asked from this page, not with a message: refused as the message would be (cases being hidden in another tab)
+        await this._refuseWhileKeptWork(MSG.QUEUE_RESUME).then(() => this.resumeQueue()).catch((err) => this._log('error', `Dava kuyruğu sürdürülemedi: ${(err && err.message) || err}`, { general: true }));
       });
       return true;
     }
@@ -6423,6 +6534,8 @@
       try {
         await this._whenVisible();
         if (this._watchBusy()) return;
+        // (Cases being hidden meanwhile, in whichever tab: the question is shown all the same — unseen, it would
+        // be spent for this UYAP session — and “Şimdi denetle” is refused below with the reason.)
         const n = due.length;
         const minutes = Math.max(1, Math.round((n * 25 + (listDue ? 60 : 0)) / 60));
         const what = [n ? `takip süresi dolan ${n} dava` : '', listDue ? 'yenileme süresi dolan dava listesi' : ''].filter(Boolean).join(' ve ');
@@ -6438,6 +6551,8 @@
         });
         if (choice === 'go') {
           if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return;
+          // The answer may have come long after the question
+          await this._refuseWhileKeptWork(MSG.WATCH_CHECK);
           await this.startWatchCheck(due, { list: listDue });
         } else if (choice === 'skip') {
           if (n) await this._watchAction({ type: 'skip', hs: due });
@@ -6677,16 +6792,19 @@
       const r = await this._newHashesFor(hashes);
       let newCount = 0;
       let baseline = false;
+      let baseKept = true;
       if (r.baseline !== selectionLib.BASELINE.KNOWN) {
-        // No list of a finished download: the list read now is what later documents are compared with.
-        await this._saveKnownDocs(hashes, null, attachments);
+        // No list kept for the case: the list read now is what later documents are compared with.
+        baseKept = await this._saveKnownDocs(hashes, null, attachments);
         baseline = true;
       } else {
         newCount = r.newHashes.size + selectionLib.newAttachmentCount(attachments, r.known, r.newHashes);
       }
       const rec = await this._watchState().then((st) => (st ? caseWatch.findCase(st.watch, c.h) : null)).catch(() => null);
-      if (baseline) {
-        this._log('info', `Dava takibi: davanın bu tarayıcıda tamamlanmış bir indirmesi olmadığı için şimdiki evrak listesi (${hashes.length + pending} evrak) taban alındı; bundan sonra eklenenler yeni sayılır.`);
+      if (baseline && !baseKept) {
+        this._log('warn', `Dava takibi: şimdiki evrak listesi (${hashes.length + pending} evrak) saklanamadığı için taban alınamadı; liste saklanana kadar bu davada yeni evrak bildirilemez.`);
+      } else if (baseline) {
+        this._log('info', `Dava takibi: davanın bu tarayıcıda saklanmış bir evrak listesi olmadığı için şimdiki evrak listesi (${hashes.length + pending} evrak) taban alındı; bundan sonra eklenenler yeni sayılır.`);
       } else if (!rec || rec.status !== S.CHECKED || rec.newCount !== newCount) {
         this._log(newCount ? 'warn' : 'info', newCount ? `Dava takibi: son tamamlanan indirmeden bu yana ${newCount} yeni evrak var.` : 'Dava takibi: yeni evrak yok.');
       }
@@ -7127,6 +7245,11 @@
           }
           if (this._hearingsRunning() && HEARING_BLOCKED.has(message.type)) {
             throw new Error('Bu sekmede duruşmalar sorgulanıyor. İndirme ve dava listesi işlemleri, sorgu bittikten ya da durdurulduktan sonra yapılabilir.');
+          }
+          // Cases being hidden, a case being opened for a sync: the portal's page is theirs until they
+          // end (a step of a hearings query already under way goes on; stopping is never refused).
+          if (PORTAL_WORK.REFUSED.has(message.type) && !(message.type === MSG.HEARINGS_STEP && this._hearingsRunning())) {
+            await this._refuseWhileKeptWork(message.type);
           }
           switch (message.type) {
             case MSG.HEARINGS_STEP:

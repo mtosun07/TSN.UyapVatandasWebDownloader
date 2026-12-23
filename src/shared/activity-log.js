@@ -306,6 +306,97 @@
     return k;
   }
 
+  const MAX_KEPT_CHAINS = 200;
+  const MAX_KEPT_SEGMENTS = 1000;
+  /** The largest keyring file written, and so the largest read back (bytes). */
+  const KEYRING_FILE_MAX = 4 * 1024 * 1024;
+
+  /** No field of a keyring is longer than this (a public key takes 1,580 characters, a wrap far fewer). */
+  const KEYRING_FIELD_MAX = 4096;
+
+  /**
+   * A keyring as the folder's file holds it: password wraps only, known fields only, always in one order.
+   * A segment or a wrap with a field longer than any true one has is left out.
+   */
+  function fileKeyring(raw, maxSegments = Infinity) {
+    const short = (...values) => values.every((v) => v === undefined || typeof v === 'number' || (typeof v === 'string' && v.length <= KEYRING_FIELD_MAX));
+    const k = portableKeyring(raw);
+    k.kesimler = Object.fromEntries(Object.entries(k.kesimler).filter(([, s]) => short(s.pk, s.at, s.neden)).slice(0, maxSegments).map(([ks, s]) => [ks, {
+      ...s,
+      sarmalar: s.sarmalar.filter((w) => short(w.salt, w.iv, w.w, w.at))
+        .map((w) => ({ kdf: w.kdf, it: w.it, salt: w.salt, iv: w.iv, w: w.w, ...(typeof w.at === 'string' || typeof w.at === 'number' ? { at: w.at } : {}) }))
+    }]));
+    return k;
+  }
+
+  /** When a wrap was made (0 when it does not say). */
+  function wrapTime(w) {
+    const t = typeof w.at === 'number' ? w.at : Date.parse(w.at);
+    return Number.isFinite(t) ? t : 0;
+  }
+
+  /**
+   * The text of the keyring file in the folder, from three sources:
+   *   own    the keyrings of the chains this profile wrote itself: written as they are now (a password
+   *          changed here leaves no older wrap in the file);
+   *   taken  those of the chains this profile took from a backup. The backup may be older than the
+   *          file, so what the file holds for the same chain is joined to them: a segment the backup
+   *          does not have, and in a segment both have the wraps made after every wrap here (a password
+   *          set after the backup was made). Once this profile wraps the segment anew, the older wraps
+   *          of the file go: an old password opens nothing then, as in this profile;
+   *   the file as it is: what it holds for chains that are not this profile's is kept — a chain written
+   *          before the extension was taken out and put in again, before every record was reset, or by
+   *          another profile writing into the same folder. Their records are in the folder; with their
+   *          keyrings written over, the right password would not open them any more.
+   * What comes from the file is cleaned as a keyring is; a file that is no keyring file gives nothing.
+   * The chains are written in the order of their names, so two profiles that hold different chains
+   * write the same text into one folder. A text that would be larger than a keyring file may be keeps
+   * fewer foreign chains, then fewer of the taken ones (their keys stay in this profile); what is still
+   * larger is not to be written (the caller looks at KEYRING_FILE_MAX).
+   */
+  function keyringFileText(own, existingText, taken) {
+    const have = new Set();
+    // A chain is named once: the first one given stays
+    const first = (list) => (Array.isArray(list) ? list : []).map((k) => fileKeyring(k)).filter((k) => k.z && !have.has(k.z) && have.add(k.z));
+    const mine = first(own);
+    const joined = first(taken);
+    const there = new Map();
+    try {
+      const old = JSON.parse(String(existingText || 'null'));
+      for (const raw of isObj(old) && old.bicim === FORMAT && Array.isArray(old.zincirler) ? old.zincirler : []) {
+        if (!isObj(raw) || !isChainId(raw.z) || there.has(raw.z)) continue;
+        const k = fileKeyring(raw, MAX_KEPT_SEGMENTS);
+        if (Object.keys(k.kesimler).length) there.set(raw.z, k);
+      }
+    } catch {
+      // Not a keyring file: nothing of it is kept
+    }
+    for (const k of joined) {
+      const old = there.get(k.z);
+      for (const [ks, seg] of Object.entries(old ? old.kesimler : {})) {
+        const has = k.kesimler[ks];
+        if (!has) k.kesimler[ks] = seg;
+        else if (has.pk === seg.pk) {
+          const newest = Math.max(0, ...has.sarmalar.map(wrapTime));
+          const seen = new Set(has.sarmalar.map((w) => w.w));
+          has.sarmalar = [...has.sarmalar, ...seg.sarmalar.filter((w) => !seen.has(w.w) && wrapTime(w) > newest)].slice(0, MAX_WRAPS);
+        }
+      }
+    }
+    const kept = [];
+    for (const [z, k] of there) {
+      if (kept.length >= MAX_KEPT_CHAINS) break;
+      if (!have.has(z)) kept.push(k);
+    }
+    const text = () => `${JSON.stringify({ bicim: FORMAT, v: VERSION, zincirler: [...mine, ...joined, ...kept].sort((a, b) => (a.z < b.z ? -1 : a.z > b.z ? 1 : 0)) }, null, 2)}\n`;
+    let out = text();
+    while ((kept.length || joined.length) && new TextEncoder().encode(out).length > KEYRING_FILE_MAX) {
+      (kept.length ? kept : joined).pop();
+      out = text();
+    }
+    return out;
+  }
+
   /* ---------------------------------------------------------------- checking the chain */
 
   /**
@@ -569,6 +660,7 @@
     ITERATIONS,
     EPOCH_MAX_LINES,
     MAX_WRAPS,
+    KEYRING_FILE_MAX,
     isChainId,
     EPOCH_MAX_MS,
     MIN_CHROME,
@@ -599,6 +691,7 @@
     seedMatches,
     cleanKeyring,
     portableKeyring,
+    keyringFileText,
     createVerifier,
     verify,
     openSegments,

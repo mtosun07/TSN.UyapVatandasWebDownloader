@@ -3206,11 +3206,48 @@ test('UYAP error pages: only the session message is a session end; other pages f
   assert.equal(errorPage.classifyErrorPage(page('http://avukatic.uyap.gov.tr/AVUKATWeb/exec returned Http.status:500 none')).kind, K.UNKNOWN);
   assert.equal(errorPage.classifyErrorPage(null).kind, K.UNREADABLE);
   assert.equal(errorPage.classifyErrorPage('   ').kind, K.UNREADABLE);
-  assert.equal(errorPage.classifyErrorPage('<html><body>Beklenmeyen bir durum</body></html>').kind, K.UNKNOWN);
+  // Without UYAP's message cell nothing is quoted: what was read may be a document that reads as text
+  assert.deepEqual(errorPage.classifyErrorPage('<html><body>Beklenmeyen bir durum</body></html>'), { kind: K.UNREADABLE, message: '' });
+  const texts = {
+    html: '<html><head><title>Dilekçe</title></head><body><p>SAYIN MAHKEMEYE, davacı Ad Soyad vekili olarak…</p></body></html>',
+    rtf: '{\\rtf1\\ansi\\deff0 {\\fonttbl{\\f0 Arial;}} SAYIN MAHKEMEYE, davacı Ad Soyad vekili olarak\\par}',
+    plain: 'SAYIN MAHKEMEYE\r\n\tDavacı Ad Soyad vekili olarak…',
+    xml: '<?xml version="1.0" encoding="UTF-8"?><belge><taraf>Ad Soyad</taraf></belge>'
+  };
+  for (const [name, text] of Object.entries(texts)) {
+    assert.deepEqual(errorPage.classifyErrorPage(text), { kind: K.UNREADABLE, message: '' }, name);
+    assert.doesNotMatch(errorPage.documentErrorText(errorPage.classifyErrorPage(text)), /Ad Soyad|MAHKEME|“/, name);
+  }
+  // A message known from the error pages is still recognised without the cell, and still not quoted
+  assert.deepEqual(errorPage.classifyErrorPage('<html><body>Doğrulama hatası.Lütfen tekrar deneyiniz. Ad Soyad</body></html>'), { kind: K.SESSION, message: '' });
+  assert.deepEqual(errorPage.classifyErrorPage('<html><body>Döküman saklama sistemine ulaşırken hata oluştu</body></html>'), { kind: K.STORAGE, message: '' });
+  assert.equal(errorPage.documentErrorText({ kind: K.UNKNOWN, message: 'x' }, (s) => `<${s}>`), 'UYAP bu evrak için tanınmayan bir hata sayfası (Hata.html) gönderdi: “<x>”');
   assert.match(errorPage.documentErrorText(doc), /^UYAP bu evrakı veremedi; .*“Birkaç defa/);
   assert.match(errorPage.documentErrorText(odd), /tanınmayan bir hata sayfası/);
   assert.match(errorPage.documentErrorText({ kind: K.UNREADABLE, message: '' }), /içeriği okunamadığı/);
   assert.ok(errorPage.errorPageMessage('<b>' + 'x'.repeat(400) + '</b>').length <= 300);
+  // Asked again, UYAP may give the document itself: it is not a page, is asked for again and never quoted
+  const dec = (bytes) => new TextDecoder('utf-8').decode(Uint8Array.from(bytes));
+  const ascii = (s) => Array.from(s, (c) => c.charCodeAt(0));
+  const files = {
+    pdf: dec([...ascii('%PDF-1.4\n%'), 0xe2, 0xe3, 0xcf, 0xd3, ...ascii('\n1 0 obj\n<< /Type /Catalog >>\nendobj\n')]),
+    udf: dec([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x08, 0x08, 0x08, 0x00, ...ascii('content.xml'), 0x00, 0x01, 0x9c]),
+    tiff: dec([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x0e, 0x00, ...ascii('abc')]),
+    jpeg: dec([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, ...ascii('JFIF'), 0x00, 0x01, 0x01])
+  };
+  for (const [name, text] of Object.entries(files)) {
+    assert.deepEqual(errorPage.classifyErrorPage(text), { kind: K.UNREADABLE, message: '' }, name);
+    assert.doesNotMatch(errorPage.documentErrorText(errorPage.classifyErrorPage(text)), /PDF|content\.xml|JFIF|“/, name);
+  }
+  // A page stays a page: tabs and line ends, letters of another encoding read as UTF-8 (the cell is
+  // still found; without the cell such a page is asked for again, as any answer without it)
+  const latin5 = (cell) => dec([...ascii(`<html><body>\r\n\t${cell ? '<table><tr><td><b>Hata Mesaj' : ''}`), ...(cell ? [0xfd, ...ascii(':</b></td>\r\n\t<td>')] : []), ...ascii('Do'), 0xf0, ...ascii('rulama hatas'), 0xfd, ...ascii('.L'), 0xfc, ...ascii(`tfen tekrar deneyiniz.${cell ? '</td></tr></table>' : ''}</body></html>`)]);
+  assert.equal(errorPage.classifyErrorPage(latin5(true)).kind, K.UNKNOWN);
+  assert.match(errorPage.classifyErrorPage(latin5(true)).message, /^Do\uFFFDrulama hatas\uFFFD\.L\uFFFDtfen tekrar deneyiniz\.$/);
+  assert.deepEqual(errorPage.classifyErrorPage(latin5(false)), { kind: K.UNREADABLE, message: '' });
+  assert.equal(errorPage.classifyErrorPage(page('%PDF- ile başlayan bir evrak okunamadı')).kind, K.UNKNOWN, 'the words of a page are not taken for a file');
+  const reads = codeOf('content/content-main.js');
+  assert.match(reads, /resp\.headers\.get\('content-length'\)\)? \|\| 0\) > 64 \* 1024/, 'what is larger than an error page is not read');
 });
 
 test('the Evrak tab is not open when only a left-over aria-expanded says so (second case in the same page)', () => {
@@ -5263,6 +5300,35 @@ test('extension pages: no inline script or event handler (Chrome blocks them)', 
   }
 });
 
+test('portal items: a reading asked for by every row is made once in a turn of the page', async () => {
+  const dom = require('../src/portal/dom.js');
+  let reads = 0;
+  const now = dom.oncePerTurn(() => ({ n: (reads += 1) }));
+  const first = now();
+  for (let i = 0; i < 2000; i += 1) assert.equal(now(), first);
+  // What waits for a promise goes on in the same turn: the rows that waited for the list ask again there
+  await Promise.resolve();
+  await Promise.all(Array.from({ length: 50 }, async () => { await null; assert.equal(now(), first); }));
+  assert.equal(reads, 1, 'one reading, however many rows ask');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(now().n, 2, 'read anew in a later turn: a change of the page is seen');
+  assert.equal(now().n, 2);
+  // The rows of the Evrak tab take the case and the tree's signature from such a reading
+  const main = codeOf('content/content-main.js');
+  const rowsNow = main.slice(main.indexOf('async _evrakRowsNow()'), main.indexOf('async _readEvrakRows('));
+  assert.match(rowsNow, /this\._treeNow = ns\.portal\.dom\.oncePerTurn\(/);
+  assert.match(rowsNow, /const \{ info, sig \} = this\._treeNow\(\);/);
+  assert.equal(rowsNow.split('treeSignature()').length - 1, 1, 'the tree is read in one place only');
+  assert.equal(rowsNow.split('openCaseInfo()').length - 1, 1);
+  // The anchors of a slot are gathered without looking through the list for each of them
+  assert.doesNotMatch(codeOf('portal/additions.js'), /out\.includes\(/);
+  // The view of a row the portal took away is let go where the rows are gone through (the list's and the tree's)
+  const itemsSrc = codeOf('content/portal-items.js');
+  assert.match(itemsSrc, /const dropGone = \(\) => \{\s*for \(const v of \[\.\.\.views\]\) if \(typeof v\.onPage === 'function' && !v\.onPage\(\)\) views\.delete\(v\);\s*\};/);
+  assert.match(itemsSrc, /if \(!v\.onPage\(\)\) rowViews\.delete\(v\);\s*dropGone\(\);/);
+  assert.match(itemsSrc, /if \(!v\.onPage\(\)\) docViews\.delete\(v\);\s*dropGone\(\);/);
+});
+
 test('a window fading in is visible in a hidden tab, where Chrome’s animation clock stands still', () => {
   const dom = require('../src/portal/dom.js');
   const doc = { hidden: true };
@@ -6328,7 +6394,7 @@ test('hearings: nothing of them is stored, and the page reaches the portal only 
   assert.match(page, /\[STORAGE_KEYS\.HEARING_PREFS\]: state\.prefs/);
   assert.ok(!/fetch\(|XMLHttpRequest/.test(page + codeOf('shared/hearings.js') + codeOf('portal/hearings.js')));
   const manifest = JSON.parse(nodeFs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual(manifest.permissions, ['alarms', 'downloads', 'storage', 'scripting', 'offscreen'], 'no new permission (alarms: the time of day of the watch)');
+  assert.deepEqual(manifest.permissions, ['alarms', 'downloads', 'storage', 'scripting', 'offscreen', 'unlimitedStorage'], 'no new permission (alarms: the time of day of the watch; unlimitedStorage: the lists of watched cases)');
 });
 
 // ---------- Watching cases ----------
@@ -6702,7 +6768,7 @@ test('watch: nothing starts by itself; the alarm of the time of day only tells; 
   // A check begins only from startWatchCheck (the user's choice) or with the open case it was asked for.
   const begins = [...content.matchAll(/_watchAction\(\{ type: 'begin'/g)].length;
   assert.equal(begins, 2);
-  assert.match(content, /if \(choice === 'go'\) \{\n\s*if \(!\(await ns\.pageRefreshUi\.beforeLongRun\(this\.watchNotice\)[^\n]*\n\s*await this\.startWatchCheck\(due, \{ list: listDue \}\);/);
+  assert.match(content, /if \(choice === 'go'\) \{\n\s*if \(!\(await ns\.pageRefreshUi\.beforeLongRun\(this\.watchNotice\)[^\n]*\n\s*await this\._refuseWhileKeptWork\(MSG\.WATCH_CHECK\);\n\s*await this\.startWatchCheck\(due, \{ list: listDue \}\);/);
   // The rows of the list of cases (titles) only in the session memory; the kept record holds hashes.
   assert.match(sw, /chrome\.storage\.session\.set\(\{ \[caseWatch\.CASE_ROWS_KEY\]: next \}\)/);
   assert.match(sw, /writeKept\(\{ \[caseWatch\.CASE_LIST_KEY\]: step\.list \}\)/);
@@ -6986,9 +7052,15 @@ test('case index page: only paths inside the case folder are opened', () => {
 test('case index page: an isolated frame with no network; links go through the page; the frame is a sandbox page', () => {
   const manifest = JSON.parse(nodeFs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest.sandbox.pages, ['src/index/frame.html']);
-  assert.ok(!manifest.permissions.includes('unlimitedStorage') && manifest.permissions.length === 5, 'no new permission');
+  assert.equal(manifest.permissions.length, 6, 'no new permission');
   const frameHtml = readSrc('index/frame.html');
   assert.match(frameHtml, /Content-Security-Policy" content="default-src 'none';/);
+  // The frame says once that it is ready: the page loads it only after it listens
+  assert.doesNotMatch(readSrc('index/index.html').match(/<iframe id="viewFrame"[^>]*>/)[0], /\ssrc=/, 'the frame is not loaded by the markup');
+  const indexPage = codeOf('index/index.js');
+  const listens = indexPage.indexOf("window.addEventListener('message'");
+  const loads = indexPage.indexOf("els.frame.src = 'frame.html'");
+  assert.ok(listens > 0 && loads > listens, 'the frame is loaded after the listener is there');
   const frame = codeOf('index/frame.js');
   assert.match(frame, /e\.source !== window\.parent/);
   assert.match(frame, /parent\.postMessage\(\{ type: 'katip-dizin-open', path: href \}/);
@@ -7166,8 +7238,7 @@ test('hiding: an esas no alone does not tell a case — the type and opening dat
   // The background: items keep the type and opening date, two rows of one number are two cases, the
   // texts name the case whole, the rows of this session leave by the case's digest
   const sw = codeOf('background/service-worker.js');
-  const clean = sw.slice(sw.indexOf('function cleanHideItems'), sw.indexOf('\n}\n', sw.indexOf('function cleanHideItems')) + 2);
-  const cleanHideItems = require('node:vm').runInNewContext(`(${clean.replace('function cleanHideItems', 'function')})`);
+  const cleanHideItems = (kind, items) => constants.cleanHideItems(kind, items).list;
   const unhide = cleanHideItems('unhide', [{ no: '2025/9119', unit: court, type: 'Hukuk Dava Dosyası', opened: '03.02.2025' }, { no: '2025/9119', unit: court, type: 'Hukuk Değişik İş Dosyası', opened: '03.02.2025' }]);
   assert.equal(unhide.length, 2, 'not taken for one case');
   const hide = cleanHideItems('hide', [{ h: 'a'.repeat(64), key: '1', no: '2025/9119', court, type: 'Hukuk Dava Dosyası', opened: '03.02.2025 10:00' }]);
@@ -8678,7 +8749,7 @@ test('backup: the page — on the menu above Ayarlar and in the popup; warns tha
   assert.match(readSrc('settings/settings.html'), /data-cat="yedekleme"/);
   // The extension asks no new permission for it.
   const manifest = JSON.parse(nodeFs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual(manifest.permissions, ['alarms', 'downloads', 'storage', 'scripting', 'offscreen']);
+  assert.deepEqual(manifest.permissions, ['alarms', 'downloads', 'storage', 'scripting', 'offscreen', 'unlimitedStorage']);
 });
 
 // ---------- Kâtip's additions to the portal ----------
@@ -9335,9 +9406,9 @@ test('download: Chrome asks whether the portal may download several files — pa
     cut('    async _waitIfPausedOrAborted(', '    /**\n     * Reads the error page UYAP sent').replace(/\/\*\*(?![\s\S]*\*\/)[\s\S]*$/, '');
   const text = /const MULTI_DOWNLOAD_TEXT = '([^']+)';/.exec(main)[1];
   const known = Number(/const MULTI_DOWNLOAD_KNOWN = (\d+);/.exec(main)[1]);
-  const { MSG, RUN_STATUS } = require('../src/shared/constants.js');
+  const { MSG, RUN_STATUS, logNames } = require('../src/shared/constants.js');
   const scope = {
-    MSG, RUN_STATUS, MULTI_DOWNLOAD_TEXT: text, MULTI_DOWNLOAD_KNOWN: known, RUN_OUTCOME: { FAILED: 'failed', DOWNLOADED: 'ok', SKIPPED: 'skipped' },
+    MSG, RUN_STATUS, logNames, HISTORY_NOT_KEPT: '', MULTI_DOWNLOAD_TEXT: text, MULTI_DOWNLOAD_KNOWN: known, RUN_OUTCOME: { FAILED: 'failed', DOWNLOADED: 'ok', SKIPPED: 'skipped' },
     ERROR_PAGE_KIND: {}, TYPE_CHECK: {}, LIMITS: { MAX_FAILED_REPORT_ITEMS: 100 }, sleep: async () => {}, caseWindow: { isCaseOpen: () => true }
   };
   const Tab = new Function('scope', `with (scope) { return class { ${body} }; }`)(scope);
@@ -9347,7 +9418,7 @@ test('download: Chrome asks whether the portal may download several files — pa
       settings: { maxAutoRetries: 1 }, progress: { completed: 0, skipped: 0, failed: 0, inFlight: 0 }, runStatus: RUN_STATUS.RUNNING,
       downloadsSincePress: 0, pauseResolvers: [], failedItems: [], sessionCompletedHashes: new Set(), sessionSeenEvrakIds: new Set(), logs: [], tries: 0
     });
-    for (const m of ['_emitStateUpdate', '_markRunOutcome', '_saveCaseLog', '_logPageState', '_logRunSettings', 'getPublicState']) tab[m] = () => {};
+    for (const m of ['_emitStateUpdate', '_markRunOutcome', '_saveCaseLog', '_logPageState', '_logRunSettings', 'getPublicState', '_storeAnswer']) tab[m] = () => {};
     tab._log = (level, t) => tab.logs.push(t);
     tab._sendBgMessage = async () => ({ ok: true });
     tab._downloadSingleItemOnce = async () => {
@@ -9884,7 +9955,7 @@ test('activity log: the Kâtip password — no reading before it; set, forgotten
   assert.deepEqual((await readAll(w, z, ['ikinci-parola-22'])).locked, [1, 2]);
 });
 
-test('activity log: on and off; nothing written when off or without ML-KEM; a new writing key when the worker wakes, after 1 000 lines and after an hour', async () => {
+test('activity log: on and off; nothing written when off or without ML-KEM; a new writing key when the worker wakes, after 100 lines and after 15 minutes', async () => {
   const { w, tick } = makeWriter();
   assert.equal((await w.append({ m: 'önce' })).off, true, 'not on yet (the agreement asks)');
   await w.setAnswer(false);
@@ -10055,12 +10126,19 @@ test('activity log: the folder copy and the offline reader — month files, a ke
   const writer = codeOf('writer/writer.js');
   assert.match(writer, /const ACTIVITY_MONTH = \/\^katip-etkinlik-\\d\{4\}-\\d\{2\}\\\.tsnlog\$\/;/);
   assert.match(writer, /const ACTIVITY_FILES = new Set\(\['katip-etkinlik-anahtarlik\.json', 'katip-etkinlik-okuyucu\.html', 'katip-etkinlik-bicimi\.txt'\]\);/);
+  // Only the keyring is read back from the folder (what it holds for other chains is kept), and not a large file
+  assert.match(writer, /async function activityRead\(key, name\) \{\s*if \(key !== FOLDER_KEYS\.ACTIVITY \|\| name !== 'katip-etkinlik-anahtarlik\.json'\) throw fail\(/);
+  // …and only a file that is not there reads as empty: one that cannot be read, or is too large, is an error
+  assert.match(writer, /if \(err && err\.name === 'NotFoundError'\) return \{ ok: true, name, text: '' \};\s*throw fail\(/);
+  assert.match(writer, /if \(file\.size > ACTIVITY_READ_MAX\) throw fail\(/);
+  assert.match(writer, /const ACTIVITY_READ_MAX = 4 \* 1024 \* 1024;/);
+  assert.equal(require('../src/shared/activity-log.js').KEYRING_FILE_MAX, 4 * 1024 * 1024, 'what is written can be read back');
   assert.ok(!/removeEntry\([^)]*etkinlik/.test(writer), 'nothing of the log is removed from the folder');
   const tpl = readSrc('activity/okuyucu-kalibi.html.txt');
   assert.match(tpl, /content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"/, 'the reader makes no connection');
   for (const ph of ['/*ETKINLIK_KAYDI_MODULU*/', '/*OKUYUCU_ARAYUZU*/', '/*OKUYUCU_STILI*/']) assert.ok(tpl.includes(ph), ph);
   const sw = codeOf('background/service-worker.js');
-  assert.match(sw, /for \(const c of own\) keyrings\.push\(await activity\.keyring\(c\.z\)\);/, 'the folder gets the portable keyring');
+  assert.match(sw, /if \(c\.kaynak === 'bu'\) own\.push\(await activity\.keyring\(c\.z\)\);/, 'the folder gets the portable keyring');
   const format = readSrc('activity/etkinlik-kaydi-bicimi.txt');
   for (const t of ['ML-KEM-768', 'PBKDF2', 'raw-seed', 'decapsulateKey', 'z + "|" + n + "|" + ks + "|" + e', 'SHA-256']) assert.ok(format.includes(t), t);
   // CSV: a cell a spreadsheet would run as a formula is written as text
@@ -11246,4 +11324,531 @@ test('udf → pdf: letters no font has keep the original; marks never seen do no
   // The mark is found wherever it stands, without making a text of the file
   assert.equal(udfPdf.katipPdfVersion(Buffer.concat([Buffer.from('%PDF /KatipUdfPdf 4 '), Buffer.alloc(200000, 0x2f)])), 4);
   assert.equal(udfPdf.katipPdfVersion(Buffer.alloc(200000, 0x2f)), 0);
+});
+
+// ---------------------------------------------------------------------------
+// 2.0.1
+// ---------------------------------------------------------------------------
+/** Methods of the UYAP tab's controller, cut from its source and run on a plain object. */
+function tabMethods(from, to, scope) {
+  const main = readSrc('content/content-main.js').replace(/\r\n/g, '\n');
+  const i = main.indexOf(from);
+  const j = main.indexOf(to, i);
+  assert.ok(i > 0 && j > i, from);
+  return new Function('scope', `with (scope) { return class { ${main.slice(i, j)} }; }`)(scope);
+}
+
+test('known documents: the limit of 60 cases neither counts nor removes a case being watched; one taken out of the watch counts again', () => {
+  const { pruneKnown } = selectionLib;
+  const make = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`c${i}`, { at: i + 1, hashes: [], att: {} }]));
+  // As before for the cases not watched: the one not written for the longest time goes
+  let all = make(61);
+  assert.deepEqual(pruneKnown(all, new Set(), 60, 'c60'), ['c0']);
+  assert.equal(Object.keys(all).length, 60);
+  assert.equal(pruneKnown(make(60), new Set(), 60, 'c59').length, 0, 'nothing goes at the limit itself');
+  // The oldest record is of a watched case: it stays, and it is not counted (60 others stay with it)
+  all = make(61);
+  assert.deepEqual(pruneKnown(all, new Set(['c0']), 60, 'c60'), []);
+  assert.equal(Object.keys(all).length, 61);
+  // 100 watched cases, all older than the others: none of them goes, the oldest of the others does
+  all = make(161);
+  const watched = new Set(Array.from({ length: 100 }, (_, i) => `c${i}`));
+  assert.deepEqual(pruneKnown(all, watched, 60, 'c160'), ['c100']);
+  for (const h of watched) assert.ok(h in all, h);
+  assert.equal(Object.keys(all).length, 160);
+  // Taken out of the watch, a case is under the limit again
+  watched.delete('c0');
+  assert.deepEqual(pruneKnown(all, watched, 60, 'c160'), ['c0']);
+  // The record written now is never the one removed (a clock set back, a record without its time)
+  all = make(61);
+  all.c60.at = 0;
+  assert.deepEqual(pruneKnown(all, new Set(), 60, 'c60'), ['c0']);
+  assert.ok('c60' in all);
+  all = make(62);
+  delete all.c5.at;
+  assert.deepEqual(pruneKnown(all, null, 60, 'c61'), ['c5', 'c0'], 'no watch list given: all are counted');
+  // The background: the watched cases are read first; a watch list that cannot be read removes nothing
+  const sw = codeOf('background/service-worker.js');
+  assert.match(sw, /const watched = watchUnreadable \? null : new Set\(caseWatch\.isValidWatch\(watch\) \? watch\.cases\.map\(\(c\) => c\.h\) : \[\]\);/);
+  assert.match(sw, /if \(watched\) selection\.pruneKnown\(all, watched, LIMITS\.MAX_STORED_CASES, caseHash\);/);
+  assert.doesNotMatch(sw, /keys\.slice\(0, keys\.length - LIMITS\.MAX_STORED_CASES\)/);
+  // The lists of watched cases are no longer cut at 60: without this permission the browser's own
+  // limit of 10 MB would refuse them (about 700 cases of 300 documents), and no new document would be told
+  const manifest = JSON.parse(nodeFs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.permissions.includes('unlimitedStorage'), 'the lists of watched cases are not held by the limit of 10 MB');
+  assert.match(nodeFs.readFileSync(new URL('../GIZLILIK.md', import.meta.url), 'utf8'), /\| `unlimitedStorage` \| [^|]*10 MB[^|]*\|/, 'the permission is explained');
+});
+
+test('hiding under way: the works that lead the portal page elsewhere are refused with the reason; stopping and reading the state never are', async () => {
+  const { PORTAL_WORK, MSG } = constants;
+  const led = ['START_BATCH', 'RESUME_BATCH', 'RETRY_FAILED', 'QUEUE_START', 'QUEUE_RESUME', 'QUEUE_RETRY', 'SCAN_ALL_PAGES', 'BUILD_SELECTION_LIST',
+    'BUILD_SYNC_MANIFEST', 'ACTIVATE_EVRAK_TAB', 'READ_CASE_LIST', 'HEARINGS_STEP', 'WATCH_CHECK', 'WATCH_OPEN_CASE', 'OPEN_CASE_FOR_SYNC'];
+  for (const t of led) {
+    assert.ok(MSG[t], t);
+    assert.equal(PORTAL_WORK.refusal(MSG[t], { hide: true }), PORTAL_WORK.TEXT.HIDE, t);
+    assert.equal(PORTAL_WORK.refusal(MSG[t], { hide: false, syncOpen: false }), '', t);
+    assert.equal(PORTAL_WORK.refusal(MSG[t], null), '', t);
+  }
+  // A work under way can always be halted, the state always read, the hiding itself run
+  for (const t of ['PAUSE_BATCH', 'STOP_BATCH', 'CANCEL_SCAN', 'GET_STATE', 'HEARINGS_STOP', 'DOWNLOAD_EVENT', 'UPDATE_SETTINGS', 'HIDE_JOB_RUN', 'PORTAL_SESSION', 'CLEAR_CASE_HISTORY']) {
+    assert.ok(MSG[t], t);
+    assert.equal(PORTAL_WORK.refusal(MSG[t], { hide: true, syncOpen: true }), '', t);
+  }
+  // A case being opened for a sync: the message that began it is not refused by its own record
+  for (const t of led.filter((x) => x !== 'OPEN_CASE_FOR_SYNC')) assert.equal(PORTAL_WORK.refusal(MSG[t], { syncOpen: true }), PORTAL_WORK.TEXT.SYNC_OPEN, t);
+  assert.equal(PORTAL_WORK.refusal(MSG.OPEN_CASE_FOR_SYNC, { syncOpen: true }), '');
+  assert.equal(PORTAL_WORK.refusal(MSG.OPEN_CASE_FOR_SYNC, { hide: true, syncOpen: true }), PORTAL_WORK.TEXT.HIDE);
+  assert.match(PORTAL_WORK.TEXT.HIDE, /gizleme işlemi sürüyor.*gizleme bittikten sonra/);
+  // Whatever a hearings query refuses is refused here as well
+  const main = codeOf('content/content-main.js');
+  const blocked = /const HEARING_BLOCKED = new Set\(\[([\s\S]*?)\]\)/.exec(main)[1].match(/MSG\.\w+/g).map((s) => s.slice(4));
+  assert.ok(blocked.length >= 10);
+  for (const t of blocked) assert.ok(PORTAL_WORK.REFUSED.has(MSG[t]), t);
+
+  // The UYAP tab asks the background (a page just loaded does not know of the work yet)
+  const Tab = tabMethods('    async _keptWork(', '    /**\n     * A record the background could not write', { MSG, PORTAL_WORK });
+  const tab = (answer, flags = {}) => Object.assign(new Tab(), flags, { asked: [], async _sendBgMessage(type) { this.asked.push(type); return answer(); } });
+  const t1 = tab(() => ({ ok: true, hide: true, syncOpen: false }));
+  await assert.rejects(t1._refuseWhileKeptWork(MSG.START_BATCH), (err) => err.message === PORTAL_WORK.TEXT.HIDE);
+  assert.deepEqual(t1.asked, [MSG.PORTAL_BUSY]);
+  await t1._refuseWhileKeptWork(MSG.STOP_BATCH);
+  await assert.rejects(tab(() => ({ ok: true, syncOpen: true }))._refuseWhileKeptWork(), (err) => err.message === PORTAL_WORK.TEXT.SYNC_OPEN, 'asked without a message: as a download');
+  // No answer from the background: what the page itself knows counts, and nothing else is refused
+  await assert.rejects(tab(() => { throw new Error('yok'); }, { hideRunning: true })._refuseWhileKeptWork(MSG.QUEUE_START), (err) => err.message === PORTAL_WORK.TEXT.HIDE);
+  await tab(() => { throw new Error('yok'); })._refuseWhileKeptWork(MSG.QUEUE_START);
+  await tab(() => ({ ok: false, error: 'Geçersiz sekme.', hide: true }))._refuseWhileKeptWork(MSG.QUEUE_START);
+  await tab(() => ({ ok: true, hide: false, syncOpen: false }))._refuseWhileKeptWork(MSG.START_BATCH);
+
+  // Its messages pass the check before any of them is acted on; a step of a hearings query under way goes on
+  const gate = main.indexOf('if (PORTAL_WORK.REFUSED.has(message.type) && !(message.type === MSG.HEARINGS_STEP && this._hearingsRunning())) {');
+  assert.ok(gate > 0 && gate < main.indexOf('switch (message.type) {', gate));
+  assert.ok(gate > main.indexOf('throw new Error(AGREEMENT_REQUIRED_MESSAGE);\n          }\n          if (this.watchRun && HEARING_BLOCKED'));
+  assert.match(main.slice(gate, gate + 300), /await this\._refuseWhileKeptWork\(message\.type\);/);
+  // What is begun on the portal page itself
+  assert.match(main, /if \(name === 'watch' \|\| name === 'download' \|\| name === 'onlyNew'\) await this\._refuseWhileKeptWork\(\);/);
+  assert.match(main, /if \(name === 'read' \|\| name === 'download'\) await this\._refuseWhileKeptWork\(\);/);
+  assert.match(main, /if \(name !== 'hide' && name !== 'unwatch'\) await this\._refuseWhileKeptWork\(\);/);
+  assert.match(main, /openCaseForSync\(\) \{\s*if \(this\._isRunActive\(\) \|\| this\.queueRun \|\| this\.queueWaiting \|\| this\.watchRun \|\| this\.hideRunning\) \{/);
+  // The background: the answer comes from the work's own record; neither work begins over the other
+  const sw = codeOf('background/service-worker.js');
+  assert.match(sw, /case MSG\.PORTAL_BUSY: \{\s*if \(typeof senderTabId !== 'number' \|\| !isSupportedPortalUrl\(senderTabUrl\)\) return \{ ok: false, error: 'Geçersiz sekme\.' \};\s*return \{ ok: true, hide: hideJobRunning\(await readHideJob\(\)\.catch\(\(\) => null\)\), syncOpen: await syncOpenRunning\(senderTabId\) \};/);
+  assert.match(sw, /MSG\.HIDE_JOB_STEP,\s*MSG\.PORTAL_BUSY,/);
+  const open = sw.slice(sw.indexOf('async function openCaseForSync('));
+  assert.ok(open.indexOf('if (hideJobRunning(await readHideJob().catch(() => null))) return { ok: false, error: PORTAL_WORK.TEXT.HIDE };') < open.indexOf('chrome.storage.session.set({ [SYNC_OPEN_KEY]'), 'refused before the way to the case is kept');
+  const start = sw.slice(sw.indexOf('async function startHideJob('));
+  const kept = start.indexOf('chrome.storage.session.set({ [HIDE_JOB_KEY]');
+  const busy = start.indexOf('if (await syncOpenRunning()) return { ok: false');
+  assert.ok(busy > 0 && busy < kept);
+  assert.match(sw, /rec\.state === 'opening' && Date\.now\(\) - Number\(rec\.at\) <= SYNC_OPEN_MS && \(tabId === null \|\| rec\.tabId === tabId\)/);
+});
+
+test('hiding: more cases than a work takes, or a row that cannot be told, begin no work — none is left out silently', () => {
+  const { cleanHideItems, LIMITS } = constants;
+  assert.equal(LIMITS.MAX_HIDE_ITEMS, 200);
+  const court = 'Örnek 1. Asliye Hukuk Mahkemesi';
+  const row = (i) => ({ h: 'a'.repeat(64), key: '1', no: `2024/${i + 1}`, court, type: 'Hukuk Dava Dosyası', opened: '01.02.2024' });
+  const many = (n) => Array.from({ length: n }, (_, i) => row(i));
+  assert.deepEqual(cleanHideItems('hide', many(200)).list.map((x) => x.no), many(200).map((x) => x.no), 'none of 200 is cut');
+  assert.deepEqual(cleanHideItems('hide', many(201)), { list: [], over: 201, dropped: 0 });
+  assert.equal(cleanHideItems('unhide', many(201).map((x) => ({ no: x.no, unit: court }))).over, 201);
+  // A Danıştay row (no type key) or one without its court among the chosen
+  const mixed = cleanHideItems('hide', [row(0), { ...row(1), key: '' }, { ...row(2), court: ' ' }, { ...row(3), no: 'E.2024' }]);
+  assert.deepEqual([mixed.list.length, mixed.over, mixed.dropped], [1, 0, 3]);
+  // A row given twice is one case (not a row left out); a row without its number is
+  const twice = cleanHideItems('unhide', [{ no: '2024/1', unit: court, type: 'T', opened: 'O' }, { no: '2024/1', unit: court, type: 'T', opened: 'O' }, { unit: court }]);
+  assert.deepEqual([twice.list.length, twice.over, twice.dropped], [1, 0, 1]);
+  assert.deepEqual(cleanHideItems('read', many(500)), { list: [{}], over: 0, dropped: 0 });
+  assert.deepEqual(cleanHideItems('hide', null), { list: [], over: 0, dropped: 0 });
+  // The background refuses before the work is kept, and says how many
+  const sw = codeOf('background/service-worker.js');
+  assert.doesNotMatch(sw, /function cleanHideItems/);
+  const start = sw.slice(sw.indexOf('async function startHideJob('));
+  const kept = start.indexOf('chrome.storage.session.set({ [HIDE_JOB_KEY]');
+  for (const check of ['if (over) return { ok: false, error: `Bir seferde en çok ${LIMITS.MAX_HIDE_ITEMS} dava dosyası', 'if (dropped) return { ok: false, error: `Seçilen dava dosyalarından ${dropped} tanesinin']) {
+    const at = start.indexOf(check);
+    assert.ok(at > 0 && at < kept, check);
+  }
+  assert.match(start.slice(0, kept), /Hiçbir işlem yapılmadı; seçim azaltılıp yeniden denenmelidir\./);
+});
+
+test('activity log: a name in a warning is left out by its mark, not by its form; a typed setting is never written', async () => {
+  const { logNames, LIMITS } = constants;
+  // A name written in small letters passes the scrubbing by form: the mark is what keeps it out
+  const small = 'vekalet ayse yilmaz dilekcesi';
+  const line = `Başarısız: ${logNames.mark(small)}. Neden: x`;
+  assert.ok(diagLib.scrub(logNames.shown(line)).includes(small), 'the form alone would let it through');
+  assert.equal(logNames.shown(line), `Başarısız: ${small}. Neden: x`);
+  assert.equal(logNames.bare(line), 'Başarısız: …. Neden: x');
+  assert.equal(logNames.bare('Dava takibi: yeni evrak yok.'), null);
+  assert.equal(logNames.bare(`${logNames.mark('a')} ve ${logNames.mark('b')}`), '… ve …');
+  // A name cannot end its own mark, and a mark left open hides the rest
+  assert.equal(logNames.bare(`x ${logNames.mark('ad\uE001 soyad')} y`), 'x … y');
+  assert.equal(logNames.bare('x \uE000ad soyad'), 'x …');
+  assert.equal(logNames.shown(logNames.mark(null)), '');
+
+  // The UYAP tab: the line is shown and kept whole, the activity log's copy goes without the name
+  const Tab = tabMethods('    _log(level, text, {', '    /**\n     * While a run writes into the chosen folder', { LIMITS, logNames, document: { hidden: false }, setTimeout: () => 0 });
+  const tab = Object.assign(new Tab(), { recentLogs: [], fullLog: [], fullLogDropped: 0, unsentLog: [], logSentAt: Date.now(), logTimer: null, caseInfo: { title: 'T' }, _sendLog() {}, _scheduleCaseLogSave() {} });
+  tab._log('error', line);
+  tab._log('warn', 'Düz satır');
+  assert.equal(tab.fullLog[0].text, `Başarısız: ${small}. Neden: x`);
+  assert.equal(tab.unsentLog[0].text, `Başarısız: ${small}. Neden: x`);
+  assert.equal(tab.unsentLog[0].a, 'Başarısız: …. Neden: x');
+  assert.ok(!('a' in tab.unsentLog[1]) && !('a' in tab.fullLog[0]));
+  assert.ok(!/[\uE000\uE001]/.test(JSON.stringify(tab.unsentLog) + JSON.stringify(tab.recentLogs)));
+  const sw = codeOf('background/service-worker.js');
+  assert.match(sw, /m: diagnosticsLib\.scrub\(typeof e\.a === 'string' \? e\.a : e\.text\)\.slice\(0, 200\)/);
+  // No warning or error of the tab names a document without the mark
+  const main = codeOf('content/content-main.js');
+  assert.doesNotMatch(main, /_log\('(?:warn|error)',[^\n]*\$\{(?:item\.label|label|displayLabel|x\.document|waiting\[i\]\.label|it\.label|evt\.name \|\| [^}]*)\}/);
+  assert.doesNotMatch(main, /_log\('(?:warn|error)',[^\n]*listLabels\((?![^)]*logNames\.mark)/);
+  assert.ok(main.match(/_log\('(?:warn|error)',[^\n]*logNames\.mark\b/g).length >= 20);
+  assert.match(main, /this\._log\('warn', noticeOf\(logNames\.mark\)\);/);
+
+  // Settings: the main folder's name is typed by the user (a short one in plain letters was written as it was)
+  const ch = diagLib.settingChanges({ rootFolderName: 'UYAP_Evraklar', convertMode: 'none', pageRefresh: true }, { rootFolderName: 'ayse', convertMode: 'pdf', pageRefresh: true, maxAutoRetries: 2 });
+  assert.deepEqual(ch, [{ ad: 'rootFolderName', yeni: 'değiştirildi' }, { ad: 'convertMode', eski: 'none', yeni: 'pdf' }, { ad: 'maxAutoRetries', eski: 'undefined', yeni: '2' }]);
+  assert.ok(!/ayse|UYAP_Evraklar/.test(JSON.stringify(ch)));
+  assert.deepEqual(diagLib.settingChanges(null, { rootFolderName: 'x' }), [{ ad: 'rootFolderName', yeni: 'değiştirildi' }]);
+  assert.deepEqual(diagLib.settingChanges({ rootFolderName: 'x' }, { rootFolderName: 'x' }), []);
+  assert.match(sw, /diagnosticsLib\.settingChanges\(ch\.oldValue, ch\.newValue\)/);
+  assert.doesNotMatch(sw, /function settingChanges/);
+  // Every setting whose default is a free text is among the typed ones (the others are codes)
+  const codes = new Set(['folderStructure', 'attachmentLayout', 'convertMode', 'tableMode', 'extractArchives', 'mergeDuplicates']);
+  for (const [k, v] of Object.entries(constants.DEFAULT_SETTINGS)) {
+    if (typeof v !== 'string' || codes.has(k)) continue;
+    assert.equal(diagLib.settingChanges({ [k]: 'a' }, { [k]: 'b' })[0].yeni, 'değiştirildi', k);
+  }
+});
+
+test('records: one the background could not write is told once with the reason; the watch says when its base was not kept', async () => {
+  const { MSG } = constants;
+  const Tab = tabMethods('    _storeAnswer(kind, resp, text) {', '    /** A line of the activity log', {});
+  const tab = Object.assign(new Tab(), { logs: [], _log(level, t) { this.logs.push([level, t]); } });
+  assert.equal(tab._storeAnswer('history', { ok: true }, 'Geçmiş yazılamadı.'), true);
+  assert.equal(tab.logs.length, 0);
+  assert.equal(tab._storeAnswer('history', { ok: false, error: 'Depo dolu' }, 'Geçmiş yazılamadı.'), false);
+  assert.deepEqual(tab.logs, [['warn', 'Geçmiş yazılamadı. Neden: Depo dolu.']]);
+  // Not a line for each document of a run
+  assert.equal(tab._storeAnswer('history', { ok: false, error: 'Depo dolu' }, 'Geçmiş yazılamadı.'), false);
+  assert.equal(tab.logs.length, 1);
+  // Another record is told on its own; no answer at all is a failure too
+  assert.equal(tab._storeAnswer('known', null, 'Liste yazılamadı.'), false);
+  assert.match(tab.logs[1][1], /^Liste yazılamadı\. Neden: Kâtip’in arka planından yanıt alınamadı\.$/);
+  // Written again, then failing again: told again
+  assert.equal(tab._storeAnswer('history', { ok: true }, 'Geçmiş yazılamadı.'), true);
+  assert.equal(tab._storeAnswer('history', { ok: false, error: 'x' }, 'Geçmiş yazılamadı.'), false);
+  assert.equal(tab.logs.length, 3);
+
+  // The list of known documents: a failed writing is no “nothing new” (the state of the case is left as it was)
+  const Known = tabMethods('    async _saveKnownDocs(', '    /** Watches the page for a case window being opened', { MSG, selectionLib });
+  const known = (resp) => Object.assign(new Known(), { caseHash: 'h', newInfo: null, seen: 0, told: [], _sendBgMessage: async () => resp(), _watchAction: async function () { this.seen += 1; }, _storeAnswer(kind, r) { this.told.push(kind); return Boolean(r && r.ok !== false); } });
+  const bad = known(() => ({ ok: false, error: 'Depo dolu' }));
+  assert.equal(await bad._saveKnownDocs(['a']), false);
+  assert.deepEqual([bad.newInfo, bad.seen, bad.told], [null, 0, ['known']]);
+  const gone = known(() => { throw new Error('yok'); });
+  assert.equal(await gone._saveKnownDocs(['a']), false);
+  const good = known(() => ({ ok: true, at: 5 }));
+  assert.equal(await good._saveKnownDocs(['a']), true);
+  assert.deepEqual([good.newInfo.at, good.newInfo.count, good.seen], [5, 0, 1]);
+  assert.equal(await known(() => ({ ok: true }))._saveKnownDocs(null), false);
+
+  const main = codeOf('content/content-main.js');
+  assert.doesNotMatch(main, /MSG\.MARK_HASH(?:ES_BULK)?_COMPLETED, \{[^}]*\}\)\.catch\(\(\) => \{\}\)/);
+  assert.equal(main.match(/this\._storeAnswer\('history', await this\._sendBgMessage\(MSG\.MARK_HASH(?:ES_BULK)?_COMPLETED,/g).length, 3);
+  assert.match(main, /baseKept = await this\._saveKnownDocs\(hashes, null, attachments\);/);
+  assert.match(main, /if \(baseline && !baseKept\) \{\s*this\._log\('warn', `Dava takibi: şimdiki evrak listesi \(\$\{hashes\.length \+ pending\} evrak\) saklanamadığı için taban alınamadı;/);
+  assert.match(main, /davanın bu tarayıcıda saklanmış bir evrak listesi olmadığı için şimdiki evrak listesi/);
+  // Removing downloaded cases forgets the choice of shorter names with the history, as the extension window does
+  const sw = codeOf('background/service-worker.js');
+  assert.match(sw, /await clearCaseHistory\(h, watched\.has\(h\)\);\s*await namingDecision\('clear', h\)\.catch\(\(\) => \{\}\);/);
+  // Hiding cases and opening a case for a sync are woken by the background in a hidden tab, as the other works are
+  assert.match(main, /this\.hideRunning = true;\s*this\._ensureBackgroundPort\(\);/);
+  assert.match(main, /this\.syncOpening = true;\s*this\._ensureBackgroundPort\(\);/);
+  assert.match(main, /if \(this\._isRunActive\(\) \|\| this\._hearingsRunning\(\) \|\| this\.hideRunning \|\| this\.syncOpening\) \{\s*setTimeout\(\(\) => this\._ensureBackgroundPort\(\), 500\);/);
+});
+
+test('review of 2.0.1: a hiding work cut off is closed, works begun on the portal page are refused, reasons are marked', async () => {
+  const { PORTAL_WORK, MSG, logNames } = constants;
+  const sw = readSrc('background/service-worker.js').replace(/\r\n/g, '\n');
+  const main = codeOf('content/content-main.js');
+
+  // --- Cases being hidden: when a step is not answered the record is closed, not left “running”
+  const Hide = tabMethods('    async _continueHideJob() {', '    /**\n     * The portal\'s question, after its button was pressed.', { MSG, bridge: { prepare: async () => {} }, setTimeout: () => 0 });
+  const running = (i) => ({ ok: true, job: { kind: 'hide', state: 'running', i, items: [{ no: '2023/1' }, { no: '2023/2' }] } });
+  const done = { ok: true, job: { kind: 'hide', state: 'done', i: 2, items: [] } };
+  const hideTab = (answers, hideOne = async () => ({ outcome: 'done' })) => Object.assign(new Hide(), {
+    sent: [], logs: [], hideRunning: false, syncOpening: false, closedPort: 0,
+    _watchBusy: () => false, _ensureBackgroundPort() {}, _closeBackgroundPortIfIdle() { this.closedPort += 1; }, _emitStateUpdate() {},
+    _withoutCaseName: (t) => t, _hideOne: hideOne,
+    _log(level, text) { this.logs.push(text); },
+    async _sendBgMessage(type, payload) {
+      assert.equal(type, MSG.HIDE_JOB_STEP);
+      this.sent.push(payload.op);
+      const a = answers.shift();
+      if (a instanceof Error) throw a;
+      return a;
+    }
+  });
+  // Both cases done: nothing is closed by the page
+  let t = hideTab([running(0), running(1), running(1), done]);
+  assert.equal(await t._continueHideJob(), true);
+  assert.deepEqual(t.sent, ['begin', 'item', 'begin', 'item']);
+  assert.deepEqual([t.hideRunning, t.closedPort, t.logs.length], [false, 1, 0]);
+  // The answer to an item's result did not come: closed as cut off, and told
+  t = hideTab([running(0), null, { ok: true }]);
+  await t._continueHideJob();
+  assert.deepEqual(t.sent, ['begin', 'item', 'fail']);
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /^Dava dosyası gizleme: bir adım tamamlanamadığı için işlem yarıda kaldı\./);
+  // The next step could not be asked for (the message failed); the work was another tab's by then: nothing told
+  t = hideTab([running(0), running(1), new Error('yok'), { ok: false }]);
+  await t._continueHideJob();
+  assert.deepEqual(t.sent, ['begin', 'item', 'begin', 'fail']);
+  assert.equal(t.logs.length, 0);
+  // The session ended: told to the background once
+  t = hideTab([running(0), { ok: true }], async () => { throw Object.assign(new Error('x'), { code: 'SESSION_EXPIRED' }); });
+  await t._continueHideJob();
+  assert.deepEqual(t.sent, ['begin', 'fail']);
+  assert.match(t.logs[0], /UYAP oturumu sona erdiği için işlem yarıda kaldı/);
+  // …and when that could not be told, it is tried once more at the end
+  t = hideTab([running(0), null, { ok: true }], async () => { throw Object.assign(new Error('x'), { code: 'SESSION_EXPIRED' }); });
+  await t._continueHideJob();
+  assert.deepEqual(t.sent, ['begin', 'fail', 'fail']);
+  // An error on the way out of the loop: closed as well
+  t = hideTab([running(0), { ok: true }], async () => { throw Object.assign(new Error('durdu'), { name: 'AbortError' }); });
+  await assert.rejects(t._continueHideJob(), /durdu/);
+  assert.deepEqual(t.sent, ['begin', 'fail']);
+  assert.equal(t.hideRunning, false);
+  // Not this tab's work: nothing is begun and nothing closed
+  t = hideTab([{ ok: false }]);
+  assert.equal(await t._continueHideJob(), false);
+  assert.deepEqual(t.sent, ['begin']);
+  // The first step of a page not answered at all: closed too (nothing happens when the work is not this tab's)
+  for (const none of [null, undefined, new Error('yok')]) {
+    t = hideTab([none, { ok: false }]);
+    assert.equal(await t._continueHideJob(), false);
+    assert.deepEqual(t.sent, ['begin', 'fail']);
+    assert.deepEqual([t.hideRunning, t.logs.length], [false, 0]);
+  }
+  t = hideTab([null, { ok: true }]);
+  assert.equal(await t._continueHideJob(), false);
+  assert.deepEqual(t.sent, ['begin', 'fail']);
+  assert.match(t.logs[0], /^Dava dosyası gizleme: bir adım tamamlanamadığı için işlem yarıda kaldı\./, 'this tab’s work closed at its first step: told');
+  // The pill's “Devam et” and the question about what fell due pass the same refusal
+  assert.match(main, /onResume: async \(\) => \{[\s\S]{0,200}?const refused = PORTAL_WORK\.refusal\(MSG\.RESUME_BATCH, await this\._keptWork\(\)\);\s*if \(refused\) \{\s*this\._log\('warn', refused, \{ general: true \}\);\s*return;/);
+  const Idle = tabMethods('    async _watchIdle() {', '    /**\n     * The time of day of the watch came while this tab is open:', { MSG, PORTAL_WORK, isAgreementAccepted: (r) => r === 'evet', readAgreementRecord: async () => 'evet' });
+  const idleOf = (busy, kept) => Object.assign(new Idle(), { _watchBusy: () => busy, _keptWork: async () => kept })._watchIdle();
+  assert.equal(await idleOf(false, { hide: false, syncOpen: false }), true);
+  assert.equal(await idleOf(true, { hide: false, syncOpen: false }), false);
+  assert.equal(await idleOf(false, { hide: true, syncOpen: false }), false, 'cases being hidden in another tab: the question is not spent');
+  assert.equal(await idleOf(false, { hide: false, syncOpen: true }), false);
+  assert.equal((main.match(/const idle = await this\._watchIdle\(\);/g) || []).length, 2);
+
+  // --- The record follows a tab that Chrome gave a new id
+  const store = { katip_gizleme_isi: { tabId: 7, kind: 'hide', state: 'running', i: 1 } };
+  const retabSrc = sw.slice(sw.indexOf('function retabHideJob(from, to) {'), sw.indexOf('/** No answer came in time to the question shown to the user. */'));
+  assert.ok(retabSrc.length > 100);
+  const retab = new Function('chrome', 'readHideJob', 'HIDE_JOB_KEY', `let hideChain = Promise.resolve(); ${retabSrc}; return retabHideJob;`)(
+    { storage: { session: { set: async (o) => { Object.assign(store, o); } } } }, async () => store.katip_gizleme_isi, 'katip_gizleme_isi');
+  assert.deepEqual(await retab(8, 80), { ok: false });
+  assert.equal(store.katip_gizleme_isi.tabId, 7, 'another tab’s new id changes nothing');
+  assert.deepEqual(await retab(7, 70), { ok: true });
+  assert.deepEqual(store.katip_gizleme_isi, { tabId: 70, kind: 'hide', state: 'running', i: 1 });
+  store.katip_gizleme_isi.state = 'done';
+  assert.deepEqual(await retab(70, 71), { ok: false }, 'a work that is over stays as it is');
+  assert.match(sw, /chrome\.tabs\.onReplaced\.addListener\(\(addedTabId, removedTabId\) => \{[\s\S]{0,400}?retabHideJob\(removedTabId, addedTabId\)\.catch/);
+  // A record past its time limit holds nothing back, a restore neither
+  const isRunning = new Function('HIDE_JOB_MS', `${sw.match(/const hideJobRunning = [^\n]+\n/)[0]}; return hideJobRunning;`)(30 * 60 * 1000);
+  assert.equal(isRunning({ state: 'running', at: Date.now() - 60000 }), true);
+  assert.equal(isRunning({ state: 'running', at: Date.now() - 40 * 60000, updatedAt: Date.now() - 31 * 60000 }), false);
+  assert.equal(isRunning({ state: 'failed', at: Date.now() }), false);
+  assert.match(sw, /if \(hideJobRunning\(hide\)\) return 'Dava dosyası gizleme işi sürüyor\. Geri yükleme, iş bittikten sonra yapılabilir\.';/);
+  assert.doesNotMatch(sw, /hide && hide\.state === 'running'\) return/);
+
+  // --- The check asked for on the portal page (Kâtip's own notice) is refused as a message is
+  const Ask = tabMethods('    async _askWatchCheck(due, listDue = false) {', '    /**\n     * Starts a check in this tab', { MSG, PORTAL_WORK, ns: { pageRefreshUi: { beforeLongRun: async () => true } } });
+  const asker = (kept, choice = 'go') => {
+    const a = Object.assign(new Ask(), {
+      shown: 0, started: 0, asked: 0, watchAsking: false,
+      _whenVisible: async () => {}, _watchBusy: () => false, _log() {}, _watchAction: async () => {}, _sendBgMessage: async () => null,
+      async _keptWork() { const k = kept[Math.min(this.asked, kept.length - 1)]; this.asked += 1; return k; },
+      async _refuseWhileKeptWork(type) { const text = PORTAL_WORK.refusal(type, await this._keptWork()); if (text) throw new Error(text); },
+      async startWatchCheck() { this.started += 1; }
+    });
+    a.watchNotice = { show: async () => { a.shown += 1; return choice; } };
+    return a;
+  };
+  let a = asker([{ hide: true }]);
+  await assert.rejects(a._askWatchCheck(['h1']), (err) => err.message === PORTAL_WORK.TEXT.HIDE);
+  assert.deepEqual([a.shown, a.started, a.watchAsking], [1, 0, false], 'cases being hidden meanwhile: the question is shown (unseen, it would be spent), the check is refused');
+  a = asker([{ hide: true }], 'later');
+  await a._askWatchCheck(['h1']);
+  assert.deepEqual([a.shown, a.started, a.asked], [1, 0, 0], 'left for later: nothing is asked of the background');
+  a = asker([{ hide: false, syncOpen: true }]);
+  await assert.rejects(a._askWatchCheck(['h1']), (err) => err.message === PORTAL_WORK.TEXT.SYNC_OPEN);
+  assert.doesNotMatch(main, /if \(PORTAL_WORK\.refusal\(MSG\.WATCH_CHECK, await this\._keptWork\(\)\)\) return;/);
+  a = asker([{ hide: false, syncOpen: false }]);
+  await a._askWatchCheck(['h1']);
+  assert.deepEqual([a.shown, a.started], [1, 1]);
+  a = asker([{ hide: false, syncOpen: false }], 'later');
+  await a._askWatchCheck(['h1']);
+  assert.deepEqual([a.shown, a.started], [1, 0]);
+  // “Kuyruğu sürdür” on the portal page
+  assert.match(main, /await this\._refuseWhileKeptWork\(MSG\.QUEUE_RESUME\)\.then\(\(\) => this\.resumeQueue\(\)\)\.catch\(\(err\) => this\._log\('error', `Dava kuyruğu sürdürülemedi: /);
+  assert.ok(PORTAL_WORK.REFUSED.has(MSG.QUEUE_RESUME) && PORTAL_WORK.REFUSED.has(MSG.WATCH_CHECK));
+
+  // --- The connection to the background is not closed under a work that leans on it
+  const Port = tabMethods('    _closeBackgroundPortIfIdle() {', '    /** @param {{ general?: boolean }} [opts] general', {});
+  const port = (over) => Object.assign(new Port(), { dropped: 0, heartbeatTimer: null, hideRunning: false, syncOpening: false, _isRunActive: () => false, _hearingsRunning: () => false, ...over });
+  for (const busy of [{ hideRunning: true }, { syncOpening: true }, { _hearingsRunning: () => true }, { _isRunActive: () => true }]) {
+    const p = port(busy);
+    p.bgPort = { disconnect: () => { p.dropped += 1; } };
+    p._closeBackgroundPortIfIdle();
+    assert.deepEqual([p.dropped, Boolean(p.bgPort)], [0, true], JSON.stringify(Object.keys(busy)));
+  }
+  const idle = port({});
+  idle.bgPort = { disconnect: () => { idle.dropped += 1; } };
+  idle._closeBackgroundPortIfIdle();
+  assert.deepEqual([idle.dropped, idle.bgPort], [1, null]);
+
+  // --- The reason inside a warning or an error is marked, as the document's name is
+  const errorPage = require('../src/portal/error-page.js');
+  const line = `${logNames.mark('Dilekçe')}: ${errorPage.documentErrorText({ kind: 'unknown', message: 'Ad Soyad için işlem yapılamadı' }, logNames.mark)} [${logNames.mark('UYAP’ın gönderdiği ad: ad_soyad.pdf')}]`;
+  assert.equal(logNames.bare(line), '…: UYAP bu evrak için tanınmayan bir hata sayfası (Hata.html) gönderdi: “…” […]');
+  assert.equal(logNames.shown(line), 'Dilekçe: UYAP bu evrak için tanınmayan bir hata sayfası (Hata.html) gönderdi: “Ad Soyad için işlem yapılamadı” [UYAP’ın gönderdiği ad: ad_soyad.pdf]');
+  assert.equal(logNames.bare(`Başarısız: ${logNames.mark('Dilekçe')}. Neden: ${logNames.mark('arşivdeki “ad soyad.pdf” açılamadı')}`), 'Başarısız: …. Neden: …');
+  for (const unmarked of [
+    /(?:Başarısız|Yeniden deneniyor)[^\n]*Neden: \$\{(?!logNames\.mark\()/,
+    /Neden: \$\{(?:resp\.pdfError|entry\.error \|\|)/,
+    /\$\{resp\.extractError\}/,
+    /_log\([^\n]*documentErrorText\(verdict\)/,
+    /_log\([^\n]*\$\{lastErr\.message\}/,
+    /\[\$\{err\.detail\}\]/,
+    /açılamadı \(\$\{res\.message\}\)/,
+    /_log\('warn', e\.message \|\|/
+  ]) assert.doesNotMatch(main, unmarked);
+  assert.equal((main.match(/documentErrorText\(verdict, logNames\.mark\)/g) || []).length, 3);
+
+  // --- Smaller points: the watch list read under the lock, a frame of its own for “Yeniden oku”, a hidden card
+  assert.match(codeOf('background/service-worker.js'), /return withStorageLock\(async \(\) => \{\s*const watch = await loadWatchList\(\);\s*const watched = watchUnreadable \? null :/);
+  const indexJs = codeOf('index/index.js');
+  assert.match(indexJs, /els\.reloadBtn\.addEventListener\('click', \(\) => \{\s*if \(!docPath\) \{\s*const frame = els\.frame\.cloneNode\(false\);\s*frame\.removeAttribute\('src'\);\s*frame\.hidden = true;\s*els\.frame\.replaceWith\(frame\);\s*els\.frame = frame;\s*state\.frameReady = false;\s*state\.pending = null;\s*frame\.src = 'frame\.html';/);
+  assert.match(readSrc('queue/queue.css'), /\.split-side:has\(> \.settings-card\[open\]:not\(\[hidden\]\)\) \{/);
+});
+
+test('activity log: the keyring file of the folder keeps what it holds for chains that are not this profile’s', () => {
+  const lib = require('../src/shared/activity-log.js');
+  const wrap = (w) => ({ kdf: 'PBKDF2-SHA-256', it: 600000, salt: 'c2FsdA==', iv: 'aXY=', w, at: '2026-01-01T00:00:00.000Z' });
+  const ring = (z, w, more = {}) => ({ v: 1, z, kesimler: { 1: { sarmalar: w ? [wrap(w)] : [], pk: 'cGs=', at: '2026-01-01T00:00:00.000Z', neden: 'ilk', ...more } } });
+  const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const file = (rings) => `${JSON.stringify({ bicim: lib.FORMAT, v: lib.VERSION, zincirler: rings }, null, 2)}\n`;
+  const zs = (text) => JSON.parse(text).zincirler.map((k) => k.z);
+  // Nothing in the folder yet, or something that is no keyring file: this profile's keyrings alone
+  const own = [ring(B, 'b1')];
+  assert.equal(lib.keyringFileText(own, ''), file(own));
+  for (const junk of ['{', 'null', '[]', JSON.stringify({ bicim: 'BASKA', zincirler: [ring(A, 'a1')] }), JSON.stringify({ bicim: lib.FORMAT, zincirler: 'x' })]) {
+    assert.equal(lib.keyringFileText(own, junk), file(own), junk);
+  }
+  // The chain written before the extension was put in again stays, with its wraps; this profile's own is the new one
+  const before = file([ring(A, 'a1'), ring(B, 'eski')]);
+  const merged = lib.keyringFileText(own, before);
+  assert.deepEqual(zs(merged), [A, B]);
+  assert.equal(JSON.parse(merged).zincirler[0].kesimler[1].sarmalar[0].w, 'a1');
+  assert.equal(JSON.parse(merged).zincirler[1].kesimler[1].sarmalar[0].w, 'b1', 'a chain of this profile is written as it is now');
+  assert.equal(lib.keyringFileText(own, merged), merged, 'written again, nothing changes (the file is not rewritten)');
+  // What is kept is cleaned: no device seal, no bare seed, no field that is not a wrap's, no wrap that is none
+  const dirty = JSON.stringify({ bicim: lib.FORMAT, v: 1, zincirler: [
+    { v: 1, z: A, baska: 'x', kesimler: { 1: { sarmalar: [{ ...wrap('a1'), fazla: 'y' }, { kdf: 'BASKA', w: 'z' }], pk: 'cGs=', at: 't', neden: 'ilk', cihaz: { c: 1 }, tohum: 'dG9odW0=', fazla: 1 }, x: { sarmalar: [] } } },
+    { v: 1, z: 'kimlik-degil', kesimler: { 1: { sarmalar: [wrap('q')] } } },
+    { v: 1, z: C, kesimler: {} },
+    null, 'x'
+  ] });
+  const cleaned = JSON.parse(lib.keyringFileText(own, dirty));
+  assert.deepEqual(cleaned.zincirler.map((k) => k.z), [A, B]);
+  assert.deepEqual(cleaned.zincirler[0], { v: 1, z: A, kesimler: { 1: { sarmalar: [wrap('a1')], pk: 'cGs=', at: 't', neden: 'ilk' } } });
+  // A segment without a wrap is kept as it is (the reader tells that no password opens it)
+  assert.deepEqual(zs(lib.keyringFileText(own, file([ring(C, '')]))), [B, C]);
+  // A chain is named once: this profile's first one stays, the file's copy of it goes
+  assert.deepEqual(JSON.parse(lib.keyringFileText([ring(B, 'b1'), ring(B, 'b2'), ring(A, 'a9')], before)).zincirler.map((k) => [k.z, k.kesimler[1].sarmalar[0].w]), [[A, 'a9'], [B, 'b1']]);
+  // No more chains are kept than a folder can sensibly hold
+  const many = Array.from({ length: 260 }, (_, i) => ring(`${String(i).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`, 'w'));
+  assert.equal(JSON.parse(lib.keyringFileText(own, file(many))).zincirler.length, 201);
+  // …and no larger file is written than can be read back: fewer foreign chains then, this profile's always
+  const fatRing = (z) => ({ v: 1, z, kesimler: Object.fromEntries(Array.from({ length: 15 }, (_, i) => [i + 1, {
+    sarmalar: Array.from({ length: 16 }, (_, j) => ({ ...wrap('x'), salt: 's'.repeat(4096), iv: 'i'.repeat(4096), w: `${i}-${j}-`.padEnd(4096, 'w') })), pk: 'cGs=', at: 't', neden: 'ilk'
+  }])) });
+  const size = (text) => Buffer.byteLength(text, 'utf8');
+  assert.ok(size(file([fatRing(A)])) < lib.KEYRING_FILE_MAX && size(file([fatRing(A), fatRing(C)])) > lib.KEYRING_FILE_MAX);
+  const fitted = lib.keyringFileText(own, file([fatRing(A), fatRing(C)]));
+  assert.ok(size(fitted) <= lib.KEYRING_FILE_MAX);
+  assert.deepEqual(zs(fitted), [A, B]);
+  // …the foreign ones go first, then those taken from a backup; this profile's own never
+  assert.deepEqual(zs(lib.keyringFileText(own, file([fatRing(C)]), [fatRing(A)])), [A, B]);
+  assert.deepEqual(zs(lib.keyringFileText(own, '', [fatRing(A), fatRing(C)])), [A, B]);
+  const tooLarge = lib.keyringFileText([fatRing(A), fatRing(C)], '');
+  assert.deepEqual(zs(tooLarge), [A, C]);
+  assert.ok(size(tooLarge) > lib.KEYRING_FILE_MAX, 'not to be written: the background looks at the size');
+  // A field longer than any true one has: that segment, that wrap is left out (whichever the source)
+  const long = 'x'.repeat(4097);
+  const odd = { v: 1, z: C, kesimler: { 1: { sarmalar: [wrap('iyi'), { ...wrap('uzun'), salt: long }, { ...wrap(long) }], pk: 'cGs=', at: 't', neden: 'ilk' }, 2: { sarmalar: [wrap('k2')], pk: long }, 3: { sarmalar: [wrap('k3')], pk: 'cGs=', neden: long } } };
+  for (const text of [lib.keyringFileText(own, file([odd])), lib.keyringFileText(own, '', [odd]), lib.keyringFileText([odd, ...own], '')]) {
+    const c = JSON.parse(text).zincirler.find((k) => k.z === C);
+    assert.deepEqual([Object.keys(c.kesimler), c.kesimler[1].sarmalar.map((w) => w.w)], [['1'], ['iyi']]);
+  }
+  // Two profiles writing into one folder write the same text (the file is not rewritten in turns)
+  const byB = lib.keyringFileText([ring(B, 'b1')], file([ring(A, 'a1')]));
+  assert.equal(lib.keyringFileText([ring(A, 'a1')], byB), byB);
+  assert.equal(lib.keyringFileText([ring(B, 'b1')], byB), byB);
+  // A chain taken from a backup: the backup may be older than the file. What the file holds for the same
+  // chain is joined — a segment opened later, a password set later — and nothing of either is lost
+  const OLD = '2026-01-01T00:00:00.000Z';
+  const MID = '2026-03-01T00:00:00.000Z';
+  const NEW = '2026-06-01T00:00:00.000Z';
+  const at = (w, when) => ({ ...wrap(w), at: when });
+  const two = (w1, w2) => ({ v: 1, z: A, kesimler: { 1: { sarmalar: w1, pk: 'cGsx', at: 't1', neden: 'ilk' }, ...(w2 ? { 2: { sarmalar: w2, pk: 'cGsy', at: 't2', neden: 'unutuldu' } } : {}) } });
+  const seg1 = (text) => JSON.parse(text).zincirler.find((k) => k.z === A).kesimler[1].sarmalar.map((w) => w.w);
+  const afterRestore = lib.keyringFileText(own, file([two([at('yeni', MID)], [at('k2', MID)])]), [{ ...two([at('eski', OLD)]), cihaz: 1, tohum: 'x' }]);
+  assert.deepEqual(zs(afterRestore), [A, B]);
+  assert.deepEqual(seg1(afterRestore), ['eski', 'yeni'], 'the password set after the backup still opens the folder’s copy');
+  assert.deepEqual(JSON.parse(afterRestore).zincirler[0].kesimler[2].sarmalar.map((w) => w.w), ['k2'], 'the segment opened after the backup stays');
+  assert.deepEqual(Object.keys(JSON.parse(afterRestore).zincirler[0].kesimler[1]), ['sarmalar', 'pk', 'at', 'neden']);
+  assert.equal(lib.keyringFileText(own, afterRestore, [two([at('eski', OLD)])]), afterRestore, 'written again, nothing changes');
+  // …and once the segment is wrapped anew in this profile, the older wraps of the file go: an old password
+  // opens nothing then (the segment the backup did not have stays)
+  const rewrapped = lib.keyringFileText(own, afterRestore, [two([at('simdi', NEW)])]);
+  assert.deepEqual(seg1(rewrapped), ['simdi']);
+  assert.deepEqual(Object.keys(JSON.parse(rewrapped).zincirler[0].kesimler), ['1', '2']);
+  assert.equal(lib.keyringFileText(own, rewrapped, [two([at('simdi', NEW)])]), rewrapped);
+  // the same wrap is written once; one no newer than the backup's, or that does not say when it was made, is not taken
+  assert.deepEqual(seg1(lib.keyringFileText(own, file([two([at('eski', OLD), at('yeni', MID)])]), [two([at('eski', OLD)])])), ['eski', 'yeni']);
+  assert.deepEqual(seg1(lib.keyringFileText(own, file([two([at('daha-eski', OLD), at('ayni-an', MID), at('ne-zaman', 'x'), (({ at: _, ...w }) => w)(wrap('tarihsiz'))])]), [two([at('eski', MID)])])), ['eski']);
+  // a segment this profile holds no wrap for yet (its key waits for the password): the file's wraps stay
+  assert.deepEqual(seg1(lib.keyringFileText(own, file([two([at('dosya', OLD)])]), [two([])])), ['dosya']);
+  // a segment of the file with another key is not joined to the backup's
+  const other = two([at('sahte', NEW)]);
+  other.kesimler[1].pk = 'YmFza2E=';
+  assert.deepEqual(seg1(lib.keyringFileText(own, file([other]), [two([at('eski', OLD)])])), ['eski']);
+  // no more wraps than a segment may have, the backup's first
+  const full = seg1(lib.keyringFileText(own, file([two(Array.from({ length: 16 }, (_, i) => at(`d${i}`, MID)))]), [two([at('eski', OLD)])]));
+  assert.deepEqual([full.length, full[0], full[15]], [lib.MAX_WRAPS, 'eski', 'd14']);
+  // a chain of this profile's own is not joined: a password changed here leaves no older wrap behind
+  assert.deepEqual(JSON.parse(lib.keyringFileText([two([at('simdi', OLD)])], file([two([at('eski', NEW)], [at('k2', NEW)])]), [])).zincirler[0].kesimler, JSON.parse(JSON.stringify(two([at('simdi', OLD)]).kesimler)));
+  // given as both, a chain is this profile's own
+  assert.deepEqual(JSON.parse(lib.keyringFileText([two([at('simdi', OLD)])], file([two([at('eski', NEW)])]), [two([at('yedek', NEW)])])).zincirler.map((k) => k.kesimler[1].sarmalar.map((w) => w.w)), [['simdi']]);
+
+  // The background reads the file before it writes it, and looks at it again now and then
+  const sw = codeOf('background/service-worker.js');
+  assert.match(sw, /const look = f\.reader !== katipVersion\(\) \|\| checkReader \|\| keyringLookAgain \|\| Date\.now\(\) - readerCheckedAt > READER_CHECK_MS;/);
+  assert.match(sw, /if \(krHash !== f\.keyring \|\| look\) \{\s*const there = await call\('activityRead', activityLib\.FILE_NAMES\.KEYRING\);\s*keyringLookAgain = !there \|\| !there\.ok;\s*if \(keyringLookAgain\) return failed\(there\);\s*const krText = activityLib\.keyringFileText\(own, there\.text, taken\);\s*if \(krText !== there\.text\) \{\s*if \(new TextEncoder\(\)\.encode\(krText\)\.length > activityLib\.KEYRING_FILE_MAX\) return failed\(\{ error: 'Etkinlik kaydının anahtarlığı klasördeki dosyaya sığmıyor; dosya yazılmadı\.' \}\);\s*const r = await call\('activityWrite', activityLib\.FILE_NAMES\.KEYRING, krText\);/);
+  assert.doesNotMatch(sw, /readerCheckedAt = 0;\s*return failed/, 'a keyring that cannot be read does not have the reader page written anew with every record');
+  assert.equal((sw.match(/call\('activityWrite', activityLib\.FILE_NAMES\.KEYRING,/g) || []).length, 1);
+  assert.match(sw, /if \(c\.kaynak === 'bu'\) own\.push\(await activity\.keyring\(c\.z\)\);\s*else if \(!c\.z\.includes\('~'\)\) taken\.push\(await activity\.keyring\(c\.z\)\);/);
+  // The reader tells a segment whose key is not there apart from one another password opens
+  const ui = codeOf('activity/reader-ui.js');
+  assert.match(ui, /const keyless = all\.filter\(\(s\) => !wrapped\(s\)\);/);
+  assert.match(ui, /Bu kesimlerin okuma anahtarı burada yok; hiçbir parola açmaz\./);
+  assert.match(readSrc('activity/okuyucu-kalibi.html.txt'), /keylessNote: 'Anahtar, kesim Kâtip parolası belirlenmeden açıldıysa klasöre hiç yazılmaz;/);
 });

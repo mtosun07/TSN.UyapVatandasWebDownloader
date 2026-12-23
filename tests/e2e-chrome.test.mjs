@@ -478,7 +478,7 @@ async function runE2E() {
       `chrome.storage.local.get('katip_sozlesme_onayi').then((s) => s.katip_sozlesme_onayi || null)`
     ), 5000, 150, 'consent stored');
     const agreementVersion = await cdp.evalInSession(swSession, `UyapDownloader.AGREEMENT_VERSION`);
-    assert.equal(agreementVersion, '2.0');
+    assert.equal(agreementVersion, '2.1');
     assert.equal(consentRecord.version, agreementVersion);
     assert.ok(consentRecord.acceptedAt > 0);
     const portalChoice = await cdp.evalInSession(swSession, `chrome.storage.local.get('katip_portal_eklemeleri_v1').then((s) => s.katip_portal_eklemeleri_v1 || null)`);
@@ -637,6 +637,25 @@ async function runE2E() {
     assert.equal(preStartSummary.main, '2');
     assert.equal(preStartSummary.att, '3');
     assert.equal(preStartSummary.total, '5');
+
+    // The log of the popup: a long word (a file name) goes on in the next line and does not widen the list.
+    assert.deepEqual(await cdp.evalInSession(popupSession, `(() => {
+      const sec = document.getElementById('logsSection');
+      const was = [sec.hidden, sec.open];
+      sec.hidden = false; sec.open = true;
+      const ol = document.getElementById('logsList');
+      const olWas = ol.hidden;
+      ol.hidden = false;
+      const li = document.createElement('li');
+      const time = document.createElement('time');
+      time.textContent = '12:00:00';
+      li.append(time, document.createTextNode('Yazıldı: ' + 'Uzun_Dosya_Adi_'.repeat(12) + '-yineleme.txt'));
+      ol.appendChild(li);
+      const out = { has: ol.clientWidth > 0, fits: ol.scrollWidth <= ol.clientWidth };
+      li.remove();
+      ol.hidden = olWas; sec.hidden = was[0]; sec.open = was[1];
+      return out;
+    })()`), { has: true, fits: true }, 'a long word in the log of the popup');
 
     // "Tüm sayfaları say": the recent-folder copies (one of them listed under "Tüm Evraklar" only on
     // page 2, with another evrak_id) are dropped; the document found only there is counted once.
@@ -1006,13 +1025,19 @@ async function runE2E() {
     await bringToFront(cdp, 'startOnInfoTab=1');
     await cdp.evalInSession(popupSession, `document.getElementById('resumeBtn').click()`);
 
+    let resumedLast = null;
     const resumedFinal = await waitForCondition(async () => {
       const st = await cdp.evalInSession(
         swSession,
         `chrome.tabs.sendMessage(${uyapTabId}, { type: 'GET_STATE' }).then(r => r?.state)`
       );
+      resumedLast = st;
       return st && st.runStatus === 'COMPLETED' ? st : null;
-    }, 35000, 250, 'resumed batch completion');
+    }, 35000, 250, 'resumed batch completion').catch((err) => {
+      // Where the run stood is told: without it a run that did not go on cannot be explained afterwards
+      const l = resumedLast || {};
+      throw new Error(`${err.message} :: ${JSON.stringify({ status: l.runStatus, pause: l.pauseReason, banner: l.warningBanner, progress: l.progress, action: l.currentActionText, logs: (l.recentLogs || []).slice(0, 12).map((x) => x.text) })}`);
+    });
 
     assert.equal(resumedFinal.progress.completed, 9);
     console.log('   ok: Pause and Resume verified.');
@@ -1175,7 +1200,8 @@ async function runE2E() {
     await cdp.send('Target.createTarget', { url: `${baseUrl}?singlePage=1&treeLate=6000` });
     await sleep(500);
     const lateTabId = await cdp.evalInSession(swSession, `chrome.tabs.query({ url: '*://vatandas.uyap.gov.tr/*treeLate=*' }).then(tabs => tabs[0]?.id)`);
-    const lateState = () => cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${lateTabId}, { type: 'GET_STATE' }).then(r => r?.state)`);
+    // The tab was opened half a second ago: until its content script is there, there is no one to answer
+    const lateState = () => cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${lateTabId}, { type: 'GET_STATE' }).then(r => r?.state, () => null)`);
     const early = await waitForCondition(async () => {
       const st = await lateState();
       return st && st.portalStatus ? st : null;
@@ -3425,6 +3451,42 @@ async function runE2E() {
       const waited = rs.recentLogs.filter((l) => /UYAP belge deposu bu evrakı veremedi.*sonra yeniden denenecek \(\d\/3\)/.test(l.text));
       assert.equal(waited.length, 2, JSON.stringify(rs.recentLogs.slice(0, 15)));
 
+      // An answer named “Hata.html” whose address, read again, gives the document itself: not a page,
+      // so the document is asked for again and nothing of its content is quoted.
+      const named = await openSelCase('namederr', '&namedError=MOCK_ATT_P1_2_2:1&storeWaitMs=400');
+      await waitForCondition(async () => {
+        const st = await getTabState(named.tabId);
+        return st && st.portalStatus === 'READY' && st.scanSummary && st.scanSummary.uniqueCount > 0 ? st : null;
+      }, 30000, 300, 'namedError case ready');
+      await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${named.tabId}, { type: 'CLEAR_CASE_HISTORY' })`);
+      await sleep(300);
+      await bringToFront(cdp, 'sel=namederr');
+      await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${named.tabId}, { type: 'START_BATCH', settings: { skipCompleted: true, delayMs: 220, maxAutoRetries: 2 } })`);
+      const rn = await waitRun(named.tabId, 'run with a document sent under the name of the error page');
+      assert.equal(rn.runStatus, 'COMPLETED', JSON.stringify({ st: rn.runStatus, f: rn.failedPreview, b: rn.warningBanner }));
+      assert.equal(rn.failedCount, 0, JSON.stringify(rn.failedPreview));
+      assert.equal(rn.recentLogs.filter((l) => /içeriği okunamadığı.*sonra yeniden denenecek \(1\/3\)/.test(l.text)).length, 1, JSON.stringify(rn.recentLogs.slice(0, 15)));
+      assert.ok(!rn.recentLogs.some((l) => /%PDF|tanınmayan bir hata sayfası/.test(l.text)), 'nothing of the document is quoted');
+      assert.equal(listFilesRecursive(downloadsDir).filter((f) => /hata\.html?$/i.test(f)).length, 0, 'The answer named as the error page is not kept');
+
+      // The same with a document that reads as text (an HTML document): it bears no “Hata Mesajı” cell, so
+      // it is no error page that can be told; asked for again, and not a word of it is quoted.
+      const namedText = await openSelCase('namedtxt', '&namedError=MOCK_ATT_P1_2_2:1:metin&storeWaitMs=400');
+      await waitForCondition(async () => {
+        const st = await getTabState(namedText.tabId);
+        return st && st.portalStatus === 'READY' && st.scanSummary && st.scanSummary.uniqueCount > 0 ? st : null;
+      }, 30000, 300, 'namedError (text) case ready');
+      await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${namedText.tabId}, { type: 'CLEAR_CASE_HISTORY' })`);
+      await sleep(300);
+      await bringToFront(cdp, 'sel=namedtxt');
+      await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${namedText.tabId}, { type: 'START_BATCH', settings: { skipCompleted: true, delayMs: 220, maxAutoRetries: 2 } })`);
+      const rt = await waitRun(namedText.tabId, 'run with a text document sent under the name of the error page');
+      assert.equal(rt.runStatus, 'COMPLETED', JSON.stringify({ st: rt.runStatus, f: rt.failedPreview, b: rt.warningBanner }));
+      assert.equal(rt.failedCount, 0, JSON.stringify(rt.failedPreview));
+      assert.equal(rt.recentLogs.filter((l) => /içeriği okunamadığı.*sonra yeniden denenecek \(1\/3\)/.test(l.text)).length, 1, JSON.stringify(rt.recentLogs.slice(0, 15)));
+      assert.ok(!rt.recentLogs.some((l) => /SENTETİK|Örnek Kişi|tanınmayan bir hata sayfası/.test(l.text)), 'nothing of the document is quoted');
+      assert.equal(listFilesRecursive(downloadsDir).filter((f) => /hata\.html?$/i.test(f)).length, 0, 'The answer named as the error page is not kept');
+
       const three = await openSelCase('docerr3', '&docError=MOCK_ATT_P1_2_1,MOCK_ATT_P1_2_2,MOCK_ATT_P1_2_3');
       await waitForCondition(async () => {
         const st = await getTabState(three.tabId);
@@ -4186,6 +4248,18 @@ async function runE2E() {
         return true;
       })()`);
       assert.equal(await ui(`Boolean(document.getElementById('delayInput').closest('#moreSettings') || document.getElementById('concurrencySelect').closest('#moreSettings'))`), false, 'The pace is shown without opening another block');
+      // The opened form is far longer than the window: the column beside the list goes with the page
+      // (scrolled in itself, it also overflowed sideways by the width its scroll bar took).
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, kqUi);
+      const sideOf = () => ui(`(() => { const s = document.querySelector('.split-side'); const cs = getComputedStyle(s); return { two: getComputedStyle(document.querySelector('.split')).gridTemplateColumns.split(' ').length, cw: s.clientWidth, sw: s.scrollWidth, ch: s.clientHeight, sh: s.scrollHeight, pos: cs.position, wide: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()`);
+      const sideOpen = await sideOf();
+      assert.equal(sideOpen.two, 2, 'the list and the column side by side');
+      assert.deepEqual([sideOpen.pos, sideOpen.sw <= sideOpen.cw, sideOpen.sh <= sideOpen.ch, sideOpen.wide <= 0], ['static', true, true, true], JSON.stringify(sideOpen));
+      await ui(`document.getElementById('settingsBlock').open = false; true`);
+      const sideShut = await sideOf();
+      assert.deepEqual([sideShut.pos, sideShut.sw <= sideShut.cw], ['sticky', true], JSON.stringify(sideShut));
+      await ui(`document.getElementById('settingsBlock').open = true; true`);
+      await cdp.send('Emulation.clearDeviceMetricsOverride', {}, kqUi);
       await waitForCondition(async () => { const s = await storedSettings(); return s.convertMode === 'case' && s.delayMs === 250 && s.extractArchives === 'unmerged'; }, 5000, 100, 'settings chosen on the queue page stored');
       assert.deepEqual(await storedSettings(), { ...before, convertMode: 'case', delayMs: 250, extractArchives: 'unmerged' }, 'Nothing else changed');
       assert.ok((await ui(`document.getElementById('settingsText').textContent`)).includes('birleştir'));
@@ -5089,6 +5163,32 @@ async function runE2E() {
       assert.equal(await cdp.evalInSession(evilSession, `location.href`), shown.url, 'the page stays');
       assert.equal((await indexTargets()).length, count, 'nothing opened by itself');
       await cdp.send('Target.closeTarget', { targetId: evil.targetId }).catch(() => {});
+      // The frame says only once that it is ready: opened again and again, the page shows the index every
+      // time (a frame that was ready before the page listened left the page empty, with no word of it).
+      for (let k = 0; k < 30; k += 1) {
+        const { targetId: againId } = await cdp.send('Target.createTarget', { url: idx.url });
+        const { sessionId: againSession } = await cdp.send('Target.attachToTarget', { targetId: againId, flatten: true });
+        await waitForCondition(() => cdp.evalInSession(againSession, `document.getElementById('viewFrame').hidden === false`).catch(() => false),
+          10000, 100, `the index shown when its page is opened again (${k + 1})`);
+        await cdp.send('Target.closeTarget', { targetId: againId }).catch(() => {});
+      }
+      await waitForCondition(async () => (await indexTargets()).length === 1, 10000, 100, 'the pages opened again are closed');
+      // “Yeniden oku” pressed twice in a row: each press gets a frame of its own, and the index is shown in
+      // the last one (a “ready” of the frame left behind was taken for the new one's: an empty page again)
+      const frameDocs = async () => (await cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'iframe' && t.url === `chrome-extension://${extId}/src/index/frame.html`);
+      for (let k = 0; k < 8; k += 1) {
+        await onIdx(`(() => { const b = document.getElementById('reloadBtn'); b.click(); b.click(); return true; })()`);
+        await waitForCondition(() => onIdx(`document.getElementById('viewFrame').hidden === false`), 10000, 50, `the index shown after “Yeniden oku” pressed twice (${k + 1})`);
+        const drawn = await waitForCondition(async () => {
+          const docs = await frameDocs();
+          if (docs.length !== 1) return null;
+          const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: docs[0].targetId, flatten: true });
+          const n = await cdp.send('Runtime.evaluate', { expression: `document.body ? document.body.textContent.trim().length : 0`, returnByValue: true }, sessionId).then((r) => r.result.value, () => 0);
+          await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+          return n > 0 ? n : null;
+        }, 10000, 100, `the index drawn in the frame after “Yeniden oku” pressed twice (${k + 1})`);
+        assert.ok(drawn > 0);
+      }
       await onCases(`navigator.storage.getDirectory().then((d) => d.getDirectoryHandle('DizinYeri')).then((d) => d.getDirectoryHandle(${JSON.stringify(caseFolder)})).then((d) => d.removeEntry('kotu.html')).then(() => true)`);
 
       // b) The encrypted record: no readable text on disk; the downloaded cases page shows the case.
@@ -5268,6 +5368,36 @@ async function runE2E() {
       assert.equal(dlg.yes, true);
       const asked = () => inPortal(`Boolean(document.querySelector('.bootbox.bootbox-confirm'))`);
       assert.equal(await asked(), true, 'the portal’s question is open meanwhile');
+      // While cases are being hidden, the works that would lead the portal page elsewhere are refused
+      // with the reason (2.0.1); what only reads the tab's state is answered as always
+      const gzTab = (await jobOf()).portalTabId;
+      assert.equal(typeof gzTab, 'number');
+      for (const type of ['START_BATCH', 'QUEUE_START', 'SCAN_ALL_PAGES', 'READ_CASE_LIST', 'WATCH_CHECK']) {
+        const refused = await page(`chrome.tabs.sendMessage(${gzTab}, { type: '${type}' })`);
+        assert.equal(refused && refused.ok, false, `${type}: ${JSON.stringify(refused)}`);
+        assert.match(refused.error, /^Dava dosyası gizleme işlemi sürüyor\. .*gizleme bittikten sonra yapılabilir\.$/, `${type}: ${refused.error}`);
+      }
+      // …in whichever UYAP tab they are asked for: the hiding is known to the background, not to that page
+      const { targetId: gzOtherId } = await cdp.send('Target.createTarget', { url: `${baseUrl}?portal=1&multi=1&esas=1&gzOther=1` });
+      const gzOtherTab = await waitForCondition(async () => {
+        const tabs = await page(`chrome.tabs.query({ url: '*://vatandas.uyap.gov.tr/*' }).then((ts) => ts.map((x) => ({ id: x.id, url: x.url || '' })))`);
+        const tab = (tabs || []).find((x) => x.url.includes('gzOther=1'));
+        if (!tab) return null;
+        const there = await page(`chrome.tabs.sendMessage(${tab.id}, { type: 'PORTAL_SESSION' }).catch(() => null)`);
+        return there && there.ok ? tab.id : null;
+      }, 30000, 300, 'a second UYAP tab');
+      assert.notEqual(gzOtherTab, gzTab);
+      for (const type of ['START_BATCH', 'QUEUE_START', 'QUEUE_RESUME', 'WATCH_CHECK']) {
+        const refused = await page(`chrome.tabs.sendMessage(${gzOtherTab}, { type: '${type}' })`);
+        assert.equal(refused && refused.ok, false, `other tab, ${type}: ${JSON.stringify(refused)}`);
+        assert.match(refused.error, /^Dava dosyası gizleme işlemi sürüyor\. .*gizleme bittikten sonra yapılabilir\.$/, `other tab, ${type}: ${refused.error}`);
+      }
+      await cdp.send('Target.closeTarget', { targetId: gzOtherId }).catch(() => {});
+      assert.equal(await page(`chrome.storage.session.get('katip_gizleme_isi').then((r) => r.katip_gizleme_isi && r.katip_gizleme_isi.tabId)`), gzTab, 'the work stays in its own tab');
+      const readOnly = await page(`chrome.tabs.sendMessage(${gzTab}, { type: 'PORTAL_SESSION' })`);
+      assert.equal(readOnly && readOnly.ok, true, JSON.stringify(readOnly));
+      assert.equal(await asked(), true, 'the refused works did not take the portal’s question away');
+      assert.equal((await jobOf()).job.state, 'running', 'the hiding goes on');
       await sleep(1500);
       assert.ok(!(await inPortal(`__mockHiddenList()`)).includes('2023/107'), 'not hidden before the user agrees');
       await page(`(() => { document.querySelector('dialog.katip-hide[open] .actions .btn-secondary').click(); return true; })()`);
@@ -5494,7 +5624,10 @@ async function runE2E() {
       for (const ev of ['rung', 'done', 'created', 'unlinked']) assert.ok(log.entries.some((e) => e.ev === ev), `${ev} in the log`);
       // Sealed: no title in the stored records
       const plain = await cdp.evalInSession(swSession, `Promise.all([folderStore.personalEntries('hat:'), folderStore.personalEntries('hkay:')]).then((l) => JSON.stringify(l))`);
-      assert.ok(!/E2E/.test(plain), 'reminders and their log are sealed');
+      // (Every title begins with “E2E ”. The space is looked for too: neither a key nor base64 text holds one,
+      // while the three letters alone come up in the ciphertext by chance, about once in fifty runs.)
+      const leak = /.{0,40}E2E .{0,40}/.exec(plain);
+      assert.ok(!leak, `reminders and their log are sealed: ${leak && leak[0]}`);
       for (const id of ['e2e-hatirlatici-1', daily.reminder.id, linked.reminder.id]) await send({ type: 'REMINDER_DELETE', id });
       await cdp.send('Target.closeTarget', { targetId: remPageId }).catch(() => {});
       console.log('   ok: Reminders ring with their own alarm (logged, on the badge, in the window), refuse a snooze past the next time, keep their link to a deleted note away, and are kept sealed.');
@@ -5969,8 +6102,15 @@ async function runE2E() {
       // The offline reader, as written into the chosen folder and opened from the disk: the folder's own
       // files are found, the password is asked only then; without the keyring it says what is missing
       {
+        const Z_KEPT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const Z_KEYLESS = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+        const foreignKeyring = { bicim: 'TSNKATIP-ETKINLIK', v: 1, zincirler: [{ v: 1, z: Z_KEPT, kesimler: { 1: { sarmalar: [{ kdf: 'PBKDF2-SHA-256', it: 600000, salt: 'c2FsdA==', iv: 'aXY=', w: 'dw==', at: '2026-01-01T00:00:00.000Z' }], pk: 'cGs=', at: '2026-01-01T00:00:00.000Z', neden: 'ilk', cihaz: { c: 1 } } } }] };
         const written = await cdp.evalInSession(adv, `(async () => {
           const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('EtkinlikKlasoru', { create: true });
+          // The folder already holds the keyring of a chain written before (the extension put in again, another profile)
+          const w = await (await dir.getFileHandle('katip-etkinlik-anahtarlik.json', { create: true })).createWritable();
+          await w.write(${JSON.stringify(JSON.stringify(foreignKeyring))});
+          await w.close();
           await UyapDownloader.folderStore.saveFolderRecord(UyapDownloader.folderStore.FOLDER_KEYS.ACTIVITY, { handle: dir });
           const r = await chrome.runtime.sendMessage({ type: 'ACTIVITY_FOLDER', on: true, chosen: true });
           const out = {};
@@ -5984,6 +6124,19 @@ async function runE2E() {
         for (const [name, text] of Object.entries(written.out)) fs.writeFileSync(path.join(logDir, name), text);
         const month = Object.keys(written.out).find((n) => n.endsWith('.tsnlog'));
         assert.ok(month && written.out['katip-etkinlik-anahtarlik.json'], Object.keys(written.out).join(', '));
+        // The keyring that was there is kept beside this profile's own (2.0.1; it was written over)
+        const ringsNow = JSON.parse(written.out['katip-etkinlik-anahtarlik.json']).zincirler;
+        assert.equal(ringsNow.length, 2, JSON.stringify(ringsNow.map((k) => k.z)));
+        // (written in the order of the chains' names: this profile's own may come before or after)
+        assert.deepEqual(ringsNow.find((k) => k.z === Z_KEPT), { v: 1, z: Z_KEPT, kesimler: { 1: { sarmalar: foreignKeyring.zincirler[0].kesimler[1].sarmalar, pk: 'cGs=', at: '2026-01-01T00:00:00.000Z', neden: 'ilk' } } }, 'kept, without what must not leave a profile');
+        const ownRing = ringsNow.find((k) => k.z !== Z_KEPT);
+        assert.ok(ownRing && ownRing.kesimler[1].sarmalar.length === 1, 'this profile’s own chain with its password wrap');
+        assert.deepEqual(ringsNow.map((k) => k.z), ringsNow.map((k) => k.z).sort(), 'in the order of their names');
+        // Records of a chain whose key is nowhere in the folder (a first record, with its true hash)
+        const lone = { r: 'kesim', z: Z_KEYLESS, n: 0, ks: 1, alg: 'ML-KEM-768', pk: 'cGs=', neden: 'ilk', at: '2026-01-02T03:04:05.000Z', p: '0'.repeat(64) };
+        lone.h = crypto.createHash('sha256').update(JSON.stringify(lone), 'utf8').digest('hex');
+        written.out['katip-etkinlik-2026-01.tsnlog'] = `${JSON.stringify(lone)}\n`;
+        fs.writeFileSync(path.join(logDir, 'katip-etkinlik-2026-01.tsnlog'), written.out['katip-etkinlik-2026-01.tsnlog']);
         const { targetId: offId } = await cdp.send('Target.createTarget', { url: `file:///${path.join(logDir, 'katip-etkinlik-okuyucu.html').replace(/\\/g, '/')}` });
         const off = (await cdp.send('Target.attachToTarget', { targetId: offId, flatten: true })).sessionId;
         await waitForCondition(() => cdp.evalInSession(off, `typeof window.showDirectoryPicker === 'function' && Boolean(document.getElementById('pickDirBtn'))`).catch(() => false), 10000, 150, 'offline reader');
@@ -5999,12 +6152,13 @@ async function runE2E() {
         // The folder's window is Chrome's own: its answer is given here, with other files and a folder in it
         await cdp.evalInSession(off, `(() => {
           const file = (name, text) => ({ kind: 'file', name, getFile: async () => new File([text], name) });
-          const list = [file('baska.txt', 'x'), { kind: 'directory', name: 'alt' }, ${JSON.stringify([month, 'katip-etkinlik-anahtarlik.json'].map((n) => [n, written.out[n]]))}.map(([n, t]) => file(n, t))].flat();
+          const list = [file('baska.txt', 'x'), { kind: 'directory', name: 'alt' }, ${JSON.stringify(['katip-etkinlik-2026-01.tsnlog', month, 'katip-etkinlik-anahtarlik.json'].map((n) => [n, written.out[n]]))}.map(([n, t]) => file(n, t))].flat();
           window.showDirectoryPicker = async () => ({ values: async function* () { yield* list; } });
           document.getElementById('pickDirBtn').click();
           return true;
         })()`);
-        await told(/^1 kayıt dosyası okundu/);
+        // Not the words of the step before (they begin alike and end with the missing key ring)
+        await told(/^2 kayıt dosyası okundu \([^;]*\)\.$/);
         assert.equal(await cdp.evalInSession(off, `document.activeElement.id`), 'arPassword', 'the password is next');
         const openWith = (pw) => cdp.evalInSession(off, `document.getElementById('arPassword').value = '${pw}'; document.querySelector('.ar-unlock button').click(); true`);
         await openWith('yanlis-parola-1');
@@ -6012,6 +6166,13 @@ async function runE2E() {
         await openWith('senaryo-parola-1');
         await waitForCondition(() => cdp.evalInSession(off, `document.querySelectorAll('.ar-table tbody tr').length > 0`), 30000, 200, 'the offline reader opened the lines');
         assert.equal(await cdp.evalInSession(off, `document.querySelector('.ar-check').dataset.tone`), 'ok');
+        // The chain whose key is not in the folder: told as it is — no password opens it, none is asked for
+        assert.equal(await cdp.evalInSession(off, `document.querySelector('.ar-locked')`), null, 'nothing locked in the chain written now');
+        await cdp.evalInSession(off, `(() => { const s = document.getElementById('arChain'); s.value = '${Z_KEYLESS}'; s.dispatchEvent(new Event('change')); return true; })()`);
+        const keyless = await waitForCondition(() => cdp.evalInSession(off, `(() => { const b = document.querySelector('.ar-locked'); return b ? { text: b.textContent, olds: b.querySelectorAll('input').length, buttons: b.querySelectorAll('button').length, listed: b.querySelectorAll('.ar-keyless-list li').length, rows: document.querySelectorAll('.ar-table tbody tr').length, tone: document.querySelector('.ar-check').dataset.tone } : null; })()`), 10000, 100, 'the chain without a key');
+        assert.match(keyless.text, /Bu kesimlerin okuma anahtarı burada yok; hiçbir parola açmaz\. Anahtar, kesim Kâtip parolası belirlenmeden açıldıysa klasöre hiç yazılmaz;.*Ayarlar › Gelişmiş › Kaydı oku… ile açılır/);
+        assert.deepEqual([keyless.olds, keyless.buttons, keyless.listed, keyless.rows, keyless.tone], [0, 0, 1, 0, 'ok'], JSON.stringify(keyless));
+        assert.doesNotMatch(keyless.text, /eski parolalar/);
         await cdp.send('Target.closeTarget', { targetId: offId }).catch(() => {});
       }
       // Forgotten: a new segment; the old one opened with the old password and moved back with one confirmation

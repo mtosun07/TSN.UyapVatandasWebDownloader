@@ -26,7 +26,8 @@ alanlar her zaman aşağıdaki sırayla yazılır, en sonda h gelir:
   anahtar  { "r":"anahtar", "z", "n", "ks", "e", "kc", "p", "h" }
   satir    { "r":"satir",   "z", "n", "ks", "e", "iv", "ct", "p", "h" }
 
-  z      zincirin kimliği (kayıt ilk açıldığında ve “Tüm verileri sıfırla”dan sonra yenisi)
+  z      zincirin kimliği (kayıt ilk açıldığında, “Tüm verileri sıfırla”dan ve eklentinin yeniden
+         kurulmasından sonra yenisi)
   n      kaydın zincirdeki sırası (0’dan başlar; 0. kayıt her zaman bir kesimdir)
   ks     kesim numarası (1’den başlar; “Parolamı unuttum” her seferinde yeni bir kesim açar)
   alg    "ML-KEM-768" (FIPS 203)
@@ -65,6 +66,20 @@ sarma = { "kdf": "PBKDF2-SHA-256", "it": yineleme (600000), "salt": 16 bayt, "iv
 Kâtip parolası değiştirildiğinde kesimler yeni parolayla yeniden sarılır (eski sarma silinir); satırlar
 yeniden şifrelenmez. Parola belirlenmemişken açılan kesimin anahtarı bu dosyaya yazılmaz (yalnızca
 Chrome profilinde, cihaz anahtarıyla sarılı durur); parola belirlenince yazılır.
+
+Dosya yeniden yazılırken, içinde bulunan ve dosyayı yazan Chrome profilinde olmayan zincirlerin
+anahtarlıkları korunur (eklenti kaldırılıp yeniden kurulmadan ya da veriler sıfırlanmadan önce açılmış,
+ya da aynı klasöre başka bir profilin yazdığı zincirler): kayıtları bu klasörde durduğu sürece parolalarıyla
+okunabilir kalırlar. Yedekten geri yüklenmiş bir zincirin anahtarlığı, dosyada o zincir için bulunanlarla
+birleştirilir: yedekte olmayan kesim korunur; iki yerde de bulunan kesimde yalnızca yedektekilerden sonra
+yapılmış sarmalar eklenir. Kesim bu profilde yeni parolayla yeniden sarıldığında dosyadaki eski sarmaları da
+silinir. Zincirler dosyaya kimlik sırasıyla yazılır. Kâtip dosyayı okuyamadığında ya da dosya 4 MB’tan
+(4.194.304 bayt) büyükse üzerine yazmaz. Korunan yabancı zincir en çok 200’dür (zincir başına en çok 1.000
+kesim); dosya 4 MB’ı aşacaksa önce yabancı zincirlerden, sonra yedekten gelenlerden daha azı yazılır.
+Bir alanı 4.096 karakterden uzun olan kesim ya da sarma dosyaya yazılmaz (gerçek bir alan bundan çok
+kısadır). Yedekten gelen zincirde, dosyadaki bir sarmanın sonradan yapıldığı “at” alanından anlaşılır;
+tarihi olmayan ya da okunamayan sarma eklenmez. Karşılaştırma yazan bilgisayarların saatine dayanır.
+Anahtarlığında hiç sarma bulunmayan kesim hiçbir parolayla açılamaz.
 
 
 4. Çözme (yalnızca Web Crypto ile)

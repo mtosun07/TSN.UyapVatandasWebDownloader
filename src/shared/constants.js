@@ -299,6 +299,8 @@
     MAX_RELATIVE_PATH_LENGTH: 230,
     MAX_ROOT_FOLDER_LENGTH: 36,
     MAX_STORED_NAMING_DECISIONS: 60,
+    // Cases of one hiding work (hide or show again); more are refused, never left out silently
+    MAX_HIDE_ITEMS: 200,
     PORT_HEARTBEAT_MS: 18000,
     MAX_ERROR_HTML_BYTES: 1200
   });
@@ -493,6 +495,9 @@
     // (begin/item/fail), kept over the page reloads the portal's menu makes
     HIDE_JOB_RUN: 'HIDE_JOB_RUN',
     HIDE_JOB_STEP: 'HIDE_JOB_STEP',
+    // UYAP tab -> background: whether a work kept there over the page's reloads is under way (hiding
+    // cases in any tab, a case being opened for a folder sync in this one)
+    PORTAL_BUSY: 'PORTAL_BUSY',
     // Extension pages -> background: the state of the look for a new version, its preference, a look now
     UPDATE_STATE: 'UPDATE_STATE',
     UPDATE_PREF: 'UPDATE_PREF',
@@ -768,7 +773,7 @@
     QUESTION_ONE: 'Portalın onay sorusu:',
     QUESTION_FIRST: 'Portalın ilk dava dosyası için sorduğu onay sorusu:',
     QUESTION_NONE: 'Portalın onay sorusu alınamadı; hiçbir dava dosyasında işlem yapılmadı.',
-    HIDE_MULTI_NOTE: 'Portalın öteki dava dosyaları için sorduğu soru farklı olabilir. Onayınız yalnızca burada gösterilen soru içindir: aynı soru seçilen bütün dava dosyaları için “Onayla” ile yanıtlanır; sorusu farklı olan dava dosyasında “İptal”e basılır, işlem yapılmaz ve bu, sonuçta belirtilir. Gizleme, Kâtip tarafından kendiliğinden geri alınmaz. Kâtip ile geri alma yalnızca portalın “Dosya Gizliliği Kaldırma” sayfasında görünen dava dosyaları için yapılabilir (eklenti penceresindeki “Dava dosyası gizliliği” sayfası). Devam etmek istiyor musunuz?',
+    HIDE_MULTI_NOTE: 'Portalın öteki dava dosyaları için sorduğu soru farklı olabilir. Onayınız yalnızca burada gösterilen soru içindir: aynı soru seçilen bütün dava dosyaları için “Onayla” ile yanıtlanır; sorusu farklı olan dava dosyasında “İptal”e basılır, işlem yapılmaz ve bu, sonuçta belirtilir. Gizleme, Kâtip tarafından kendiliğinden geri alınmaz. Kâtip ile geri alma yalnızca portalın “Dosya Gizliliği Kaldırma” sayfasında görünen dava dosyaları için yapılabilir (eklenti penceresindeki “Dosya gizliliği” sayfası). Devam etmek istiyor musunuz?',
     UNHIDE_MULTI_NOTE: 'Portalın öteki dava dosyaları için sorduğu soru farklı olabilir. Onayınız yalnızca burada gösterilen soru içindir: aynı soru seçilen bütün dava dosyaları için “Onayla” ile yanıtlanır; sorusu farklı olan dava dosyasında “İptal”e basılır, işlem yapılmaz ve bu, sonuçta belirtilir. Gizliliğin kaldırılması, Kâtip tarafından kendiliğinden geri alınmaz. Kâtip ile geri alma, dava dosyalarının yeniden gizlenmesiyle (takip sayfası ya da “Dosya gizliliği” sayfası) yapılabilir. Devam etmek istiyor musunuz?',
     // The window stays open after the question came: when the work no longer waits for the answer, why
     CONSENT_EXPIRED: 'Onay süresi (5 dakika) doldu; portalda “İptal”e basıldı, hiçbir dava dosyasında işlem yapılmadı.',
@@ -776,7 +781,80 @@
     CONSENT_ELSEWHERE: 'Portalın sorusu başka bir Kâtip sayfasında yanıtlandı; sonuç o sayfada ve işlem kaydında yazar.'
   });
 
-  const AGREEMENT_VERSION = '2.0';
+  /*
+   * Hiding cases and opening a case for a folder sync are kept in the background over the page reloads
+   * the portal's menu makes; between two loads the page itself does not know of them. While one is
+   * under way, whatever would lead the UYAP page elsewhere, read its lists or begin another work is
+   * refused with the reason. Pausing, stopping and reading the state stay available.
+   */
+  const PORTAL_WORK = (() => {
+    const TEXT = Object.freeze({
+      HIDE: 'Dava dosyası gizleme işlemi sürüyor. İşlemin yarıda kalmaması için indirme, tarama, dava kuyruğu, dava listesi, takip, eşitleme ve duruşma işlemleri gizleme bittikten sonra yapılabilir.',
+      SYNC_OPEN: 'Bu sekmede eşitleme için bir dava açılıyor. Öteki işlemler dava açıldıktan sonra yapılabilir.'
+    });
+    const REFUSED = new Set([
+      MSG.START_BATCH, MSG.RESUME_BATCH, MSG.RETRY_FAILED, MSG.QUEUE_START, MSG.QUEUE_RESUME, MSG.QUEUE_RETRY,
+      MSG.SCAN_ALL_PAGES, MSG.BUILD_SELECTION_LIST, MSG.BUILD_SYNC_MANIFEST, MSG.ACTIVATE_EVRAK_TAB, MSG.READ_CASE_LIST,
+      MSG.HEARINGS_STEP, MSG.WATCH_CHECK, MSG.WATCH_OPEN_CASE, MSG.OPEN_CASE_FOR_SYNC
+    ]);
+    /** Why a message is refused now ('' when it is not). busy: { hide, syncOpen }. */
+    function refusal(type, busy) {
+      if (!REFUSED.has(type) || !busy) return '';
+      if (busy.hide) return TEXT.HIDE;
+      // The message that begins the opening finds its own record already written
+      if (busy.syncOpen && type !== MSG.OPEN_CASE_FOR_SYNC) return TEXT.SYNC_OPEN;
+      return '';
+    }
+    return Object.freeze({ TEXT, REFUSED, refusal });
+  })();
+
+  /**
+   * The cases a page asks to hide or to show again, in the shape the UYAP tab looks for them:
+   * { list, over (more than a work takes: nothing is done), dropped (rows that cannot be hidden, left
+   * out and told) }. An esas no alone does not tell a case: the unit, the type and the opening date are
+   * part of what tells it. A row given twice is done once.
+   */
+  function cleanHideItems(kind, items) {
+    const all = Array.isArray(items) ? items : [];
+    if (kind === 'read') return { list: [{}], over: 0, dropped: 0 };
+    if (all.length > LIMITS.MAX_HIDE_ITEMS) return { list: [], over: all.length, dropped: 0 };
+    if (kind === 'hide') {
+      const list = all.map((x) => {
+        const m = String((x && x.no) || '').match(/^\s*(\d{4})\s*\/\s*(\d+)\s*$/);
+        const key = String((x && x.key) || '');
+        if (!m || !/^\d{1,4}$/.test(key) || !String((x && x.court) || '').trim()) return null;
+        return { h: /^[0-9a-f]{64}$/.test(String(x.h || '')) ? x.h : '', key, no: `${m[1]}/${m[2]}`, esas: { yil: m[1], sira: m[2] }, court: String(x.court).trim(), type: String(x.type || ''), opened: String(x.opened || '').trim() };
+      }).filter(Boolean);
+      return { list, over: 0, dropped: all.length - list.length };
+    }
+    const seen = new Set();
+    const named = all.map((x) => (x && String(x.no || '').trim() ? { no: String(x.no).trim(), unit: String(x.unit || '').trim(), type: String(x.type || ''), opened: String(x.opened || '').trim() } : null));
+    const list = named.filter((x) => x && !seen.has(`${x.no}|${x.unit}|${x.type}|${x.opened}`) && seen.add(`${x.no}|${x.unit}|${x.type}|${x.opened}`));
+    return { list, over: 0, dropped: named.filter((x) => !x).length };
+  }
+
+  /*
+   * Names inside a line of the log (a document's, a file's) are marked where the line is written. The
+   * log of the browser session shows the line as it is; the activity log gets it with every marked
+   * name left out: a name is not always known by its form (one written in small letters is not).
+   */
+  const logNames = (() => {
+    const OPEN = '\uE000';
+    const CLOSE = '\uE001';
+    const MARKS = /[\uE000\uE001]/g;
+    return Object.freeze({
+      mark: (name) => `${OPEN}${String(name === undefined || name === null ? '' : name).replace(MARKS, '')}${CLOSE}`,
+      /** The line as the user reads it. */
+      shown: (text) => String(text === undefined || text === null ? '' : text).replace(MARKS, ''),
+      /** The line without its marked names; null when none is marked (the line is then given as it is). */
+      bare: (text) => {
+        const t = String(text === undefined || text === null ? '' : text);
+        return t.includes(OPEN) ? t.replace(/\uE000[^\uE001]*(?:\uE001|$)/g, '…').replace(MARKS, '') : null;
+      }
+    });
+  })();
+
+  const AGREEMENT_VERSION = '2.1';
   // The licence accepted with the agreement (LICENSE); named in the consent and kept with the record
   const LICENSE_NAME = 'Kamu Yararı Bireysel Kullanım Lisansı 1.0';
   const AGREEMENT_PAGE = 'src/agreement/agreement.html';
@@ -850,6 +928,9 @@
     STORAGE_KEYS,
     LIST_LIMIT_WARNING,
     HIDING_TEXT,
+    PORTAL_WORK,
+    cleanHideItems,
+    logNames,
     LIMITS,
     PORT_NAMES,
     MSG,

@@ -201,11 +201,35 @@
     }
   }
 
+  /**
+   * A reading of the page that is made once for everyone who asks in the same turn of the page: the
+   * value is kept until the page gets its next turn (a message port is not slowed down in a hidden tab,
+   * as a timer is). For readings that go through a whole list and are asked for by each of its rows.
+   */
+  function oncePerTurn(read) {
+    let held = null;
+    return () => {
+      if (held) return held.value;
+      const mine = { value: read() };
+      held = mine;
+      const release = () => { if (held === mine) held = null; };
+      if (typeof MessageChannel === 'function') {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => { ch.port1.close(); release(); };
+        ch.port2.postMessage(0);
+      } else {
+        setTimeout(release, 0);
+      }
+      return mine.value;
+    };
+  }
+
   /** A shorter wait the test portal asks for; the portal's own page has no say in it (constants TEST_BUILD). */
   const testValue = (attr) => (ns.TEST_BUILD === true ? document.documentElement.getAttribute(attr) || '' : '');
 
   const exported = {
     testValue,
+    oncePerTurn,
     EXT_IGNORE_ATTR,
     sleep,
     normTr,

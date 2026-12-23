@@ -229,6 +229,13 @@
       // document store error page (DSSReadException), the next ones with the document.
       const storeErrors = new Map(String(params.get('storeError') || '').split(',').filter(Boolean).map((p) => [p.split(':')[0], Number(p.split(':')[1]) || 1]));
       const STORE_ERROR_MESSAGE = 'Döküman saklama sistemine ulaşırken hata oluştu: tr.com.havelsan.uyap.system.dss.DSSReadException: Belge alma isleminde hata olustu. pid:96 3 ICM9 ÖRNEK 24 1132';
+      // namedError=<evrak_id>:<n>,...: the first n requests of the document are answered with the document
+      // itself under the name “Hata.html” (seen on the portal: the address of such an answer, read again,
+      // gives the document and not a page), the next ones as usual.
+      // A third part “metin” (<evrak_id>:<n>:metin): the document sent so is one that reads as text.
+      const namedErrors = new Map(String(params.get('namedError') || '').split(',').filter(Boolean).map((p) => [p.split(':')[0], Number(p.split(':')[1]) || 1]));
+      const namedAsText = new Set(String(params.get('namedError') || '').split(',').filter((p) => p.split(':')[2] === 'metin').map((p) => p.split(':')[0]));
+      const NAMED_TEXT_DOCUMENT = '<html><head><title>Dilekçe</title></head><body><p>SENTETİK DİLEKÇE METNİ: davacı Örnek Kişi vekili olarak sunulur.</p></body></html>';
       if (params.get('storeWaitMs')) document.documentElement.setAttribute('data-katip-test-depo-ms', params.get('storeWaitMs'));
       let successfulSaves = 0;
       // Documents sent without an extension, as some are on the portal: noExt=<evrak_id>:<xls|xlsx|bin>,...
@@ -962,6 +969,21 @@ startxref
           ea.click();
           ea.remove();
           setTimeout(() => URL.revokeObjectURL(errUrl), 5000);
+          floatingMenu.style.display = 'none';
+          return;
+        }
+        if (!sessionExpired && (namedErrors.get(evrakId) || 0) > 0) {
+          namedErrors.set(evrakId, namedErrors.get(evrakId) - 1);
+          const fileUrl = URL.createObjectURL(namedAsText.has(evrakId)
+            ? new Blob([NAMED_TEXT_DOCUMENT], { type: 'text/html' })
+            : new Blob([createMinimalPdfBytes(label, evrakId)], { type: 'application/pdf' }));
+          const fa = document.createElement('a');
+          fa.href = fileUrl;
+          fa.download = 'Hata.html';
+          document.body.appendChild(fa);
+          fa.click();
+          fa.remove();
+          setTimeout(() => URL.revokeObjectURL(fileUrl), 5000);
           floatingMenu.style.display = 'none';
           return;
         }

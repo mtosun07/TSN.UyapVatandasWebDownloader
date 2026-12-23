@@ -121,6 +121,11 @@
     const css = (slot) => slot;
     const build = {};
     const views = new Set();
+    // The views of rows the portal took away (a page of the list or of the tree left behind) are let go
+    // where the rows are gone through: a tree of many pages would keep every row it ever drew
+    const dropGone = () => {
+      for (const v of [...views]) if (typeof v.onPage === 'function' && !v.onPage()) views.delete(v);
+    };
     const message = (doc, line) => (text, tone = '') => {
       line.textContent = text || '';
       line.setAttribute('class', tone === 'error' ? 'k-note' : 'k-text');
@@ -295,6 +300,7 @@
     // The rows drawn now (a page of the list left behind is forgotten; its choice stays)
     const liveRows = () => {
       for (const v of [...rowViews]) if (!v.onPage()) rowViews.delete(v);
+      dropGone();
       return [...rowViews];
     };
 
@@ -462,6 +468,7 @@
     const TOLD_MS = 2 * 60 * 1000;
     const evrakChanged = () => {
       for (const v of [...docViews]) if (!v.onPage()) docViews.delete(v);
+      dropGone();
       for (const v of docViews) v.sync();
       if (evrakBarView) evrakBarView.sync();
     };
@@ -711,7 +718,8 @@
 
     /** What the additions show may have changed (a note saved, a run ended): they draw it again. */
     function refresh() {
-      for (const v of views) {
+      dropGone();
+      for (const v of [...views]) {
         try { v.update(); } catch { views.delete(v); }
       }
     }

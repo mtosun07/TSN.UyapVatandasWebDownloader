@@ -114,6 +114,10 @@
     }
   });
 
+  // The frame is loaded only now: its “ready” message cannot come before the listener above is there
+  // (a message sent to a page that does not listen yet is lost, and the index would never be shown).
+  els.frame.src = 'frame.html';
+
   /** A new tab (the click in the frame lets the page open it; else through the tabs API). */
   function openTab(url) {
     const w = window.open(url, '_blank');
@@ -246,9 +250,21 @@
     load(true).catch((err) => status((err && err.message) || String(err), 'error'));
   });
   els.reloadBtn.addEventListener('click', () => {
-    state.frameReady = false;
-    els.frame.hidden = true;
-    els.frame.src = 'frame.html';
+    // A new frame, not the old one led anew: a “ready” still on its way from the old document (the button
+    // pressed twice) would be taken for the new one's, and the index sent to a document about to go
+    if (!docPath) {
+      const frame = els.frame.cloneNode(false);
+      // (led once: the copy bears the address of the old one)
+      frame.removeAttribute('src');
+      frame.hidden = true;
+      els.frame.replaceWith(frame);
+      els.frame = frame;
+      state.frameReady = false;
+      state.pending = null;
+      frame.src = 'frame.html';
+    } else {
+      els.frame.hidden = true;
+    }
     load(false).catch((err) => status((err && err.message) || String(err), 'error'));
   });
   els.showFolderBtn.addEventListener('click', async () => {

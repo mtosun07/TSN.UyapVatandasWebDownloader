@@ -404,12 +404,6 @@
   }
 
   /**
-   * Which planned documents already have their file in the case folder of the chosen folder.
-   * The folder is listed (names and sizes only, no file is read) and matched with the planned
-   * names exactly as on the folder-sync page (folder-sync.js): the place of the global evrak no,
-   * " (1)" copies and generated files are recognised. entries: [{ h, stem }] of the whole run.
-   */
-  /**
    * Sizes the integrity report in the case folder gives its files (butunluk-raporu.txt: a
    * "# [n] <path>" line followed by "#     Boyut: <bytes> bayt"); an empty map without a report.
    */
@@ -428,6 +422,11 @@
   }
 
   /**
+   * Which planned documents already have their file in the case folder of the chosen folder.
+   * The folder is listed (names and sizes only, no file is read) and matched with the planned
+   * names exactly as on the folder-sync page (folder-sync.js): the place of the global evrak no,
+   * " (1)" copies and generated files are recognised. entries: [{ h, stem }] of the whole run.
+   *
    * preCheck (a case without a download history, before anything is downloaded): whether the case
    * folder is there and, if it is, what does not fit the case's list (files of no document, empty
    * or broken files, second copies, sizes other than the integrity report's).
@@ -684,6 +683,32 @@
     return { ok: true, written: true, changed, name };
   }
 
+  /**
+   * The keyring file as it is in the folder ('' only when it is not there): the background keeps what it
+   * holds for chains that are not this profile's. A file that cannot be read now (held by another
+   * program, a folder that is being synchronised) or is larger than a keyring file may be is told as an
+   * error, never as a file that is not there: it would be written over.
+   */
+  const ACTIVITY_READ_MAX = 4 * 1024 * 1024;
+  async function activityRead(key, name) {
+    if (key !== FOLDER_KEYS.ACTIVITY || name !== 'katip-etkinlik-anahtarlik.json') throw fail('İşlem bilgisi eksik.', 'INVALID_JOB');
+    const at = await folderHandleFor(key);
+    if (!at) throw fail('Etkinlik kaydı klasörüne yazma izni yok.', 'FOLDER_PERMISSION');
+    let file;
+    try {
+      file = await (await at.handle.getFileHandle(name)).getFile();
+    } catch (err) {
+      if (err && err.name === 'NotFoundError') return { ok: true, name, text: '' };
+      throw fail(`Etkinlik kaydı klasöründeki anahtarlık dosyası (${name}) okunamadı; üzerine yazılmadı. Sonraki kayıtla birlikte yeniden denenir.`, 'ACTIVITY_READ');
+    }
+    if (file.size > ACTIVITY_READ_MAX) throw fail(`Etkinlik kaydı klasöründeki anahtarlık dosyası (${name}) beklenenden büyük; Kâtip üzerine yazmadı. Dosya başka bir yere taşınırsa yenisi yazılır.`, 'ACTIVITY_READ');
+    try {
+      return { ok: true, name, text: await file.text() };
+    } catch {
+      throw fail(`Etkinlik kaydı klasöründeki anahtarlık dosyası (${name}) okunamadı; üzerine yazılmadı. Sonraki kayıtla birlikte yeniden denenir.`, 'ACTIVITY_READ');
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || msg.target !== WRITER_TARGET) return false;
     if (!sender || sender.id !== chrome.runtime.id) return false;
@@ -699,6 +724,7 @@
     else if (msg.action === 'removeBackup') job = removeBackup(msg.key, msg.name);
     else if (msg.action === 'activityAppend') job = activityAppend(msg.key, msg.name, msg.text);
     else if (msg.action === 'activityWrite') job = activityWrite(msg.key, msg.name, msg.text, msg.check === true);
+    else if (msg.action === 'activityRead') job = activityRead(msg.key, msg.name);
     else job = write(msg.key, msg.relPath, msg.dataUrl, Boolean(msg.sameDocument), msg.convert || null, sender.tab && Number.isInteger(sender.tab.id) ? sender.tab.id : null);
     job.then(sendResponse, (err) => {
       sendResponse({

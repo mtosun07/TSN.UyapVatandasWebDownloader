@@ -773,6 +773,8 @@ body {
 .log li {
   padding: 2px 0;
   color: var(--ink-2);
+  /* A long word (a file name, an address) goes on in the next line and does not widen the list */
+  overflow-wrap: anywhere;
 }
 
 .log time {

@@ -77,6 +77,22 @@
     return v === null ? 'yok' : typeof v;
   }
 
+  // Settings whose value is a text the user typed (a folder's name may be a person's)
+  const TYPED_SETTINGS = new Set(['rootFolderName']);
+
+  /** What changed between two records of settings, for the activity log: names, codes and numbers only. */
+  function settingChanges(before, after) {
+    const out = [];
+    const a = before && typeof before === 'object' ? before : {};
+    const b = after && typeof after === 'object' ? after : {};
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
+      if (TYPED_SETTINGS.has(k)) out.push({ ad: k.slice(0, 30), yeni: 'değiştirildi' });
+      else out.push({ ad: k.slice(0, 30), eski: settingValue(a[k]), yeni: settingValue(b[k]) });
+    }
+    return out;
+  }
+
   /**
    * The text of the file. info: { at, katip, agreement, chrome, platform, language, mlkem,
    * permissions: { required, optional }, settings: {}, counts: {}, storage: {}, backup: {}, folders: {},
@@ -124,7 +140,7 @@
     return `katip-tanilama-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.txt`;
   }
 
-  const exported = { MAX_LINES, REPORT_PATH, scrub, isPlainLabel, settingValue, build, fileName };
+  const exported = { MAX_LINES, REPORT_PATH, scrub, isPlainLabel, settingValue, settingChanges, build, fileName };
 
   ns.diagnostics = exported;
 

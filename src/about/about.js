@@ -28,8 +28,8 @@
     chrome.management.getSelf().then((info) => { installType = (info && info.installType) || ''; }).catch(() => {});
   }
   const installHow = () => (installType === 'normal'
-    ? 'Kâtip Chrome Web Mağazası’ndan kurulduğu için yeni sürümü Chrome kendisi kurar (mağazada yayımlandıktan sonra, genellikle birkaç saat içinde). Kurulumdan sonra Kâtip, yeni sürümün kullanıcı sözleşmesi ve lisansı kabul edilene kadar kullanılamaz.'
-    : 'Kâtip kendini güncellemez. Yeni sürümün paketi sürüm sayfasından indirilip eklenti klasörü yenisiyle değiştirilir ve chrome://extensions sayfasında eklenti yeniden yüklenir. Kurulumdan sonra Kâtip, yeni sürümün kullanıcı sözleşmesi ve lisansı kabul edilene kadar kullanılamaz.');
+    ? 'Kâtip Chrome Web Mağazası’ndan kurulduğu için yeni sürümü Chrome kendisi kurar (mağazada yayımlandıktan sonra, genellikle birkaç saat içinde). Yeni sürümde kullanıcı sözleşmesi ya da lisans değiştiyse, yeni metinler kabul edilene kadar Kâtip kullanılamaz.'
+    : 'Kâtip kendini güncellemez. Yeni sürümün paketi sürüm sayfasından indirilip eklenti klasörü yenisiyle değiştirilir ve chrome://extensions sayfasında eklenti yeniden yüklenir. Yeni sürümde kullanıcı sözleşmesi ya da lisans değiştiyse, yeni metinler kabul edilene kadar Kâtip kullanılamaz.');
 
   ns.bindUpdateControls({ select: $('updatePref'), button: $('updateCheckBtn'), text: $('updateText') }, (st) => {
     const newer = st && st.ok ? st.newer : null;

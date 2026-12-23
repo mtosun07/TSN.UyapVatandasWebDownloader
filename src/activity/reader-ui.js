@@ -12,6 +12,7 @@
  *   move?(old, current) → old segments wrapped with the current password (extension only)
  *   saveCsv(name, text) → saves the plain text the user asked for
  *   note?               → a line under the title
+ *   keylessNote?        → why a segment's key may be missing where this source reads (after “no password opens it”)
  * }
  */
 (function initKatipReaderUi(root) {
@@ -70,7 +71,7 @@
         const { seeds, by } = await lib.openSegments(records, keyring, state.passwords);
         const read = await lib.readLines(records, seeds);
         for (const s of Object.values(seeds)) s.fill(0);
-        state.opened.set(c.z, { chain: c, records, check, by, ...read });
+        state.opened.set(c.z, { chain: c, records, check, by, keyring: lib.cleanKeyring(keyring, c.z), ...read });
       }
       if (!state.z || !state.opened.has(state.z)) state.z = (state.chains.find((c) => c.current) || state.chains[0] || {}).z || '';
     }
@@ -135,12 +136,27 @@
     function renderLocked(cur) {
       const locked = cur.locked;
       if (!locked.length) return;
-      const segs = cur.check.segments.filter((s) => locked.includes(s.ks));
+      const all = cur.check.segments.filter((s) => locked.includes(s.ks));
+      // A segment no password was ever wrapped for here (its key is not in the keyring): no password opens it
+      const wrapped = (s) => ((cur.keyring.kesimler[String(s.ks)] || {}).sarmalar || []).length > 0;
+      const keyless = all.filter((s) => !wrapped(s));
+      const segs = all.filter(wrapped);
+      const lineOf = (s) => el('li', { text: `${s.ks}. kesim: ${when(s.at)} tarihinde açıldı${s.neden === lib.REASONS.FORGOT ? ' (parola unutulduğunda)' : ''}` });
       const box = el('section', { class: 'ar-locked panel' });
       box.append(el('div', { class: 'panel-head' }, el('h2', { text: 'Kilitli kesimler' })));
       const inner = el('div', { class: 'panel-body' });
+      if (keyless.length) {
+        inner.append(el('p', { class: 'ar-keyless', text: `Bu kesimlerin okuma anahtarı burada yok; hiçbir parola açmaz. ${source.keylessNote || 'Anahtar bu profilde saklanmamış ya da yedekle birlikte gelmemiş.'}` }));
+        inner.append(el('ul', { class: 'adv-list ar-keyless-list' }, keyless.map(lineOf)));
+      }
+      // (A chain broken before its segments could be told has none to list: the words below stay.)
+      if (!segs.length && keyless.length) {
+        box.append(inner);
+        body.append(box);
+        return;
+      }
       inner.append(el('p', { text: 'Bu kesimler şimdiki parolayla açılmıyor (parola unutulduğunda açılan kesimden öncekiler ya da yedekten gelenler). Hatırlanan eski parolalar aşağıya yazılırsa açılır; açılan kesimler yalnızca bu sayfa açıkken okunur.' }));
-      inner.append(el('ul', { class: 'adv-list' }, segs.map((s) => el('li', { text: `${s.ks}. kesim: ${when(s.at)} tarihinde açıldı${s.neden === lib.REASONS.FORGOT ? ' (parola unutulduğunda)' : ''}` }))));
+      inner.append(el('ul', { class: 'adv-list' }, segs.map(lineOf)));
       const fields = el('div', { class: 'ar-olds' });
       const addField = () => fields.append(el('input', { type: 'password', class: 'ar-old', autocomplete: 'off', 'aria-label': 'Eski parola' }));
       addField();

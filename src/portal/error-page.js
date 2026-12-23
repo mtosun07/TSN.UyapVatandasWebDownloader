@@ -65,21 +65,45 @@
     return text.length > 300 ? `${text.slice(0, 297)}…` : text;
   }
 
+  /**
+   * Whether what was read is a file and not a page. Asked again for the address of an answer named
+   * “Hata.html”, UYAP was seen to give the document itself (a PDF, a UDF): read as a page it matched no
+   * known message, the document failed without being asked for again and the beginning of its
+   * content was quoted as the “message”. A page in any encoding holds no control characters. (A
+   * document that reads as text is not told here: classifyErrorPage quotes nothing without the cell.)
+   */
+  function looksLikeFile(text) {
+    const head = String(text).slice(0, 1024);
+    if (/^\s*(?:%PDF-|PK\u0003\u0004)/.test(head)) return true;
+    return (head.match(/[\u0000-\u0008\u000E-\u001F]/g) || []).length >= 2;
+  }
+
   /** @returns {{ kind: string, message: string }} */
   function classifyErrorPage(html) {
     if (html === null || html === undefined || String(html).trim() === '') return { kind: KIND.UNREADABLE, message: '' };
-    const message = errorPageMessage(html);
-    const low = message.toLocaleLowerCase('tr-TR');
+    // Not a page: nothing of it is quoted, and the document is asked for again (as an unreadable page is)
+    if (looksLikeFile(html)) return { kind: KIND.UNREADABLE, message: '' };
+    const text = errorPageMessage(html);
+    // Only the text of UYAP's own “Hata Mesajı” cell is quoted. Without the cell, what was read may be the
+    // document itself in a form that reads as text (an HTML, RTF or plain text document): a message known
+    // from the error pages is still recognised in it, but nothing of it is shown or kept.
+    const message = ERROR_PAGE.MESSAGE_CELL.test(String(html)) ? text : '';
+    const low = text.toLocaleLowerCase('tr-TR');
     if (ERROR_PAGE.SESSION_MESSAGES.some((re) => re.test(low))) return { kind: KIND.SESSION, message };
-    if (ERROR_PAGE.DENIED_MESSAGES.some((re) => re.test(message.toLowerCase()))) return { kind: KIND.DENIED, message };
+    if (ERROR_PAGE.DENIED_MESSAGES.some((re) => re.test(text.toLowerCase()))) return { kind: KIND.DENIED, message };
     if (ERROR_PAGE.STORAGE_MESSAGES.some((re) => re.test(low))) return { kind: KIND.STORAGE, message };
     if (ERROR_PAGE.DOCUMENT_MESSAGES.some((re) => re.test(low))) return { kind: KIND.DOCUMENT, message };
+    // No cell and no known message: not an error page that can be told; asked for again, as an unreadable one
+    if (!message) return { kind: KIND.UNREADABLE, message: '' };
     return { kind: KIND.UNKNOWN, message };
   }
 
-  /** The text shown for a document UYAP answered with an error page (not a session end). */
-  function documentErrorText(verdict) {
-    const msg = verdict && verdict.message ? `: “${verdict.message}”` : '';
+  /**
+   * The text shown for a document UYAP answered with an error page (not a session end). quote: what is
+   * done with UYAP's message inside it (a line of the log marks it, logNames.mark).
+   */
+  function documentErrorText(verdict, quote = (s) => s) {
+    const msg = verdict && verdict.message ? `: “${quote(verdict.message)}”` : '';
     if (verdict && verdict.kind === KIND.STORAGE) return `UYAP belge deposu bu evrakı veremedi; portal evrak yerine hata sayfası (Hata.html) gönderdi${msg}`;
     if (verdict && verdict.kind === KIND.DOCUMENT) return `UYAP bu evrakı veremedi; portal evrak yerine hata sayfası (Hata.html) gönderdi${msg}`;
     if (verdict && verdict.kind === KIND.DENIED) return `UYAP bu evraka erişimi reddetti (403); portal evrak yerine hata sayfası (Hata.html) gönderdi, oturum sona ermiş olabilir${msg}`;

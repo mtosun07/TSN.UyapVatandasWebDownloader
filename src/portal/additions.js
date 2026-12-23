@@ -141,11 +141,13 @@
   function anchorsOf(slot, doc, scope) {
     const where = scope || doc;
     const out = [];
+    const seen = new Set();
     for (const sel of slot.any || []) {
       for (const el of Array.from(where.querySelectorAll(sel))) {
-        if (isHost(el) || (el.closest && el.closest(HOST_TAG))) continue;
+        if (seen.has(el) || isHost(el) || (el.closest && el.closest(HOST_TAG))) continue;
         if (slot.visible && dom.isElementVisible && !dom.isElementVisible(el)) continue;
-        if (!out.includes(el)) out.push(el);
+        seen.add(el);
+        out.push(el);
       }
       if (out.length && !slot.each) return out.slice(0, 1);
     }
