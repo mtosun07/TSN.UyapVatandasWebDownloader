@@ -1088,7 +1088,40 @@
     });
   }
 
+  /**
+   * The names and dates a row of the tree can be known by — with the date in its label and with those of its
+   * tooltip: rows that share one of them cannot be told apart by it.
+   */
+  function rowNameKeys(item) {
+    const meta = (item && item.meta) || {};
+    const told = [meta.onayTarihi, meta.sistemTarihi].map((d) => normalizeTurkishDateToIso(d)).filter(Boolean);
+    const dates = [...new Set([normalizeTurkishDateToIso(item && item.label) || '', ...told])];
+    const name = stripDateFromLabel(decodeBasicEntities((item && item.label) || '')).normalize('NFC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('tr-TR');
+    // An attachment's own row shows no date: “Ek 1” of any main document looks the same
+    return item && item.isAttachment ? [`ek|${name}`] : dates.map((d) => `${name}|${d}`);
+  }
+
+  /**
+   * Whether the document UYAP sent under the global evrak no `no` is surely this row's own, when it was
+   * asked through the click menu (which can stay on another row of the same name and date). It is when the
+   * tree tells this row's number and it is that one; or when no other row of the case shows the same name
+   * and date, and none is known to have that number. An attachment is told only when every attachment of the
+   * case is in the list. items: every row of the case.
+   */
+  function isSurelyRowsOwn(item, items, no) {
+    const sent = normalizeGlobalNo(no);
+    if (!item || !sent || !Array.isArray(items) || !items.includes(item)) return false;
+    const told = item.isAttachment ? '' : normalizeGlobalNo(item.globalNo);
+    if (told) return told === sent;
+    if (item.isAttachment && items.some((x) => attachmentGapOf(x))) return false;
+    const keys = new Set(rowNameKeys(item));
+    return !items.some((x) => x && x !== item && (rowNameKeys(x).some((k) => keys.has(k))
+      || normalizeGlobalNo((!x.isAttachment && x.globalNo) || x.savedGlobalNo) === sent));
+  }
+
   const exported = {
+    rowNameKeys,
+    isSurelyRowsOwn,
     attachmentGapOf,
     attachmentsNotShown,
     FOLDER_STRUCTURES,

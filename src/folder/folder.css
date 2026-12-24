@@ -14,6 +14,35 @@
   color: var(--ink-3);
 }
 
+/* The folders Kâtip writes to: name, folder, state */
+.places {
+  margin: 0 0 var(--s3);
+  padding: 0;
+  list-style: none;
+}
+
+.places li {
+  display: grid;
+  grid-template-columns: minmax(8.5rem, auto) minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.places .place-name {
+  font-weight: 600;
+}
+
+.places .place-folder {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.places .place-folder .link {
+  margin-left: var(--s1);
+}
+
 .status {
   min-height: 1.4em;
   margin: var(--s3) 0 0;

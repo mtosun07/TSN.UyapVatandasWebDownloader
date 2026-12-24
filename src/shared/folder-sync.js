@@ -57,6 +57,14 @@
     return m ? m[1] : String(name);
   }
 
+  /**
+   * Whether a path is in the folder of Kâtip's own records at the top of the folder read (folder-places.js
+   * KATIP_FOLDER): the automatic backup and the logs kept inside the download location. No case folder.
+   */
+  function inKatipFolder(relPath) {
+    return /^\/*_katip(\/|$)/i.test(String(relPath || ''));
+  }
+
   function isIgnoredSystemFile(name) {
     const lower = String(name || '').toLowerCase();
     // ".crswap": what Chrome is writing at this moment for a file of the folder (gone when it is done)
@@ -189,11 +197,12 @@
 
   /**
    * @param {object} manifest   { caseTitle, caseFolderName, rootFolderName, entries:[{h, stem, label}] }
-   * @param {Array}  files      [{ path, size }] relative to the picked folder
+   * @param {Array}  allFiles   [{ path, size }] relative to the picked folder
    * @param {string} pickedName name of the folder the user picked
    * @param {Function} finalize optional finalizeRelativeFilename from naming.js
    */
-  function analyzeFolderAgainstManifest(manifest, files, pickedName, finalize = ns.finalizeRelativeFilename) {
+  function analyzeFolderAgainstManifest(manifest, allFiles, pickedName, finalize = ns.finalizeRelativeFilename) {
+    const files = allFiles.filter((f) => !inKatipFolder(f.path));
     const index = buildExpectedIndex(manifest, finalize);
     const caseFolderKey = normKey(manifest.caseFolderName);
     const pickedKey = normKey(pickedName);
@@ -445,6 +454,7 @@
 
   const exported = {
     classifyBrokenFile,
+    inKatipFolder,
     GLOBAL_NO_PLACEHOLDER,
     stemRelativeToCase,
     displayRel,

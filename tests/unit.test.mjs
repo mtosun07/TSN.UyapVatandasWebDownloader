@@ -5205,6 +5205,12 @@ test('writer, every file as PDF: an archive is left out only when all of it is i
     // Met again: the PDF stands for the document
     const again = await write({}, folder);
     assert.equal(again.r.existing, true, JSON.stringify(again.r));
+    // An empty file of that name (a writing cut off) is no document: it is written, the empty one is not touched
+    const cut = memoryDir();
+    cut.files.set('D-ek-001-1.zip', new Uint8Array(0));
+    const anew = await write({ mode: 'none' }, cut);
+    assert.ok(anew.r.ok && !anew.r.existing, JSON.stringify(anew.r));
+    assert.ok([...anew.files].some(([n, b]) => n.endsWith('.zip') && b.length > 0), anew.names.join(', '));
     // All contents extracted: the same
     assert.ok(!(await write({ extractArchives: 'all' })).names.includes('D-ek-001-1.zip'));
     // Stopped after the extraction: the files there are the same, nothing is missing
@@ -5348,52 +5354,148 @@ test('a window fading in is visible in a hidden tab, where Chrome’s animation 
   assert.equal(dom.isElementVisible(el), false, 'in a visible tab the opacity itself counts');
 });
 
-test('log of the browser session: kept in chunks, read from any line on, the oldest go when there is no room', async () => {
-  const log = require('../src/shared/session-log.js');
-  const makeArea = (limit = Infinity) => {
-    const data = {};
-    return {
-      data,
-      get: async (keys) => Object.fromEntries([].concat(keys).filter((k) => k in data).map((k) => [k, structuredClone(data[k])])),
-      set: async (o) => {
-        const next = { ...data, ...structuredClone(o) };
-        if (JSON.stringify(next).length > limit) throw new Error('QUOTA_BYTES quota exceeded');
-        Object.assign(data, structuredClone(o));
-      },
-      remove: async (keys) => { for (const k of [].concat(keys)) delete data[k]; }
-    };
+/** A store of personal records in memory, as shared/folder-store.js keeps them: apply is all or nothing. */
+function memStore() {
+  const data = new Map();
+  const store = {
+    data,
+    writes: [],
+    fail: null, // (puts, dels) => boolean: the write is refused
+    get: async (key) => (data.has(key) ? structuredClone(data.get(key)) : null),
+    keys: async (prefix) => [...data.keys()].filter((k) => k.startsWith(prefix)).sort(),
+    between: async (from, to) => [...data.keys()].filter((k) => k >= from && k <= to).sort().map((key) => ({ key, value: structuredClone(data.get(key)) })),
+    apply: async (puts, dels) => {
+      if (store.fail && store.fail(puts, dels)) throw new Error('yazılamadı');
+      store.writes.push({ puts: (puts || []).map((p) => p.key), dels: [...(dels || [])] });
+      for (const k of dels || []) data.delete(k);
+      for (const { key, value } of puts || []) data.set(key, structuredClone(value));
+    }
   };
-  const area = makeArea();
-  const line = (i) => ({ ts: i, level: 'info', text: `satır ${i}`, c: i % 2 ? 'A' : 'B', tab: 3 });
+  return store;
+}
+const memKey = require('../src/shared/secure-store.js').generateKey();
+/** The seal of the extension with a key of the test (packed, as the background uses it). */
+const memSeal = (key = memKey) => {
+  const s = require('../src/shared/secure-store.js');
+  return { isSealed: s.isSealed, seal: async (v) => s.seal(v, await key, { packed: true }), open: async (v) => s.open(v, await key) };
+};
+function testLog(opts = {}) {
+  const store = memStore();
+  return { store, log: require('../src/shared/session-log.js').createLog({ store, secure: memSeal(), keepMs: Infinity, ...opts }) };
+}
+
+test('log: kept sealed in chunks, only the last one written again; read from any line on, back from any line, by case', async () => {
+  const lib = require('../src/shared/session-log.js');
+  const { store, log } = testLog();
+  const line = (i) => ({ ts: 1000 + i, level: 'info', text: `satır ${i}`, c: i % 2 ? '2024/999 - Örnek' : 'B', tab: 3 });
   let i = 0;
-  while (i < log.CHUNK * 2 + 40) {
-    await log.append(area, Array.from({ length: 37 }, () => line(i++)));
+  while (i < lib.CHUNK * 3 + 40) await log.append(Array.from({ length: 37 }, () => line(i++)));
+  await log.append([{ text: '' }, null]);
+  const all = await log.read();
+  assert.deepEqual([all.lines.length, all.total, all.first, all.next, all.roomAt], [i, i, 0, i, 0]);
+  assert.ok(all.lines.every((e, n) => e.text === `satır ${n}` && e.no === n));
+  assert.deepEqual(all.lines[1], { ts: 1001, level: 'info', text: 'satır 1', c: '2024/999 - Örnek', tab: 3, no: 1 });
+  assert.deepEqual((await log.read(i - 3)).lines.map((e) => e.no), [i - 3, i - 2, i - 1]);
+  assert.deepEqual((await log.read(i)).lines, []);
+  // Nothing of a line can be read in the store, and adding one leaves the full chunks alone
+  assert.ok(!/satır|Örnek|999/.test(JSON.stringify([...store.data])));
+  const before = store.writes.length;
+  await log.append([line(i++)]);
+  assert.equal(store.writes.length, before + 1);
+  assert.deepEqual(store.writes[before], { puts: [`${lib.PREFIX}${String(lib.CHUNK * 3).padStart(12, '0')}`, lib.META], dels: [] });
+  // In parts: every line once, also of one case
+  for (const c of ['', 'B']) {
+    const got = [];
+    for (let from = 0; ;) {
+      const part = await log.read(from, { limit: 60, c });
+      assert.ok(part.lines.length <= 60);
+      got.push(...part.lines);
+      if (part.next >= part.total) break;
+      from = part.next;
+    }
+    assert.deepEqual(got.map((e) => e.no), Array.from({ length: i }, (_, n) => n).filter((n) => !c || n % 2 === 0), c || 'all');
   }
-  await log.append(area, [{ text: '' }, null]);
-  const all = await log.read(area);
-  assert.deepEqual([all.lines.length, all.total, all.dropped], [i, i, 0]);
-  assert.ok(all.lines.every((e, n) => e.text === `satır ${n}`));
-  assert.deepEqual(all.lines[1], { ts: 1, level: 'info', text: 'satır 1', c: 'A', tab: 3 });
-  const rest = await log.read(area, i - 3);
-  assert.deepEqual(rest.lines.map((e) => e.ts), [i - 3, i - 2, i - 1]);
-  assert.deepEqual((await log.read(area, i)).lines, []);
+  // Back from the end, then from the first line shown
+  const last = await log.readBack({ limit: 50, c: 'B' });
+  assert.deepEqual([last.lines.length, last.more, last.lines[49].no], [50, true, i % 2 ? i - 1 : i - 2]);
+  const older = await log.readBack({ before: last.lines[0].no, limit: 10000, c: 'B' });
+  assert.deepEqual([older.lines[0].no, older.lines[older.lines.length - 1].no, older.more], [0, last.lines[0].no - 2, false]);
+  // The cases with their lines, also after the last chunk grew
+  const count = async () => Object.fromEntries((await log.cases()).cases.map((x) => [x.c, x.n]));
+  assert.deepEqual(await count(), { B: Math.ceil(i / 2), '2024/999 - Örnek': Math.floor(i / 2) });
+  await log.append([{ ts: 5, text: 'x', c: 'B' }, { ts: 5, text: 'kuyruk bitti' }]);
+  assert.equal((await count()).B, Math.ceil(i / 2) + 1);
+  assert.equal((await log.cases()).total, i + 2, 'the lines of no case too');
+  assert.equal(await log.firstSince('2024/999 - Örnek', 1000 + 201), 201);
+  assert.equal(await log.firstSince('2024/999 - Örnek', 10 ** 9), -1);
+  // UYAP's identity of a document in this session is never kept
+  await log.append([{ ts: 6, text: 'istek download.uyap?evrakId=AbC123&x=1; evrak_id: "zz9"' }]);
+  const kept = (await log.readBack({ limit: 1 })).lines[0].text;
+  assert.ok(!/AbC123|zz9/.test(kept) && kept.includes('x=1'), kept);
+});
 
-  const small = makeArea(60000);
-  for (let n = 0; n < 3000; n += 50) await log.append(small, Array.from({ length: 50 }, (_, k) => line(n + k)));
-  const kept = await log.read(small);
-  assert.equal(kept.total, 3000);
-  assert.ok(kept.dropped > 0 && kept.lines.length === 3000 - kept.dropped, JSON.stringify({ d: kept.dropped, l: kept.lines.length }));
-  assert.equal(kept.lines[kept.lines.length - 1].text, 'satır 2999');
+test('log: lines older than 30 days go, and the oldest ones when the room is full; the numbers of the others stay', async () => {
+  const lib = require('../src/shared/session-log.js');
+  assert.deepEqual([lib.KEEP_DAYS, lib.MAX_BYTES], [30, 20 * 1024 * 1024]);
+  const H = 3600000;
+  let now = 1000 * H;
+  const { store, log } = testLog({ now: () => now, keepMs: 30 * 24 * H, chunk: 10 });
+  for (let d = 0; d < 32; d += 1) {
+    now = (1000 + d * 24) * H;
+    await log.append([0, 1, 2].map((k) => ({ ts: now + k, text: `gün ${d}/${k}`, c: 'A' })));
+  }
+  let r = await log.read();
+  assert.deepEqual([r.lines[0].text, r.lines[0].no, r.first, r.total, r.roomAt], ['gün 1/0', 3, 3, 96, 0], 'the day just 30 days ago is still there');
+  // Without a new line: what grew too old goes too, down to the last; the next line goes on with the numbers
+  now += 29.5 * 24 * H;
+  await log.expire();
+  assert.deepEqual((await log.read()).lines.map((e) => e.text), ['gün 31/0', 'gün 31/1', 'gün 31/2']);
+  now += 24 * H;
+  await log.expire();
+  assert.deepEqual([(await log.read()).lines.length, (await store.keys(lib.PREFIX)).length], [0, 0]);
+  await log.append([{ ts: now, text: 'yeni', c: 'A' }]);
+  assert.deepEqual((await log.read()).lines.map((e) => [e.no, e.text]), [[96, 'yeni']]);
+  assert.deepEqual((await log.cases()).cases, [{ c: 'A', n: 1 }]);
 
-  // Room is left for the queue and the reload record, which share the memory.
-  const shared = makeArea();
-  shared.data.katip_kuyruk = 'x'.repeat(1000);
-  shared.getBytesInUse = async () => JSON.stringify(shared.data).length;
-  for (let n = 0; n < 4000; n += 100) await log.append(shared, Array.from({ length: 100 }, (_, k) => ({ ...line(n + k), text: 'y'.repeat(3000) })));
-  assert.ok(await shared.getBytesInUse() <= log.MAX_BYTES, String(await shared.getBytesInUse()));
-  const left = await log.read(shared);
-  assert.ok(left.dropped > 0 && left.lines.length === 4000 - left.dropped && left.lines.length > 1000);
-  assert.equal(shared.data.katip_kuyruk.length, 1000);
+  // Room: the oldest go, told by the time of the last of them; the size kept is the size there is
+  const small = testLog({ now: () => now, keepMs: 30 * 24 * H, maxBytes: 6000, chunk: 10 });
+  const noise = () => Array.from(crypto.getRandomValues(new Uint8Array(60)), (b) => b.toString(16)).join('');
+  for (let i = 0; i < 200; i += 1) await small.log.append([{ ts: now + i, text: noise(), c: 'A' }]);
+  r = await small.log.read();
+  const bytes = [...small.store.data].filter(([k]) => k.startsWith(lib.PREFIX)).reduce((n, [, v]) => n + v.e.iv.length + v.e.ct.length, 0);
+  assert.ok(bytes <= 6000 && bytes > 3000, String(bytes));
+  assert.equal(small.store.data.get(lib.META).bytes, bytes);
+  assert.deepEqual([r.lines.length, r.lines[r.lines.length - 1].no, r.roomAt], [200 - r.first, 199, now + r.first - 1]);
+  assert.ok(r.first > 0 && r.lines.length > 10);
+  // One batch larger than the room: its last part is kept, never nothing
+  await small.log.append(Array.from({ length: 300 }, (_, k) => ({ ts: now + 200 + k, text: noise(), c: 'A' })));
+  assert.equal((await small.log.readBack({ limit: 1 })).lines[0].no, 499);
+  // The oldest that went is itself too old by now: nothing is told of it any more
+  now += 31 * 24 * H;
+  await small.log.append([{ ts: now, text: 'x' }]);
+  assert.equal((await small.log.read()).roomAt, 0);
+});
+
+test('log: a chunk of another key is passed over, never written over; a store that fails for a moment loses nothing', async () => {
+  const lib = require('../src/shared/session-log.js');
+  const secure = require('../src/shared/secure-store.js');
+  const store = memStore();
+  const mine = lib.createLog({ store, secure: memSeal(), keepMs: Infinity });
+  await mine.append([{ ts: 1, text: 'eski anahtar', c: 'A' }]);
+  const other = lib.createLog({ store, secure: memSeal(secure.generateKey()), keepMs: Infinity });
+  await other.append([{ ts: 2, text: 'yeni anahtar', c: 'B' }]);
+  assert.deepEqual((await other.read()).lines.map((e) => [e.no, e.text]), [[1, 'yeni anahtar']]);
+  assert.deepEqual((await other.cases()).cases, [{ c: 'B', n: 1 }]);
+  assert.equal((await mine.read()).lines[0].text, 'eski anahtar');
+  // The write is refused: neither the lines nor the numbers changed; the next one goes on
+  store.fail = () => true;
+  await assert.rejects(other.append([{ ts: 3, text: 'yazılamayan' }]));
+  store.fail = null;
+  await other.append([{ ts: 4, text: 'sonraki' }]);
+  assert.deepEqual((await other.read()).lines.map((e) => [e.no, e.text]), [[1, 'yeni anahtar'], [2, 'sonraki']]);
+  // A reading that failed for another reason is no empty chunk
+  const broken = lib.createLog({ store, secure: { ...memSeal(), open: async () => { throw new Error('IndexedDB'); } }, keepMs: Infinity });
+  await assert.rejects(broken.append([{ ts: 5, text: 'x' }]), /IndexedDB/);
 });
 
 test('settings form: only what the user changed is written; one line tells the settings', () => {
@@ -5517,6 +5619,7 @@ test('held originals: one whose description cannot be read at the moment is neve
 
 test('log.txt: a case’s lines are added once, in order; what could not be written waits; other cases stay out', async () => {
   const log = require('../src/shared/session-log.js');
+  const { store, log: book } = testLog();
   const data = {};
   const area = {
     get: async (keys) => Object.fromEntries([].concat(keys).filter((k) => k in data).map((k) => [k, structuredClone(data[k])])),
@@ -5525,7 +5628,7 @@ test('log.txt: a case’s lines are added once, in order; what could not be writ
   };
   const A = '2024/999 - Örnek 1. Asliye Hukuk Mahkemesi - Hukuk Dava Dosyası';
   const at = new Date(2026, 11, 14, 5, 7, 1).getTime();
-  const add = (text, c = A, ts = at, level = 'info') => log.append(area, [{ ts, level, text, c }]);
+  const add = (text, c = A, ts = at, level = 'info') => book.append([{ ts, level, text, c }]);
   const jobs = [];
   let answer = { ok: true, written: true };
   const write = async (job) => { jobs.push(job); return answer; };
@@ -5535,34 +5638,34 @@ test('log.txt: a case’s lines are added once, in order; what could not be writ
   await add('başka davanın satırı', 'B');
   await add('uyarı', A, at, 'warn');
   // Nothing is written for a case whose log is not kept in its folder.
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.equal(jobs.length, 0);
   // The case folder is not there yet: the lines wait.
   answer = { ok: true, written: false };
   const start = { title: A, key: 'root', caseFolderName: 'K', since: at, tab: 4 };
-  await log.saveCase(area, start, write);
+  await log.saveCase(book, area, start, write);
   answer = { ok: false, error: 'izin yok' };
-  assert.equal((await log.saveCase(area, { title: A }, write)).ok, false);
+  assert.equal((await log.saveCase(book, area, { title: A }, write)).ok, false);
   answer = { ok: true, written: true };
   await add('İndirildi: 1', A, at, 'ok');
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.equal(jobs[2].text, '14.12.2026 05:07:01 Toplu indirme başlatıldı\r\n14.12.2026 05:07:01 [UYARI] uyarı\r\n14.12.2026 05:07:01 İndirildi: 1\r\n');
   assert.deepEqual([jobs[2].key, jobs[2].caseFolderName, jobs[2].newRun], ['root', 'K', true]);
   // Only what is new; nothing new, nothing written.
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.equal(jobs.length, 3);
   await add('Bitti');
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.deepEqual([jobs[3].text, jobs[3].newRun], ['14.12.2026 05:07:01 Bitti\r\n', false]);
   // The next run goes on from there, also into another folder.
   await add('ikinci');
-  await log.saveCase(area, { ...start, caseFolderName: 'K2' }, write);
+  await log.saveCase(book, area, { ...start, caseFolderName: 'K2' }, write);
   assert.deepEqual([jobs[4].text, jobs[4].caseFolderName, jobs[4].newRun], ['14.12.2026 05:07:01 ikinci\r\n', 'K2', true]);
   assert.deepEqual(await log.casesOfTab(area, 4), [A]);
   // Switched off in the settings
-  await log.saveCase(area, { title: A, stop: true }, write);
+  await log.saveCase(book, area, { title: A, stop: true }, write);
   await add('üçüncü');
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.equal(jobs.length, 5);
   // The log page names the case whole: without its type of file an esas no and court do not tell it
   assert.equal(log.shortCase, undefined);
@@ -5604,6 +5707,7 @@ test('log.txt: every record names its case; the log of another case in the folde
 
 test('log of a case in Chrome’s download folder: a file of its own for every run, written whole', async () => {
   const log = require('../src/shared/session-log.js');
+  const { store, log: book } = testLog();
   const data = {};
   const area = {
     get: async (keys) => Object.fromEntries([].concat(keys).filter((k) => k in data).map((k) => [k, structuredClone(data[k])])),
@@ -5612,7 +5716,7 @@ test('log of a case in Chrome’s download folder: a file of its own for every r
   };
   const A = '2024/999 - Örnek 1. Asliye Hukuk Mahkemesi - Hukuk Dava Dosyası';
   const at = new Date(2026, 11, 14, 5, 7, 1).getTime();
-  const add = (text, ts) => log.append(area, [{ ts, level: 'ok', text, c: A }]);
+  const add = (text, ts) => book.append([{ ts, level: 'ok', text, c: A }]);
   const jobs = [];
   const write = async (job) => { jobs.push(job); return { ok: true, written: true }; };
   const texts = (job) => job.text.trim().split('\r\n').map((x) => x.slice(20));
@@ -5620,35 +5724,37 @@ test('log of a case in Chrome’s download folder: a file of its own for every r
 
   await add('eski', at - 9000);
   await add('bir', at);
-  await log.saveCase(area, run, write);
+  await log.saveCase(book, area, run, write);
   assert.equal(jobs.length, 0, 'Nothing is downloaded at the start');
   await add('iki', at + 1000);
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.deepEqual([jobs[0].downloads, jobs[0].rootFolderName, jobs[0].caseFolderName, jobs[0].name], [true, 'UYAP_Evraklar', 'K', 'log-20261214050701.txt']);
   assert.deepEqual(texts(jobs[0]), ['bir', 'iki']);
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.equal(jobs.length, 1, 'Nothing new, nothing written');
   // The same run after a reload of the page: the same file, whole
   await add('üç', at + 2000);
-  await log.saveCase(area, { ...run, since: at + 2000, resumed: true }, write);
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { ...run, since: at + 2000, resumed: true }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.equal(jobs[1].name, 'log-20261214050701.txt');
   assert.deepEqual(texts(jobs[1]), ['bir', 'iki', 'üç']);
   // The next run starts at once: its first line does not get into the file of this one.
   await add('üç son', at + 59000);
   await add('dört', at + 60000);
-  await log.saveCase(area, { title: A, until: at + 59500 }, write);
+  await log.saveCase(book, area, { title: A, until: at + 59500 }, write);
   assert.deepEqual(texts(jobs[2]), ['bir', 'iki', 'üç', 'üç son']);
   jobs.splice(2, 1);
   // The next run: another file with its own lines
-  await log.saveCase(area, { ...run, since: at + 60000 }, write);
-  await log.saveCase(area, { title: A }, write);
+  await log.saveCase(book, area, { ...run, since: at + 60000 }, write);
+  await log.saveCase(book, area, { title: A }, write);
   assert.equal(jobs[2].name, 'log-20261214050801.txt');
   assert.deepEqual(texts(jobs[2]), ['dört']);
   // The run's first lines went for room: the file on disk is not written over with less.
   for (let i = 0; i < log.CHUNK; i += 1) await add(`s${i}`, at + 61000);
-  data[log.LOG_KEY].first = 1;
-  await log.saveCase(area, { title: A }, write);
+  const meta = store.data.get(log.META);
+  store.data.delete([...store.data.keys()].filter((k) => k.startsWith(log.PREFIX)).sort()[0]);
+  meta.first = log.CHUNK;
+  await log.saveCase(book, area, { title: A }, write);
   assert.notEqual(jobs[3].name, jobs[2].name);
   assert.ok(jobs[3].text.startsWith('(İşlem kaydının '), jobs[3].text.slice(0, 80));
   assert.equal(generated.caseLevelKind('log-20261214050701.txt'), generated.GENERATED_KINDS.CASE_LOG);
@@ -5997,8 +6103,8 @@ test('screen: Taraf Bilgileri and Dosya Ayrıntı Bilgileri', async () => {
   const details = (body) => parseHtml(caseHtml().replace('<ul id="dosya_goruntule_ul" class="nav nav-tabs">', '<ul id="dosya_goruntule_ul" class="nav nav-tabs"><li id="li_dosya_ayrinti_bilgileri"><a>Dosya Ayrıntı Bilgileri</a></li>')
     .replace('<div class="tab-pane', `<div class="tab-pane" id="dosya_ayrinti_bilgileri_tab">${body}</div><div class="tab-pane`));
   assert.deepEqual(await caseTabs.readCaseDetails(hooks, details('<table><tr><td style="font-weight:bold">Dosya Türü:</td><td>Temyiz</td><td><b>Karar No</b></td><td>2024/5</td></tr></table>')),
-    { shown: true, loaded: true, fields: [{ label: 'Dosya Türü', value: 'Temyiz' }, { label: 'Karar No', value: '2024/5' }], opened: false });
-  assert.deepEqual(await caseTabs.readCaseDetails(hooks, doc), { shown: false, loaded: false, fields: [], opened: false });
+    { shown: true, loaded: true, fields: [{ label: 'Dosya Türü', value: 'Temyiz' }, { label: 'Karar No', value: '2024/5' }], opened: false, name: 'Dosya Ayrıntı Bilgileri' });
+  assert.deepEqual(await caseTabs.readCaseDetails(hooks, doc), { shown: false, loaded: false, fields: [], opened: false, name: '' });
   const entries = [];
   portalLayer.compat.onMismatch((e) => entries.push(e.part));
   try {
@@ -6388,7 +6494,7 @@ test('hearings: Duruşma Sorgulama is opened from the menu and asked one piece a
   }
 });
 
-test('hearings: nothing of them is stored, and the page reaches the portal only through the UYAP tab', () => {
+test('hearings: the page stores none of them itself, and reaches the portal only through the UYAP tab', () => {
   const page = codeOf('hearings/hearings.js');
   assert.ok(!/storage\.(local|session|sync)\.set\(\{[^}]*rows/.test(page));
   assert.match(page, /\[STORAGE_KEYS\.HEARING_PREFS\]: state\.prefs/);
@@ -6696,8 +6802,9 @@ test('watch: a UYAP session starts with the first logged-in page, after 30 minut
   assert.equal(r.fresh, true);
   assert.equal(r.marks.asked, 0);
   assert.equal(caseWatch.portalLoad({ ...r.marks, ended: true }, r.marks.lastLoadAt + 1000).fresh, true);
-  assert.deepEqual(caseWatch.cleanPrefs(undefined), { every: 1, time: '17:30', remind: true, desktop: false, newCases: 'off' }, 'reminder on, desktop notification off, new cases off, 17:30');
-  assert.deepEqual(caseWatch.cleanPrefs({ every: 7, time: '08:00', remind: false, desktop: true, intervalMin: 10, newCases: ['6'] }), { every: 7, time: '08:00', remind: false, desktop: true, newCases: ['6'] });
+  assert.deepEqual(caseWatch.cleanPrefs(undefined), { every: 1, time: '17:30', remind: true, desktop: false, newCases: 'off', listFiles: ['xlsx'] }, 'reminder on, desktop notification off, new cases off, 17:30');
+  assert.deepEqual(caseWatch.cleanPrefs({ every: 7, time: '08:00', remind: false, desktop: true, intervalMin: 10, newCases: ['6'] }), { every: 7, time: '08:00', remind: false, desktop: true, newCases: ['6'], listFiles: ['xlsx'] });
+  assert.deepEqual(caseWatch.cleanPrefs({ listFiles: ['txt', 'exe', 'csv'] }).listFiles, ['csv', 'txt'], 'only the kinds there are');
   // Asked at the start of the session; later in it only about what fell due after it asked
   const start = caseWatch.portalLoad(null, NOON).marks;
   assert.equal(caseWatch.askNow(start, 0), true, 'the start of the session');
@@ -6749,7 +6856,8 @@ test('watch: nothing starts by itself; the alarm of the time of day only tells; 
   assert.ok(!/chrome\.alarms/.test(content), 'the UYAP tab keeps no timer');
   // One alarm of the watch, once, at the next moment one falls due (no period); when it rings it reminds
   // and asks the tab. The reminders and the automatic backup have an alarm of their own.
-  assert.equal([...sw.matchAll(/chrome\.alarms\.create\(/g)].length, 3);
+  assert.equal([...sw.matchAll(/chrome\.alarms\.create\(/g)].length, 4);
+  assert.match(sw, /chrome\.alarms\.create\(WORK_ALARM, \{ when: Date\.now\(\) \+ 60 \* 1000 \}\)/, 'the line of the works, only while something waits: it begins nothing the user did not ask for');
   assert.match(sw, /chrome\.alarms\.create\(BACKUP_ALARM, \{ when \}\)/, 'the automatic backup: once, when it is due');
   assert.match(sw, /chrome\.alarms\.create\(REMINDER_ALARM, \{ when \}\)/);
   assert.match(sw, /chrome\.alarms\.create\(WATCH_ALARM, \{ when: next \}\)/);
@@ -6758,7 +6866,7 @@ test('watch: nothing starts by itself; the alarm of the time of day only tells; 
   assert.ok(rung.length > 0 && !/WATCH_CHECK\b|startWatchCheck|QUEUE_START|begin/.test(rung), 'it starts no check');
   assert.match(rung, /remindWatch\('time'\)/);
   assert.match(rung, /type: MSG\.WATCH_TIME/);
-  const timeCame = content.slice(content.indexOf('async _watchTimeCame()'), content.indexOf('async _askQueueAfterLogin()'));
+  const timeCame = content.slice(content.indexOf('async _watchTimeCame()'), content.indexOf('async _askLineAfterLogin()'));
   assert.ok(timeCame.length > 0 && !/startWatchCheck|type: 'begin'/.test(timeCame), 'the tab only asks');
   assert.match(timeCame, /MSG\.WATCH_PORTAL, \{ idle, timed: true \}/);
   assert.match(sw, /chrome\.runtime\.onStartup\.addListener\(\(\) => \{\n  sealPlainRecords\(\)\.then\(sealPlainDigests\)\.catch\(\(\) => \{\}\);\n  remindWatch\('startup'\)/);
@@ -6768,9 +6876,11 @@ test('watch: nothing starts by itself; the alarm of the time of day only tells; 
   // A check begins only from startWatchCheck (the user's choice) or with the open case it was asked for.
   const begins = [...content.matchAll(/_watchAction\(\{ type: 'begin'/g)].length;
   assert.equal(begins, 2);
-  assert.match(content, /if \(choice === 'go'\) \{\n\s*if \(!\(await ns\.pageRefreshUi\.beforeLongRun\(this\.watchNotice\)[^\n]*\n\s*await this\._refuseWhileKeptWork\(MSG\.WATCH_CHECK\);\n\s*await this\.startWatchCheck\(due, \{ list: listDue \}\);/);
-  // The rows of the list of cases (titles) only in the session memory; the kept record holds hashes.
-  assert.match(sw, /chrome\.storage\.session\.set\(\{ \[caseWatch\.CASE_ROWS_KEY\]: next \}\)/);
+  assert.match(content, /if \(choice === 'go'\) \{\n\s*if \(!\(await ns\.pageRefreshUi\.beforeLongRun\(this\.watchNotice\)[^\n]*(?:\n\s*\/\/[^\n]*)?\n\s*const text = await this\._inTurn\(\{ type: MSG\.WATCH_CHECK, hs: due, list: listDue \}, \(\) => this\.startWatchCheck\(due, \{ list: listDue \}\)\)/);
+  // The rows of the list of cases (titles): plain in the session memory only, sealed on the disk; the kept record holds hashes.
+  assert.match(sw, /writeLastReading\(LAST_READING\.CASE_ROWS, caseWatch\.keptRowsOf\(rows, list\)\)/);
+  assert.match(sw, /async function writeLastReading\(key, value\) \{\s*const sealed = await packedSeal\.seal\(value\);\s*notWhileWiping\(\);\s*await folderStore\.personalPut\(key, sealed\);/);
+  assert.ok(!/storage\.local\.set\([^;]*CASE_ROWS_KEY/.test(sw));
   assert.match(sw, /writeKept\(\{ \[caseWatch\.CASE_LIST_KEY\]: step\.list \}\)/);
 });
 
@@ -6937,9 +7047,9 @@ test('watch: the title of a case is kept sealed with its esas no; one is complet
   assert.equal(JSON.stringify((await ctx.checkActionTitles({ type: 'titles', items: [{ h: ha, title: hukuk }, { h: hb, title: hukuk }] })).items), JSON.stringify([{ h: ha, title: hukuk }]));
   assert.match(sw, /case MSG\.WATCH_ACTION: \{[\s\S]{0,700}await checkActionTitles\(action\);\s*const done = await updateWatch\(/);
   assert.match(sw, /case MSG\.GET_WATCH: \{\s*await watchChain;\s*await completeWatchTitles\(\)/);
-  // Where titles are learnt: the watch, the rows of this session, the downloaded cases, this session's log
+  // Where titles are learnt: the watch, the rows of the list, the downloaded cases, the log
   const known = fnOf('knownTitlesOf');
-  for (const src of ['loadWatchList()', 'readCaseListState()', 'readCasesRecord()', 'sessionLog.read(']) assert.ok(known.includes(src), src);
+  for (const src of ['loadWatchList()', 'readCaseListState()', 'readCasesRecord()', 'workLog.cases()']) assert.ok(known.includes(src), src);
   // A reading of the list completes them (inside the watch's chain)
   assert.match(sw, /let state = await fillWatchTitles\(await readWatchState\(\)\);/);
   // Notes and reminders bound to a case named with missing parts get its title once known
@@ -7244,7 +7354,8 @@ test('hiding: an esas no alone does not tell a case — the type and opening dat
   const hide = cleanHideItems('hide', [{ h: 'a'.repeat(64), key: '1', no: '2025/9119', court, type: 'Hukuk Dava Dosyası', opened: '03.02.2025 10:00' }]);
   assert.equal(hide[0].opened, '03.02.2025 10:00');
   assert.match(sw, /const name = kind === 'hide' \? \[r\.no, r\.court, r\.type\]\.filter\(Boolean\)\.join\(' - '\) : \[r\.no, r\.unit, r\.type\]/);
-  assert.match(sw, /rows: \(t\.rows \|\| \[\]\)\.filter\(\(x\) => !\(item\.h \? x\.h === item\.h : hidingSameCase\(x, item\)\)\)/);
+  assert.match(sw, /const isIt = \(x\) => \(item\.h \? x\.h === item\.h : hidingSameCase\(x, item\)\);/);
+  assert.match(sw, /rows: \(t\.rows \|\| \[\]\)\.filter\(\(x\) => !isIt\(x\)\)/);
   // The pages send the opening date with a case to hide
   assert.match(codeOf('hidden/hidden.js'), /type: r\.type, opened: r\.opened \|\| '' \}\)\);/);
   assert.match(main, /court: r\.court, type: r\.type, opened: r\.opened \|\| '', status: r\.status/);
@@ -7286,7 +7397,7 @@ test('hiding: the portal’s question is read; “Onayla” is pressed by its te
     assert.equal(await hiding.answerQuestion('confirm', null, d, 'Başka bir soru'), 'other');
     assert.equal(pressed, 0);
   }
-  assert.match(cm, /consent = await this\._waitHideConsent\(signal\)/);
+  assert.match(cm, /consent = await this\._waitHideConsent\(signal, job\.at\)/);
   const sw = readSrc('background/service-worker.js');
   assert.match(sw, /case MSG\.HIDE_JOB_CONSENT: \{[\s\S]{0,200}if \(!isOwnPage\(sender\)\)/);
   assert.match(sw, /if \(yes && !rec\.question\) return \{ ok: false/);
@@ -7331,7 +7442,10 @@ test('hiding: never by itself; asked on the extension’s pages for every case; 
   assert.match(T.HIDE_WARNING, /silinmez/);
   for (const k of ['HIDE_STEP', 'UNHIDE_STEP']) {
     assert.match(T[k], /“Onayla” ile yanıtlar/, k);
-    assert.match(T[k], /5 dakika içinde yanıt vermezseniz portalda “İptal”e basılır ve hiçbir dava dosyasına dokunulmaz/, k);
+    // The time the user really has: both before the question came, then the one that holds
+    assert.match(constants.hidingText(k), / 5 dakika \(bekleyen başka iş varsa 2 dakika\) içinde yanıt vermezseniz portalda “İptal”e basılır ve hiçbir dava dosyasına dokunulmaz/, k);
+    assert.match(constants.hidingText(k, 120000), /Vazgeçerseniz ya da 2 dakika içinde yanıt vermezseniz/, k);
+    assert.match(constants.hidingText(k, 300000), /Vazgeçerseniz ya da 5 dakika içinde yanıt vermezseniz/, k);
   }
   // Several cases: the note on the others' questions, and how (only) the work can be undone, for each kind
   for (const k of ['HIDE_MULTI_NOTE', 'UNHIDE_MULTI_NOTE']) {
@@ -7344,15 +7458,16 @@ test('hiding: never by itself; asked on the extension’s pages for every case; 
   assert.match(T.UNHIDE_MULTI_NOTE, /dava dosyalarının yeniden gizlenmesiyle \(takip sayfası ya da “Dosya gizliliği” sayfası\)/);
   assert.equal(T.MULTI_NOTE, undefined);
   // The window does not stay open asking once the work no longer waits for it
-  assert.equal(T.CONSENT_EXPIRED, 'Onay süresi (5 dakika) doldu; portalda “İptal”e basıldı, hiçbir dava dosyasında işlem yapılmadı.');
+  assert.equal(constants.hidingText('CONSENT_EXPIRED', constants.HIDE_CONSENT.MS), 'Onay süresi (5 dakika) doldu; portalda “İptal”e basıldı, hiçbir dava dosyasında işlem yapılmadı.');
   assert.match(T.CONSENT_ENDED, /hiçbir dava dosyasında işlem yapılmadı/);
   const hc = readSrc('ui/hide-confirm.js');
   assert.match(hc, /hide \? T\.HIDE_MULTI_NOTE : T\.UNHIDE_MULTI_NOTE/);
-  assert.match(hc, /if \(job\.expired\) return \{ text: T\.CONSENT_EXPIRED \}/);
+  assert.equal(constants.hidingText('CONSENT_EXPIRED', constants.HIDE_CONSENT.BUSY_MS), 'Onay süresi (2 dakika) doldu; portalda “İptal”e basıldı, hiçbir dava dosyasında işlem yapılmadı.');
+  assert.match(hc, /if \(job\.expired\) return \{ text: ns\.hidingText\('CONSENT_EXPIRED', job\.consentMs\) \}/);
   assert.match(hc, /yes\.hidden = true;\s*no\.textContent = 'Kapat';/);
   // The time for the answer is kept with the work and decided in one place, also against a late yes
   const swc = readSrc('background/service-worker.js');
-  assert.match(swc, /consentUntil: Date\.now\(\) \+ HIDE_CONSENT_MS/);
+  assert.match(swc, /consentMs: time, consentUntil: Date\.now\(\) \+ time/);
   assert.match(swc, /if \(op === 'consent'\) \{\n\s*if \(consentExpired\(rec\)\)/);
   assert.match(swc, /function hideJobConsent[\s\S]{0,700}if \(consentExpired\(rec\)\)/);
   // The work starts only from the extension's own pages; the UYAP tab only goes on with it.
@@ -7362,7 +7477,7 @@ test('hiding: never by itself; asked on the extension’s pages for every case; 
   // One window for all the cases: its button waits for the portal's question
   const confirmJs = readSrc('ui/hide-confirm.js');
   assert.match(confirmJs, /yes\.disabled = true;/);
-  assert.match(confirmJs, /if \(got && got\.text\) \{[\s\S]{0,300}yes\.disabled = false/);
+  assert.match(confirmJs, /if \(got && got\.text\) \{[\s\S]{0,420}yes\.disabled = false/);
   for (const f of ['watch/watch.html', 'hidden/hidden.html']) assert.match(readSrc(f), /ui\/hide-confirm\.js/, f);
   // The buttons that start a work are off until the page's script has read the state of the work.
   for (const id of ['readBtn', 'unhideBtn', 'listBtn', 'hideBtn']) assert.match(readSrc('hidden/hidden.html'), new RegExp(`<button id="${id}"[^>]* disabled>`), id);
@@ -7575,7 +7690,7 @@ test('appearance: both designs define every colour in light and dark, and nothin
 test('shell: one Kâtip tab — the same page comes forward, another menu page changes to it, a busy one is left alone', async () => {
   const shell = require('../src/ui/shell.js');
   const keys = Object.keys(shell.PAGES);
-  assert.deepEqual(keys, ['case', 'queue', 'cases', 'watch', 'hearings', 'notes', 'reminders', 'hidden', 'backup', 'settings', 'about'], 'the order of the menu (Yedekleme above Ayarlar)');
+  assert.deepEqual(keys, ['case', 'jobs', 'queue', 'cases', 'watch', 'hearings', 'notes', 'reminders', 'hidden', 'backup', 'settings', 'about'], 'the order of the menu (Yedekleme above Ayarlar)');
   for (const k of keys) assert.ok(nodeFs.existsSync(new URL(`../${shell.PAGES[k].path}`, import.meta.url)), shell.PAGES[k].path);
   const base = 'chrome-extension://x/';
   const make = (tabs, answer) => {
@@ -7645,7 +7760,7 @@ test('shell: the UYAP state comes from the content script and tells only whether
   const at = cm.indexOf('case MSG.PORTAL_SESSION:');
   assert.ok(at > 0);
   const body = cm.slice(at, cm.indexOf('case MSG.GET_STATE:', at));
-  assert.deepEqual([...body.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]), ['ok', 'loggedIn', 'runStatus', 'runSettings'], 'no case or page data');
+  assert.deepEqual([...body.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]), ['ok', 'loggedIn', 'ended', 'hiding', 'runStatus', 'runSettings'], 'no case or page data');
   const shell = codeOf('ui/shell.js');
   for (const t of ['Portalda oturum açık', 'Portalda oturum yok', 'UYAP sekmesi açık değil']) assert.ok(shell.includes(t), t);
   assert.match(shell, /const st = resp && resp\.ok \? resp\.state : null;/, 'the answer is wrapped in { ok, state }');
@@ -9086,9 +9201,9 @@ test('Evrak tab: a row is marked only when its identity is the one a whole readi
   // Kâtip's Notlar tab of this window, a whole reading — only for the case open now
   const act = main.slice(main.indexOf('async _portalEvrakAct'), main.indexOf('async _portalListAct'));
   assert.match(act, /if \(!rows \|\| rows\.caseHash !== caseHash\) throw new Error/);
-  assert.match(act, /this\.startBatch\(null, \{ selection: \[\.\.\.new Set\(list\.map\(\(d\) => d\.h\)\)\] \}\);/);
+  assert.match(act, /const selection = \[\.\.\.new Set\(list\.map\(\(d\) => d\.h\)\)\];[\s\S]{0,200}?this\.startBatch\(null, \{ selection \}\)/);
   assert.match(act, /chrome\.runtime\.sendMessage\(\{ type: MSG\.CASE_TAB_ACTION, k: 'notes', doc \}\)/);
-  assert.match(act, /await this\.scanAllPagesPreStart\(\);/);
+  assert.match(act, /\(\) => this\.scanAllPagesPreStart\(\)\);/);
   assert.doesNotMatch(act, /evrak_id|inMemoryEvrakId/, 'no evrak id leaves the tab');
 });
 
@@ -9382,7 +9497,7 @@ test('download from the portal: the “İndirme yeri” page opens when the fold
   assert.equal(await fine._writeTargetOrFolderPage(), 'root');
   assert.deepEqual(fine.sent, []);
   const lost = make('FOLDER_PERMISSION');
-  await assert.rejects(lost._writeTargetOrFolderPage(), /“İzni yenile” düğmesine basıldıktan sonra/);
+  await assert.rejects(lost._writeTargetOrFolderPage(), /“Klasör izinlerini yenile” düğmesine basıldıktan sonra/);
   assert.deepEqual(lost.sent, [[MSG.PORTAL_OPEN_PAGE, { page: 'folder' }]]);
   await assert.rejects(make('LOCATION_NOT_CHOSEN')._writeTargetOrFolderPage(), /İndirme yeri seçilmedi\. Açılan/);
   await assert.rejects(make('FOLDER_PERMISSION', { ok: false })._writeTargetOrFolderPage(), /asıl ileti/, 'the page did not open: the plain message');
@@ -9408,7 +9523,7 @@ test('download: Chrome asks whether the portal may download several files — pa
   const known = Number(/const MULTI_DOWNLOAD_KNOWN = (\d+);/.exec(main)[1]);
   const { MSG, RUN_STATUS, logNames } = require('../src/shared/constants.js');
   const scope = {
-    MSG, RUN_STATUS, logNames, HISTORY_NOT_KEPT: '', MULTI_DOWNLOAD_TEXT: text, MULTI_DOWNLOAD_KNOWN: known, RUN_OUTCOME: { FAILED: 'failed', DOWNLOADED: 'ok', SKIPPED: 'skipped' },
+    MSG, RUN_STATUS, logNames, HISTORY_NOT_KEPT: '', MULTI_DOWNLOAD_TEXT: text, MULTI_DOWNLOAD_KNOWN: known, caseQueue: require('../src/shared/case-queue.js'), RUN_OUTCOME: { FAILED: 'failed', DOWNLOADED: 'ok', SKIPPED: 'skipped' },
     ERROR_PAGE_KIND: {}, TYPE_CHECK: {}, LIMITS: { MAX_FAILED_REPORT_ITEMS: 100 }, sleep: async () => {}, caseWindow: { isCaseOpen: () => true }
   };
   const Tab = new Function('scope', `with (scope) { return class { ${body} }; }`)(scope);
@@ -9526,7 +9641,7 @@ test('agreement gate: no page of Kâtip, alarm, reminder, notification or backup
   assert.match(sw, /const handle = async \(\) => \{\s*if \(!AGREEMENT_FREE_MESSAGES\.has\(message\.type\) && !\(await agreementAccepted\(\)\)\) \{\s*return \{ ok: false, needsAgreement: true, error: AGREEMENT_REQUIRED_MESSAGE \};/);
   const body = (name) => sw.slice(sw.indexOf(name), sw.indexOf(name) + 400);
   for (const fn of ['async function refreshWatchBadge(list) {', 'async function watchTimeCame(alarm) {', 'async function refreshReminderBadge() {',
-    'reminderTicking = (async () => {', 'async function autoBackupOnce({ force = false } = {}) {', 'async function remindWatch(source) {']) {
+    'reminderTicking = (async () => {', "async function autoBackupOnce({ force = false, after = '' } = {}) {", 'async function remindWatch(source) {']) {
     assert.match(body(fn), /if \(!\(await agreementAccepted\(\)\)\)/, fn);
   }
   // Reminders are not settled before it (none is lost): they come, marked late, once it is accepted
@@ -9646,7 +9761,7 @@ test('portal additions: the result list — a row’s case from the portal layer
   assert.deepEqual(badgeTexts(rows[0].shadow), ['Takipte', `İndirildi: ${new Date(Date.UTC(2026, 10, 12)).toLocaleDateString('tr-TR')}`, '+3 yeni', '2 not', '1 hatırlatıcı']);
   assert.deepEqual(badgeTexts(rows[1].shadow), []);
   const shownMenu = (s) => s.querySelectorAll('.k-rowmenu button').filter((b) => !b.hidden).map((b) => b.textContent);
-  assert.deepEqual(shownMenu(rows[0].shadow), ['İndir', 'Seçerek indir…', 'Yalnızca yenileri indir (+3)', 'Takibi bırak', 'Not ekle…', 'Hatırlatıcı ekle…', 'Dizini aç', 'Eşitle…']);
+  assert.deepEqual(shownMenu(rows[0].shadow), ['İndir', 'Seçerek indir…', 'Yalnızca yenileri indir (yaklaşık 3)', 'Takibi bırak', 'Not ekle…', 'Hatırlatıcı ekle…', 'Dizini aç', 'Eşitle…']);
   assert.deepEqual(shownMenu(rows[1].shadow), ['İndir', 'Seçerek indir…', 'Takip et', 'Not ekle…', 'Hatırlatıcı ekle…', 'Eşitle…']);
   assert.ok(rows[0].shadow.querySelector('.k-rowmenu').hidden, 'the menu opens on “Kâtip ▾”');
   rows[0].shadow.querySelectorAll('button').find((b) => b.textContent === 'Kâtip ▾').click();
@@ -9696,7 +9811,7 @@ test('portal additions: what the list’s additions do — the queue, the watch,
   const main = fs.readFileSync(new URL('../src/content/content-main.js', import.meta.url), 'utf8');
   const act = main.slice(main.indexOf('async _portalListAct('), main.indexOf('_emitStateUpdate() {'));
   assert.match(act, /if \(!isAgreementAccepted\(await readAgreementRecord\(\)\)\) throw new Error\(AGREEMENT_REQUIRED_MESSAGE\);/);
-  assert.match(act, /await this\.startQueue\(list\.map\(\(r\) => \(\{ h: r\.h, q: 0 \}\)\), \[query\], \{ onlyNew: name === 'onlyNew' \}\);/);
+  assert.match(act, /const cases = list\.map\(\(r\) => \(\{ h: r\.h, q: 0 \}\)\);[\s\S]{0,200}?\(\) => this\.startQueue\(cases, \[query\], \{ onlyNew: name === 'onlyNew' \}\)\);/);
   assert.match(act, /caseQueue\.folderClashes\(/, 'the same folder check as the queue page');
   assert.match(act, /this\._watchAction\(\{ type: 'add', cases: list\.map/);
   assert.match(act, /openPage\(name === 'note' \? 'notes' : 'reminders', \{ draft: \{ h: one\.h, title: one\.title \} \}\)/);
@@ -10177,7 +10292,7 @@ test('activity log, password and reset messages: the background alone answers th
   assert.ok(!sw.slice(sw.indexOf('const AGREEMENT_FREE_MESSAGES'), sw.indexOf(']);', sw.indexOf('const AGREEMENT_FREE_MESSAGES'))).includes('ACTIVITY'), 'nothing of the activity log before the agreement');
   assert.match(sw, /function logActivity\(entry\) \{\n  const job = agreementAccepted\(\)\.then\(\(yes\) => \(yes \? activity\.append\(entry\) : null\)\);/);
   assert.match(sw, /if \(String\(message\.confirm \|\| ''\)\.trim\(\)\.toLocaleLowerCase\('tr'\) !== 'sıfırla'\) return/);
-  assert.match(sw, /const blocker = \(await runningWork\(\)\)\.blocker;\n        if \(blocker\) return \{ ok: false, code: 'BUSY', error: blocker \};\n        await stopRunningWork\(\);/);
+  assert.match(sw, /const blocker = \(await runningWork\(\)\)\.blocker;\n        if \(blocker\) return \{ ok: false, code: 'BUSY', error: blocker \};\n\s*(?:\/\/[^\n]*\n\s*)?if \(restoring\) return \{[^\n]*\n\s*(?:\/\/[^\n]*\n\s*)?resetUnderWay = true;\n\s*try \{\n\s*await stopRunningWork\(\);/);
   // The reading page gets the records as they are stored; the background never opens a line
   assert.ok(!/readLines\(|decapsulate/.test(sw), 'no line is opened in the background');
 });
@@ -10406,7 +10521,7 @@ test('automatic backup: “no backup when nothing changed” holds with the acti
   // The print is of the very records that go into the file; the log is not among them
   const fn = sw.slice(sw.indexOf('async function readBackupRaw() {'), sw.indexOf('\n}\n', sw.indexOf('async function readBackupRaw() {')));
   assert.ok(fn.length > 50 && !/activity/.test(fn), 'the log is not compared');
-  assert.match(sw, /const raw = await readBackupRaw\(\);\n\s*const print = await backupLib\.printOf\(raw\);\n\s*if \(!force && state\.print && print === state\.print\) \{/);
+  assert.match(sw, /const raw = await readBackupRaw\(\);\n\s*const print = await printOfRaw\(raw\);\n\s*if \(!force && state\.print && print === state\.print\) \{/);
 });
 
 test('additions: a state that comes right after another is told when the time is up (the case bar does not stay closed)', () => {
@@ -10445,6 +10560,227 @@ test('additions: a state that comes right after another is told when the time is
   assert.match(main, /this\.portalKeeper\.reconcile\(\);\s*this\.additionsShownAt = 0;/, 'a work that begins or ends is told at once');
 });
 
+/** ui/table-tools.js bound to a page of the small DOM. */
+const tableToolsFor = (doc) => {
+  const root = {};
+  new Function('globalThis', 'document', 'module', readSrc('ui/table-tools.js'))(root, doc, undefined);
+  return root.UyapDownloader.tableTools;
+};
+const choicesOf = (select) => select.options.map((o) => o.textContent);
+
+test('linked filters: each offers what its upper filters leave; a choice that is no longer there goes back to “Tümü”', () => {
+  const doc = parseHtml('<select id="c"></select><select id="t"></select><select id="r"></select><select id="s"></select>');
+  const [c, t, r, s] = ['c', 't', 'r', 's'].map((id) => doc.getElementById(id));
+  const tools = tableToolsFor(doc);
+  const row = (court, type, role, status) => ({ court, type, role, status });
+  const rows = [
+    row('Örnek 10. İcra Dairesi', 'İcra Dosyası', 'Alacaklı', 'Açık'),
+    row('Örnek 2. Asliye Hukuk', 'Hukuk Dava Dosyası', 'Davacı', 'Açık'),
+    row('Örnek 2. Asliye Hukuk', 'Hukuk Dava Dosyası', 'Davalı', 'Kapalı ( 17.11.2026 Karar )'),
+    row('Örnek 2. Asliye Hukuk', 'Değişik İş', '', 'Kapalı')
+  ];
+  const draw = () => rows.filter(tools.linkFilters([
+    { select: c, of: (x) => x.court },
+    { select: t, of: (x) => x.type, under: [c] },
+    { select: r, of: (x) => x.role, under: [c, t] },
+    { select: s, of: (x) => tools.statusGroup(x.status), under: [c, t] }
+  ], rows)).map((x) => rows.indexOf(x));
+  assert.deepEqual(draw(), [0, 1, 2, 3]);
+  assert.deepEqual(choicesOf(c), ['Tümü', 'Örnek 2. Asliye Hukuk (3)', 'Örnek 10. İcra Dairesi (1)'], 'by number, counted');
+  assert.deepEqual(choicesOf(s), ['Tümü', 'Açık (2)', 'Kapalı (2)'], 'the detail in brackets is one status');
+  c.value = 'Örnek 2. Asliye Hukuk';
+  assert.deepEqual(draw(), [1, 2, 3]);
+  assert.deepEqual(choicesOf(t), ['Tümü', 'Değişik İş (1)', 'Hukuk Dava Dosyası (2)']);
+  assert.deepEqual(choicesOf(r), ['Tümü', 'Belirtilmemiş (1)', 'Davacı (1)', 'Davalı (1)']);
+  assert.equal(c.options.length, 3, 'the upper filter keeps every choice');
+  t.value = 'Hukuk Dava Dosyası';
+  draw();
+  assert.deepEqual(choicesOf(r), ['Tümü', 'Davacı (1)', 'Davalı (1)'], 'by mahkeme and dosya türü together');
+  r.value = 'Davacı';
+  assert.deepEqual(draw(), [1]);
+  assert.deepEqual(choicesOf(s), ['Tümü', 'Açık (1)', 'Kapalı (1)'], 'rol does not narrow durum');
+  // Another court: neither the kind nor the role chosen is there, so no row may be left out by them
+  c.value = 'Örnek 10. İcra Dairesi';
+  assert.deepEqual(draw(), [0]);
+  assert.deepEqual([t.value, r.value, s.value], ['', '', '']);
+  // Not drawn again when nothing changed (an open list would close)
+  const before = t.options[1];
+  draw();
+  assert.equal(t.options[1], before);
+});
+
+test('linked filters: a list read again in the background does not widen the table; only a changed upper filter clears a choice', () => {
+  const doc = parseHtml('<select id="c"></select><select id="t"></select>');
+  const [c, t] = ['c', 't'].map((id) => doc.getElementById(id));
+  const tools = tableToolsFor(doc);
+  const filters = [{ select: c, of: (x) => x.c }, { select: t, of: (x) => x.t, under: [c] }];
+  const A = { c: 'A', t: 'Hukuk' };
+  const A2 = { c: 'A', t: 'Ceza' };
+  const B = { c: 'B', t: 'İcra' };
+  const draw = (rows, o = { keep: true }) => rows.filter(tools.linkFilters(filters, rows, o));
+  draw([A, A2, B]);
+  c.value = 'A';
+  draw([A, A2, B]);
+  t.value = 'Ceza';
+  assert.deepEqual(draw([A, A2, B]), [A2]);
+  assert.deepEqual(draw([A, B]), [], 'its last row went: nothing else comes in its place');
+  assert.deepEqual([t.value, choicesOf(t)], ['Ceza', ['Tümü', 'Ceza (0)', 'Hukuk (1)']]);
+  assert.deepEqual(draw([B]), []);
+  assert.deepEqual([c.value, t.value], ['A', 'Ceza']);
+  c.value = 'B';
+  assert.deepEqual(draw([A, B]), [B]);
+  assert.equal(t.value, '');
+  assert.deepEqual(choicesOf(t), ['Tümü', 'İcra (1)']);
+  // Without it (dava kuyruğu: another list was asked for) the choice is dropped with its rows
+  assert.deepEqual(draw([A], {}), [A]);
+  assert.equal(c.value, '');
+});
+
+test('table tools: the order of numbers, dates and words; equals by esas no; the portal’s order until a column is chosen', () => {
+  const { sorted, dateKey, noKey, wordsIn } = require('../src/ui/table-tools.js');
+  const rows = [{ no: '2024/10', opened: '01.02.2025 10:00', t: 'b' }, { no: '2024/9', opened: '03.01.2025', t: 'b' }, { no: '2023/500', opened: '', t: 'ç' }, { no: '2025/1', opened: '15/12/2024', t: 'c' }];
+  const by = (key, dir = 1) => sorted(rows, { key, dir }, (r, k) => (k === 'no' ? noKey(r.no) : k === 'opened' ? dateKey(r.opened) : r[k]), (r) => r.no).map((r) => r.no);
+  assert.deepEqual(by(''), ['2024/10', '2024/9', '2023/500', '2025/1']);
+  assert.deepEqual(by('no'), ['2023/500', '2024/9', '2024/10', '2025/1']);
+  assert.deepEqual(by('opened', -1), ['2024/10', '2024/9', '2025/1', '2023/500']);
+  assert.deepEqual(by('t'), ['2024/9', '2024/10', '2025/1', '2023/500'], 'c before ç; equals by number');
+  assert.equal(rows[0].no, '2024/10', 'the list given is not reordered');
+  assert.equal(wordsIn('iş 2024')(['İŞ Mahkemesi', '2024/9']), true);
+  assert.equal(wordsIn('iş 2023')(['İş Mahkemesi', '2024/9']), false);
+  assert.equal(wordsIn('  ')([undefined]), true);
+});
+
+test('Dosya gizliliği: both tables are filtered and sorted; “tümünü seç” takes the shown rows only, a chosen row out of sight is told and worked on', async () => {
+  const doc = parseHtml(readSrc('hidden/hidden.html'));
+  const h = (c) => c.repeat(64);
+  const list = (rows, key) => ({ [key]: { rows } });
+  const watch = { portalTabId: 7, caseList: { at: 1 }, caseRows: { byType: {
+    ...list([{ h: h('a'), no: '2024/10', court: 'Örnek 1. Asliye Hukuk Mahkemesi', type: 'Hukuk Dava Dosyası', status: 'Açık' }, { h: h('b'), no: '2024/9', court: 'Örnek 1. Asliye Hukuk Mahkemesi', type: 'Değişik İş', status: 'Kapalı' }], '1'),
+    ...list([{ h: h('c'), no: '2023/7', court: 'Örnek 3. İcra Dairesi', type: 'İcra Dosyası', status: 'Açık' }], '2'),
+    ...list([{ h: h('d'), no: '2022/1', court: '5. Daire', type: 'Temyiz', status: 'Açık' }], 'danistay')
+  } } };
+  const hidden = { at: 1, rows: [
+    { unit: 'Örnek 2. İş Mahkemesi', no: '2024/3', type: 'Hukuk Dava Dosyası', opened: '05.03.2024' },
+    { unit: 'Örnek 2. İş Mahkemesi', no: '2022/8', type: 'Değişik İş', opened: '01.09.2022' },
+    { unit: 'Örnek 3. İcra Dairesi', no: '2023/5', type: 'İcra Dosyası', opened: '28.02.2023' }
+  ] };
+  const { MSG } = require('../src/shared/constants.js');
+  const chrome = { runtime: { sendMessage: async (m) => (m.type === MSG.GET_WATCH ? { ok: true, ...watch } : { ok: true, portalTabId: 7, hidden }) }, storage: { onChanged: { addListener() {} } } };
+  const works = [];
+  let draft = null;
+  let tickPage = null;
+  const UyapDownloader = { MSG, tableTools: tableToolsFor(doc), notify: { result() {} }, startHideWork: async (kind, items) => { works.push([kind, items.map((x) => x.no)]); return true; }, shell: { takePortalDraft: (_, fn) => { draft = fn; } } };
+  new Function('globalThis', 'document', 'chrome', 'setInterval', readSrc('hidden/hidden.js'))({ UyapDownloader }, doc, chrome, (fn) => { tickPage = fn; });
+  const settle = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); };
+  await settle();
+  const $ = (id) => doc.getElementById(id);
+  const nos = (id, col) => $(id).children.map((tr) => tr.children[col].textContent);
+  const choose = (id, value, type = 'input') => { $(id).value = value; $(id).dispatchEvent({ type }); };
+  const tick = (el, on) => { el.checked = on; el.dispatchEvent({ type: 'change' }); };
+  const sortBy = (table, key) => $(table).querySelector(`[data-sort="${key}"]`).click();
+
+  // Hiding: yargı türü → mahkeme → dosya türü → durum
+  assert.deepEqual(nos('hideRows', 3), ['2024/10', '2024/9', '2023/7'], 'the order of the list; no Danıştay');
+  assert.deepEqual(choicesOf($('hideKind')).length, 3, 'no Danıştay among the kinds');
+  tick($('hideRows').children[2].querySelector('input'), true);
+  choose('hideKind', '1');
+  assert.deepEqual(choicesOf($('hideCourt')), ['Tümü', 'Örnek 1. Asliye Hukuk Mahkemesi (2)']);
+  assert.deepEqual(choicesOf($('hideType')), ['Tümü', 'Değişik İş (1)', 'Hukuk Dava Dosyası (1)']);
+  choose('hideType', 'Hukuk Dava Dosyası');
+  assert.deepEqual(choicesOf($('hideStatus')), ['Tümü', 'Açık (1)']);
+  assert.deepEqual(nos('hideRows', 3), ['2024/10']);
+  assert.match($('hideShown').textContent, /^3 davadan 1 dava gösteriliyor\. Seçilenlerden 1 dava süzgeç nedeniyle görünmüyor\.$/);
+  tick($('hideAllChk'), true);
+  assert.match($('hideBtn').textContent, /\(2\)/, 'the row shown and the one chosen before, not every row');
+  $('hideBtn').click();
+  await settle();
+  assert.deepEqual(works.pop(), ['hide', ['2024/10', '2023/7']]);
+  choose('hideKind', '');
+  choose('hideType', '');
+  sortBy('hideTable', 'no');
+  assert.deepEqual(nos('hideRows', 3), ['2023/7', '2024/9', '2024/10']);
+  sortBy('hideTable', 'no');
+  assert.deepEqual(nos('hideRows', 3), ['2024/10', '2024/9', '2023/7']);
+  assert.equal($('hideTable').querySelector('[data-sort="no"]').closest('th').getAttribute('aria-sort'), 'descending');
+
+  // Showing again: birim → dosya türü
+  $('tableToggle').click();
+  assert.deepEqual(nos('rows', 2), ['2024/3', '2022/8', '2023/5'], 'the portal’s order');
+  sortBy('hiddenTable', 'opened');
+  assert.deepEqual(nos('rows', 2), ['2022/8', '2023/5', '2024/3'], 'by time, not by the text of the date');
+  choose('hiddenUnit', 'Örnek 2. İş Mahkemesi');
+  assert.deepEqual(choicesOf($('hiddenType')), ['Tümü', 'Değişik İş (1)', 'Hukuk Dava Dosyası (1)']);
+  choose('hiddenSearch', '2022');
+  assert.deepEqual(nos('rows', 2), ['2022/8']);
+  tick($('allChk'), true);
+  $('unhideBtn').click();
+  await settle();
+  assert.deepEqual(works.pop(), ['unhide', ['2022/8']], 'only what was shown when all were chosen');
+
+  // The list read again while a filter is on: the last row of the choice went, the others do not come in its place
+  choose('hideKind', '2');
+  watch.caseRows.byType['2'].rows = [];
+  await tickPage();
+  assert.deepEqual([nos('hideRows', 3), $('hideKind').value], [[], '2']);
+  assert.match($('hideShown').textContent, /^2 davadan 0 dava gösteriliyor/);
+
+  // Rows sent from the portal’s list are seen whatever is filtered
+  draft({ rows: [{ h: h('b'), key: '1', no: '2024/9', court: 'Örnek 1. Asliye Hukuk Mahkemesi', type: 'Değişik İş', status: 'Kapalı' }] });
+  assert.equal($('hideKind').value, '');
+  assert.ok(nos('hideRows', 3).includes('2024/9'));
+});
+
+test('case index: the kinds of document offered are those of the esas chosen', () => {
+  const src = readSrc('shared/case-index.js');
+  const i = src.indexOf('  function kinds(){');
+  const option = (value) => ({ value, disabled: false, hidden: false });
+  const type = { value: 'Karar', options: ['', 'Karar', 'Dilekçe'].map(option) };
+  const esas = { value: '' };
+  const rows = [['2024/1', 'Karar'], ['2024/2', 'Dilekçe']].map(([e, t]) => ({ dataset: { esas: e, type: t } }));
+  const kinds = new Function('esas', 'rows', 'type', `${src.slice(i, src.indexOf('  function apply(){', i))} return kinds;`)(esas, rows, type);
+  const offered = () => type.options.filter((o) => !o.hidden && !o.disabled).map((o) => o.value);
+  kinds();
+  assert.deepEqual([offered(), type.value], [['', 'Karar', 'Dilekçe'], 'Karar']);
+  esas.value = '2024/2';
+  kinds();
+  assert.deepEqual([offered(), type.value], [['', 'Dilekçe'], ''], 'the kind it does not have is dropped');
+  esas.value = '';
+  kinds();
+  assert.deepEqual(offered(), ['', 'Karar', 'Dilekçe']);
+});
+
+test('activity log: a mahkeme, dosya türü or role chosen in a filter is not written, a choice that is a code is', () => {
+  const src = readSrc('ui/shell.js');
+  const cut = (name) => { const i = src.indexOf(`function ${name}(`); return src.slice(i, src.indexOf('\n  }\n', i) + 4); };
+  const sent = [];
+  const watchActivity = new Function('chrome', 'ACTIVITY_EVENT', 'CLICKABLE', 'root', 'fromKatip', `${['plainLabel', 'activityTarget', 'pageName', 'watchActivity'].map(cut).join('\n')} return watchActivity;`)(
+    { runtime: { sendMessage: async (m) => { sent.push(m.entry); }, onMessage: { addListener() {} } } }, 'x', 'button', {}, () => true);
+  for (const page of ['queue/queue.html', 'hidden/hidden.html']) {
+    const doc = parseHtml(readSrc(page));
+    doc.documentElement.addEventListener = (type, fn) => { (doc.documentElement.listeners[type] ||= []).push(fn); };
+    doc.addEventListener = doc.documentElement.addEventListener;
+    watchActivity(doc);
+    const filters = [...doc.querySelectorAll('form.filters select')];
+    assert.ok(filters.length >= 4, page);
+    for (const s of filters) {
+      const o = doc.createElement('option');
+      o.setAttribute('value', 'Vekil');
+      o.textContent = 'Vekil (3)';
+      s.append(o);
+      s.value = 'Vekil';
+      s.dispatchEvent({ type: 'change' });
+      const last = sent[sent.length - 1];
+      assert.equal(last.a.oge, s.id);
+      assert.ok(!JSON.stringify(last).includes('Vekil'), `${page} ${s.id}: ${JSON.stringify(last)}`);
+    }
+  }
+  const doc = parseHtml('<select id="kip"><option value="all">Hepsi</option></select>');
+  doc.addEventListener = (type, fn) => doc.documentElement.addEventListener(type, fn);
+  watchActivity(doc);
+  doc.getElementById('kip').dispatchEvent({ type: 'change' });
+  assert.equal(sent[sent.length - 1].a.deger, 'all');
+});
+
 test('Dosya gizliliği: rows chosen on the portal are shown and ticked although Kâtip has read no list of cases', async () => {
   const doc = parseHtml(readSrc('hidden/hidden.html'));
   const row = { h: 'a'.repeat(64), key: '1', no: '2025/9001', court: 'Örnek 1. Asliye Hukuk Mahkemesi', type: 'Hukuk Dava Dosyası', opened: '01.02.2025', status: 'Açık' };
@@ -10454,7 +10790,7 @@ test('Dosya gizliliği: rows chosen on the portal are shown and ticked although 
   for (const el of doc.querySelectorAll('*')) if (typeof el.scrollIntoView !== 'function') el.scrollIntoView = () => {};
   const { MSG } = require('../src/shared/constants.js');
   const chrome = { runtime: { sendMessage: async (m) => (m.type === MSG.GET_WATCH ? { ok: true, ...watch } : { ok: true }) }, storage: { onChanged: { addListener() {} } } };
-  const UyapDownloader = { MSG, shell: { takePortalDraft: (page, fn) => { assert.equal(page, 'hidden'); draft = fn; } }, createWatchNotice: () => ({}) };
+  const UyapDownloader = { MSG, tableTools: tableToolsFor(doc), shell: { takePortalDraft: (page, fn) => { assert.equal(page, 'hidden'); draft = fn; } }, createWatchNotice: () => ({}) };
   new Function('globalThis', 'document', 'chrome', 'setInterval', readSrc('hidden/hidden.js'))({ UyapDownloader }, doc, chrome, (fn) => { tick = fn; });
   const settle = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
   await settle();
@@ -10798,7 +11134,9 @@ test('merge leftovers: folders of a cut-off merge are removed, one in use is not
 
 test('digests: records kept by case are written sealed, and no page address holds a case’s digest', async () => {
   const sw = codeOf('background/service-worker.js');
-  for (const key of ['COMPLETED_INDEX', 'SESSION_CHECKPOINTS', 'KNOWN_DOCS']) assert.ok(!new RegExp(`storage\\.local\\.(get|set)\\([^)]*STORAGE_KEYS\\.${key}`).test(sw), key);
+  // (The comparison lists of earlier versions are read from there once more, to be taken over; never written)
+  assert.ok(!/storage\.local\.set\([^)]*KNOWN_DOCS/.test(sw));
+  for (const key of ['COMPLETED_INDEX', 'SESSION_CHECKPOINTS']) assert.ok(!new RegExp(`storage\\.local\\.(get|set)\\([^)]*STORAGE_KEYS\\.${key}`).test(sw), key);
   assert.ok(!/storage\.local\.set\(\{ \[caseWatch\.CASE_LIST_KEY\]/.test(sw));
   for (const f of ['queue/queue.js', 'watch/watch.js']) assert.ok(!/STORAGE_KEYS\.KNOWN_DOCS/.test(codeOf(f)), f);
   // The names in addresses: the same for a case in one session, telling nothing by themselves
@@ -11370,7 +11708,7 @@ test('known documents: the limit of 60 cases neither counts nor removes a case b
   // The background: the watched cases are read first; a watch list that cannot be read removes nothing
   const sw = codeOf('background/service-worker.js');
   assert.match(sw, /const watched = watchUnreadable \? null : new Set\(caseWatch\.isValidWatch\(watch\) \? watch\.cases\.map\(\(c\) => c\.h\) : \[\]\);/);
-  assert.match(sw, /if \(watched\) selection\.pruneKnown\(all, watched, LIMITS\.MAX_STORED_CASES, caseHash\);/);
+  assert.match(sw, /knownDocs\.save\(caseHash, rec, watched \? \(all\) => selection\.pruneKnown\(all, watched, LIMITS\.MAX_STORED_CASES, caseHash\) : null\);/);
   assert.doesNotMatch(sw, /keys\.slice\(0, keys\.length - LIMITS\.MAX_STORED_CASES\)/);
   // The lists of watched cases are no longer cut at 60: without this permission the browser's own
   // limit of 10 MB would refuse them (about 700 cases of 300 documents), and no new document would be told
@@ -11379,67 +11717,36 @@ test('known documents: the limit of 60 cases neither counts nor removes a case b
   assert.match(nodeFs.readFileSync(new URL('../GIZLILIK.md', import.meta.url), 'utf8'), /\| `unlimitedStorage` \| [^|]*10 MB[^|]*\|/, 'the permission is explained');
 });
 
-test('hiding under way: the works that lead the portal page elsewhere are refused with the reason; stopping and reading the state never are', async () => {
+test('the works that lead a portal page elsewhere ask for their turn, whichever work goes on; stopping and reading the state never do', () => {
   const { PORTAL_WORK, MSG } = constants;
   const led = ['START_BATCH', 'RESUME_BATCH', 'RETRY_FAILED', 'QUEUE_START', 'QUEUE_RESUME', 'QUEUE_RETRY', 'SCAN_ALL_PAGES', 'BUILD_SELECTION_LIST',
-    'BUILD_SYNC_MANIFEST', 'ACTIVATE_EVRAK_TAB', 'READ_CASE_LIST', 'HEARINGS_STEP', 'WATCH_CHECK', 'WATCH_OPEN_CASE', 'OPEN_CASE_FOR_SYNC'];
+    'BUILD_SYNC_MANIFEST', 'ACTIVATE_EVRAK_TAB', 'READ_CASE_LIST', 'HEARINGS_STEP', 'WATCH_CHECK', 'WATCH_OPEN_CASE'];
+  const kinds = Object.values(workLib.KIND);
+  let hiding = workLib.applyAction(null, { type: 'sync', source: 'hide', job: workLib.fromHide({ kind: 'hide', items: [{}], i: 0, state: 'running', at: 1, updatedAt: 1, tabId: 5 }) }, 2);
   for (const t of led) {
-    assert.ok(MSG[t], t);
-    assert.equal(PORTAL_WORK.refusal(MSG[t], { hide: true }), PORTAL_WORK.TEXT.HIDE, t);
-    assert.equal(PORTAL_WORK.refusal(MSG[t], { hide: false, syncOpen: false }), '', t);
-    assert.equal(PORTAL_WORK.refusal(MSG[t], null), '', t);
+    const spec = PORTAL_WORK.specOf({ type: MSG[t] });
+    assert.ok(spec && kinds.includes(spec.kind), t);
+    // In whichever tab it is asked for, it waits for the hiding to end instead of being refused
+    const r = workLib.ask(hiding, { ...spec, key: t, tabId: 9 }, 3);
+    assert.match(r.answer.queued.text, / sıraya alındı: Dava dosyası gizleme bitince başlayacak\.$/, t);
   }
-  // A work under way can always be halted, the state always read, the hiding itself run
-  for (const t of ['PAUSE_BATCH', 'STOP_BATCH', 'CANCEL_SCAN', 'GET_STATE', 'HEARINGS_STOP', 'DOWNLOAD_EVENT', 'UPDATE_SETTINGS', 'HIDE_JOB_RUN', 'PORTAL_SESSION', 'CLEAR_CASE_HISTORY']) {
+  const short = led.filter((t) => PORTAL_WORK.specOf({ type: MSG[t] }).short);
+  assert.deepEqual(short, ['SCAN_ALL_PAGES', 'BUILD_SELECTION_LIST', 'BUILD_SYNC_MANIFEST', 'ACTIVATE_EVRAK_TAB', 'READ_CASE_LIST', 'HEARINGS_STEP', 'WATCH_OPEN_CASE']);
+  assert.deepEqual(PORTAL_WORK.specOf({ type: MSG.WATCH_CHECK, list: 'only' }), { kind: 'list', short: true }, 'the list of cases alone is short, a check is not');
+  // A work under way can always be halted, the state always read; what the background begins has its turn already
+  for (const t of ['PAUSE_BATCH', 'STOP_BATCH', 'CANCEL_SCAN', 'GET_STATE', 'HEARINGS_STOP', 'DOWNLOAD_EVENT', 'UPDATE_SETTINGS', 'HIDE_JOB_RUN', 'OPEN_CASE_FOR_SYNC', 'WORK_RUN', 'PORTAL_SESSION', 'CLEAR_CASE_HISTORY']) {
     assert.ok(MSG[t], t);
-    assert.equal(PORTAL_WORK.refusal(MSG[t], { hide: true, syncOpen: true }), '', t);
+    assert.equal(PORTAL_WORK.specOf({ type: MSG[t] }), null, t);
   }
-  // A case being opened for a sync: the message that began it is not refused by its own record
-  for (const t of led.filter((x) => x !== 'OPEN_CASE_FOR_SYNC')) assert.equal(PORTAL_WORK.refusal(MSG[t], { syncOpen: true }), PORTAL_WORK.TEXT.SYNC_OPEN, t);
-  assert.equal(PORTAL_WORK.refusal(MSG.OPEN_CASE_FOR_SYNC, { syncOpen: true }), '');
-  assert.equal(PORTAL_WORK.refusal(MSG.OPEN_CASE_FOR_SYNC, { hide: true, syncOpen: true }), PORTAL_WORK.TEXT.HIDE);
-  assert.match(PORTAL_WORK.TEXT.HIDE, /gizleme işlemi sürüyor.*gizleme bittikten sonra/);
-  // Whatever a hearings query refuses is refused here as well
-  const main = codeOf('content/content-main.js');
-  const blocked = /const HEARING_BLOCKED = new Set\(\[([\s\S]*?)\]\)/.exec(main)[1].match(/MSG\.\w+/g).map((s) => s.slice(4));
-  assert.ok(blocked.length >= 10);
-  for (const t of blocked) assert.ok(PORTAL_WORK.REFUSED.has(MSG[t]), t);
-
-  // The UYAP tab asks the background (a page just loaded does not know of the work yet)
-  const Tab = tabMethods('    async _keptWork(', '    /**\n     * A record the background could not write', { MSG, PORTAL_WORK });
-  const tab = (answer, flags = {}) => Object.assign(new Tab(), flags, { asked: [], async _sendBgMessage(type) { this.asked.push(type); return answer(); } });
-  const t1 = tab(() => ({ ok: true, hide: true, syncOpen: false }));
-  await assert.rejects(t1._refuseWhileKeptWork(MSG.START_BATCH), (err) => err.message === PORTAL_WORK.TEXT.HIDE);
-  assert.deepEqual(t1.asked, [MSG.PORTAL_BUSY]);
-  await t1._refuseWhileKeptWork(MSG.STOP_BATCH);
-  await assert.rejects(tab(() => ({ ok: true, syncOpen: true }))._refuseWhileKeptWork(), (err) => err.message === PORTAL_WORK.TEXT.SYNC_OPEN, 'asked without a message: as a download');
-  // No answer from the background: what the page itself knows counts, and nothing else is refused
-  await assert.rejects(tab(() => { throw new Error('yok'); }, { hideRunning: true })._refuseWhileKeptWork(MSG.QUEUE_START), (err) => err.message === PORTAL_WORK.TEXT.HIDE);
-  await tab(() => { throw new Error('yok'); })._refuseWhileKeptWork(MSG.QUEUE_START);
-  await tab(() => ({ ok: false, error: 'Geçersiz sekme.', hide: true }))._refuseWhileKeptWork(MSG.QUEUE_START);
-  await tab(() => ({ ok: true, hide: false, syncOpen: false }))._refuseWhileKeptWork(MSG.START_BATCH);
-
-  // Its messages pass the check before any of them is acted on; a step of a hearings query under way goes on
-  const gate = main.indexOf('if (PORTAL_WORK.REFUSED.has(message.type) && !(message.type === MSG.HEARINGS_STEP && this._hearingsRunning())) {');
-  assert.ok(gate > 0 && gate < main.indexOf('switch (message.type) {', gate));
-  assert.ok(gate > main.indexOf('throw new Error(AGREEMENT_REQUIRED_MESSAGE);\n          }\n          if (this.watchRun && HEARING_BLOCKED'));
-  assert.match(main.slice(gate, gate + 300), /await this\._refuseWhileKeptWork\(message\.type\);/);
-  // What is begun on the portal page itself
-  assert.match(main, /if \(name === 'watch' \|\| name === 'download' \|\| name === 'onlyNew'\) await this\._refuseWhileKeptWork\(\);/);
-  assert.match(main, /if \(name === 'read' \|\| name === 'download'\) await this\._refuseWhileKeptWork\(\);/);
-  assert.match(main, /if \(name !== 'hide' && name !== 'unwatch'\) await this\._refuseWhileKeptWork\(\);/);
-  assert.match(main, /openCaseForSync\(\) \{\s*if \(this\._isRunActive\(\) \|\| this\.queueRun \|\| this\.queueWaiting \|\| this\.watchRun \|\| this\.hideRunning\) \{/);
-  // The background: the answer comes from the work's own record; neither work begins over the other
+  assert.equal(PORTAL_WORK.specOf(null), null);
+  // The background: hiding cases and opening a case for a sync are asked for before their record is written
   const sw = codeOf('background/service-worker.js');
-  assert.match(sw, /case MSG\.PORTAL_BUSY: \{\s*if \(typeof senderTabId !== 'number' \|\| !isSupportedPortalUrl\(senderTabUrl\)\) return \{ ok: false, error: 'Geçersiz sekme\.' \};\s*return \{ ok: true, hide: hideJobRunning\(await readHideJob\(\)\.catch\(\(\) => null\)\), syncOpen: await syncOpenRunning\(senderTabId\) \};/);
-  assert.match(sw, /MSG\.HIDE_JOB_STEP,\s*MSG\.PORTAL_BUSY,/);
-  const open = sw.slice(sw.indexOf('async function openCaseForSync('));
-  assert.ok(open.indexOf('if (hideJobRunning(await readHideJob().catch(() => null))) return { ok: false, error: PORTAL_WORK.TEXT.HIDE };') < open.indexOf('chrome.storage.session.set({ [SYNC_OPEN_KEY]'), 'refused before the way to the case is kept');
-  const start = sw.slice(sw.indexOf('async function startHideJob('));
-  const kept = start.indexOf('chrome.storage.session.set({ [HIDE_JOB_KEY]');
-  const busy = start.indexOf('if (await syncOpenRunning()) return { ok: false');
-  assert.ok(busy > 0 && busy < kept);
-  assert.match(sw, /rec\.state === 'opening' && Date\.now\(\) - Number\(rec\.at\) <= SYNC_OPEN_MS && \(tabId === null \|\| rec\.tabId === tabId\)/);
+  for (const [fn, begin] of [['async function startHideJob(', 'await beginHideJob('], ['async function openCaseForSync(', 'await beginSyncOpen(']]) {
+    const body = sw.slice(sw.indexOf(fn), sw.indexOf('\n}\n', sw.indexOf(fn)));
+    assert.ok(body.indexOf('await askTurn(') > 0 && body.indexOf('await askTurn(') < body.indexOf(begin), fn);
+    assert.match(body, /if \(turn\.queued\) return [^\n]*\{ ok: true, queued: turn\.queued \};/);
+    assert.ok(!body.includes('chrome.storage.session.set('), fn);
+  }
 });
 
 test('hiding: more cases than a work takes, or a row that cannot be told, begin no work — none is left out silently', () => {
@@ -11463,7 +11770,7 @@ test('hiding: more cases than a work takes, or a row that cannot be told, begin 
   const sw = codeOf('background/service-worker.js');
   assert.doesNotMatch(sw, /function cleanHideItems/);
   const start = sw.slice(sw.indexOf('async function startHideJob('));
-  const kept = start.indexOf('chrome.storage.session.set({ [HIDE_JOB_KEY]');
+  const kept = start.indexOf('await askTurn(');
   for (const check of ['if (over) return { ok: false, error: `Bir seferde en çok ${LIMITS.MAX_HIDE_ITEMS} dava dosyası', 'if (dropped) return { ok: false, error: `Seçilen dava dosyalarından ${dropped} tanesinin']) {
     const at = start.indexOf(check);
     assert.ok(at > 0 && at < kept, check);
@@ -11569,22 +11876,23 @@ test('records: one the background could not write is told once with the reason; 
 });
 
 test('review of 2.0.1: a hiding work cut off is closed, works begun on the portal page are refused, reasons are marked', async () => {
-  const { PORTAL_WORK, MSG, logNames } = constants;
+  const { MSG, logNames } = constants;
   const sw = readSrc('background/service-worker.js').replace(/\r\n/g, '\n');
   const main = codeOf('content/content-main.js');
 
   // --- Cases being hidden: when a step is not answered the record is closed, not left “running”
-  const Hide = tabMethods('    async _continueHideJob() {', '    /**\n     * The portal\'s question, after its button was pressed.', { MSG, bridge: { prepare: async () => {} }, setTimeout: () => 0 });
-  const running = (i) => ({ ok: true, job: { kind: 'hide', state: 'running', i, items: [{ no: '2023/1' }, { no: '2023/2' }] } });
+  const Hide = tabMethods('    async _continueHideJob(at = 0) {', '    /**\n     * The portal\'s question, after its button was pressed.', { MSG, bridge: { prepare: async () => {} }, setTimeout: () => 0 });
+  const running = (i) => ({ ok: true, job: { kind: 'hide', state: 'running', at: 10, i, items: [{ no: '2023/1' }, { no: '2023/2' }] } });
   const done = { ok: true, job: { kind: 'hide', state: 'done', i: 2, items: [] } };
   const hideTab = (answers, hideOne = async () => ({ outcome: 'done' })) => Object.assign(new Hide(), {
-    sent: [], logs: [], hideRunning: false, syncOpening: false, closedPort: 0,
+    sent: [], ats: [], logs: [], hideRunning: false, syncOpening: false, closedPort: 0,
     _watchBusy: () => false, _ensureBackgroundPort() {}, _closeBackgroundPortIfIdle() { this.closedPort += 1; }, _emitStateUpdate() {},
-    _withoutCaseName: (t) => t, _hideOne: hideOne,
+    _withoutCaseName: (t) => t, _hideOne: hideOne, async _sessionOver() { this.sent.push('oturum'); },
     _log(level, text) { this.logs.push(text); },
     async _sendBgMessage(type, payload) {
       assert.equal(type, MSG.HIDE_JOB_STEP);
       this.sent.push(payload.op);
+      this.ats.push(payload.at);
       const a = answers.shift();
       if (a instanceof Error) throw a;
       return a;
@@ -11594,11 +11902,13 @@ test('review of 2.0.1: a hiding work cut off is closed, works begun on the porta
   let t = hideTab([running(0), running(1), running(1), done]);
   assert.equal(await t._continueHideJob(), true);
   assert.deepEqual(t.sent, ['begin', 'item', 'begin', 'item']);
+  assert.deepEqual(t.ats, [0, 10, 10, 10], 'which work a step belongs to is told as soon as the page knows it');
   assert.deepEqual([t.hideRunning, t.closedPort, t.logs.length], [false, 1, 0]);
   // The answer to an item's result did not come: closed as cut off, and told
   t = hideTab([running(0), null, { ok: true }]);
   await t._continueHideJob();
   assert.deepEqual(t.sent, ['begin', 'item', 'fail']);
+  assert.deepEqual(t.ats, [0, 10, 10]);
   assert.equal(t.logs.length, 1);
   assert.match(t.logs[0], /^Dava dosyası gizleme: bir adım tamamlanamadığı için işlem yarıda kaldı\./);
   // The next step could not be asked for (the message failed); the work was another tab's by then: nothing told
@@ -11609,12 +11919,12 @@ test('review of 2.0.1: a hiding work cut off is closed, works begun on the porta
   // The session ended: told to the background once
   t = hideTab([running(0), { ok: true }], async () => { throw Object.assign(new Error('x'), { code: 'SESSION_EXPIRED' }); });
   await t._continueHideJob();
-  assert.deepEqual(t.sent, ['begin', 'fail']);
+  assert.deepEqual(t.sent, ['begin', 'oturum', 'fail'], 'the line stops before the work ends: the next one is not begun to find the same');
   assert.match(t.logs[0], /UYAP oturumu sona erdiği için işlem yarıda kaldı/);
   // …and when that could not be told, it is tried once more at the end
   t = hideTab([running(0), null, { ok: true }], async () => { throw Object.assign(new Error('x'), { code: 'SESSION_EXPIRED' }); });
   await t._continueHideJob();
-  assert.deepEqual(t.sent, ['begin', 'fail', 'fail']);
+  assert.deepEqual(t.sent, ['begin', 'oturum', 'fail', 'fail']);
   // An error on the way out of the loop: closed as well
   t = hideTab([running(0), { ok: true }], async () => { throw Object.assign(new Error('durdu'), { name: 'AbortError' }); });
   await assert.rejects(t._continueHideJob(), /durdu/);
@@ -11635,14 +11945,13 @@ test('review of 2.0.1: a hiding work cut off is closed, works begun on the porta
   assert.equal(await t._continueHideJob(), false);
   assert.deepEqual(t.sent, ['begin', 'fail']);
   assert.match(t.logs[0], /^Dava dosyası gizleme: bir adım tamamlanamadığı için işlem yarıda kaldı\./, 'this tab’s work closed at its first step: told');
-  // The pill's “Devam et” and the question about what fell due pass the same refusal
-  assert.match(main, /onResume: async \(\) => \{[\s\S]{0,200}?const refused = PORTAL_WORK\.refusal\(MSG\.RESUME_BATCH, await this\._keptWork\(\)\);\s*if \(refused\) \{\s*this\._log\('warn', refused, \{ general: true \}\);\s*return;/);
-  const Idle = tabMethods('    async _watchIdle() {', '    /**\n     * The time of day of the watch came while this tab is open:', { MSG, PORTAL_WORK, isAgreementAccepted: (r) => r === 'evet', readAgreementRecord: async () => 'evet' });
-  const idleOf = (busy, kept) => Object.assign(new Idle(), { _watchBusy: () => busy, _keptWork: async () => kept })._watchIdle();
-  assert.equal(await idleOf(false, { hide: false, syncOpen: false }), true);
-  assert.equal(await idleOf(true, { hide: false, syncOpen: false }), false);
-  assert.equal(await idleOf(false, { hide: true, syncOpen: false }), false, 'cases being hidden in another tab: the question is not spent');
-  assert.equal(await idleOf(false, { hide: false, syncOpen: true }), false);
+  // The pill's “Devam et” asks for its turn; what would begin by itself waits until the line is empty
+  assert.match(main, /onResume: async \(\) => \{[\s\S]{0,900}?this\._inTurn\(\{ type: MSG\.RESUME_BATCH \}, \(\) => this\.resumeBatch\(\)\)/);
+  const Idle = tabMethods('    async _watchIdle() {', '    /**\n     * The time of day of the watch came while this tab is open:', { MSG, isAgreementAccepted: (r) => r === 'evet', readAgreementRecord: async () => 'evet' });
+  const idleOf = (busy, line) => Object.assign(new Idle(), { _watchBusy: () => busy, _lineBusy: async () => line })._watchIdle();
+  assert.equal(await idleOf(false, false), true);
+  assert.equal(await idleOf(true, false), false);
+  assert.equal(await idleOf(false, true), false, 'a work goes on or waits in any tab: the question is not spent');
   assert.equal((main.match(/const idle = await this\._watchIdle\(\);/g) || []).length, 2);
 
   // --- The record follows a tab that Chrome gave a new id
@@ -11657,7 +11966,7 @@ test('review of 2.0.1: a hiding work cut off is closed, works begun on the porta
   assert.deepEqual(store.katip_gizleme_isi, { tabId: 70, kind: 'hide', state: 'running', i: 1 });
   store.katip_gizleme_isi.state = 'done';
   assert.deepEqual(await retab(70, 71), { ok: false }, 'a work that is over stays as it is');
-  assert.match(sw, /chrome\.tabs\.onReplaced\.addListener\(\(addedTabId, removedTabId\) => \{[\s\S]{0,400}?retabHideJob\(removedTabId, addedTabId\)\.catch/);
+  assert.match(sw, /chrome\.tabs\.onReplaced\.addListener\(\(addedTabId, removedTabId\) => \{[\s\S]{0,400}?retabHideJob\(removedTabId, addedTabId\)\.then\(\(r\) => \(r\.ok \? goOnHiding\(addedTabId\) : null\)\)\.catch/);
   // A record past its time limit holds nothing back, a restore neither
   const isRunning = new Function('HIDE_JOB_MS', `${sw.match(/const hideJobRunning = [^\n]+\n/)[0]}; return hideJobRunning;`)(30 * 60 * 1000);
   assert.equal(isRunning({ state: 'running', at: Date.now() - 60000 }), true);
@@ -11666,37 +11975,43 @@ test('review of 2.0.1: a hiding work cut off is closed, works begun on the porta
   assert.match(sw, /if \(hideJobRunning\(hide\)\) return 'Dava dosyası gizleme işi sürüyor\. Geri yükleme, iş bittikten sonra yapılabilir\.';/);
   assert.doesNotMatch(sw, /hide && hide\.state === 'running'\) return/);
 
-  // --- The check asked for on the portal page (Kâtip's own notice) is refused as a message is
-  const Ask = tabMethods('    async _askWatchCheck(due, listDue = false) {', '    /**\n     * Starts a check in this tab', { MSG, PORTAL_WORK, ns: { pageRefreshUi: { beforeLongRun: async () => true } } });
-  const asker = (kept, choice = 'go') => {
+  // --- The check asked for on the portal page (Kâtip's own notice) waits in the line as a message does
+  const Ask = tabMethods('    async _askWatchCheck(due, listDue = false) {', '    /**\n     * Starts a check in this tab', { MSG, ns: { pageRefreshUi: { beforeLongRun: async () => true } } });
+  const asker = (turn, choice = 'go') => {
     const a = Object.assign(new Ask(), {
-      shown: 0, started: 0, asked: 0, watchAsking: false,
+      shown: 0, started: 0, asked: [], watchAsking: false,
       _whenVisible: async () => {}, _watchBusy: () => false, _log() {}, _watchAction: async () => {}, _sendBgMessage: async () => null,
-      async _keptWork() { const k = kept[Math.min(this.asked, kept.length - 1)]; this.asked += 1; return k; },
-      async _refuseWhileKeptWork(type) { const text = PORTAL_WORK.refusal(type, await this._keptWork()); if (text) throw new Error(text); },
+      async _inTurn(message, run) { this.asked.push(message); return turn === 'wait' ? { queued: { id: 'n1', text: '' } } : { result: await run() }; },
       async startWatchCheck() { this.started += 1; }
     });
     a.watchNotice = { show: async () => { a.shown += 1; return choice; } };
+    a.told = [];
+    a._tellOnNotice = async (text) => { a.told.push(text); };
     return a;
   };
-  let a = asker([{ hide: true }]);
-  await assert.rejects(a._askWatchCheck(['h1']), (err) => err.message === PORTAL_WORK.TEXT.HIDE);
-  assert.deepEqual([a.shown, a.started, a.watchAsking], [1, 0, false], 'cases being hidden meanwhile: the question is shown (unseen, it would be spent), the check is refused');
-  a = asker([{ hide: true }], 'later');
+  let a = asker('wait');
   await a._askWatchCheck(['h1']);
-  assert.deepEqual([a.shown, a.started, a.asked], [1, 0, 0], 'left for later: nothing is asked of the background');
-  a = asker([{ hide: false, syncOpen: true }]);
-  await assert.rejects(a._askWatchCheck(['h1']), (err) => err.message === PORTAL_WORK.TEXT.SYNC_OPEN);
-  assert.doesNotMatch(main, /if \(PORTAL_WORK\.refusal\(MSG\.WATCH_CHECK, await this\._keptWork\(\)\)\) return;/);
-  a = asker([{ hide: false, syncOpen: false }]);
+  assert.deepEqual([a.shown, a.started, a.watchAsking, a.asked], [1, 0, false, [{ type: MSG.WATCH_CHECK, hs: ['h1'], list: false }]], 'a work begun meanwhile: the question is shown (unseen, it would be spent), the check waits');
+  a = asker('wait', 'later');
+  await a._askWatchCheck(['h1']);
+  assert.deepEqual([a.shown, a.started, a.asked], [1, 0, []], 'left for later: nothing is asked for');
+  a = asker('go');
   await a._askWatchCheck(['h1']);
   assert.deepEqual([a.shown, a.started], [1, 1]);
-  a = asker([{ hide: false, syncOpen: false }], 'later');
+  assert.deepEqual(a.told, [], 'begun: nothing more to say');
+  // It waits, or could not be begun: told where the question was, not only in the log
+  a = asker('wait');
+  a._inTurn = async () => ({ queued: { id: 'n1', text: 'Takip denetimi sıraya alındı: Dava dosyası gizleme bitince başlayacak.' } });
   await a._askWatchCheck(['h1']);
-  assert.deepEqual([a.shown, a.started], [1, 0]);
-  // “Kuyruğu sürdür” on the portal page
-  assert.match(main, /await this\._refuseWhileKeptWork\(MSG\.QUEUE_RESUME\)\.then\(\(\) => this\.resumeQueue\(\)\)\.catch\(\(err\) => this\._log\('error', `Dava kuyruğu sürdürülemedi: /);
-  assert.ok(PORTAL_WORK.REFUSED.has(MSG.QUEUE_RESUME) && PORTAL_WORK.REFUSED.has(MSG.WATCH_CHECK));
+  a._inTurn = async () => { throw new Error('Takip edilen dava yok.'); };
+  await a._askWatchCheck(['h1']);
+  assert.deepEqual(a.told, ['Takip denetimi sıraya alındı: Dava dosyası gizleme bitince başlayacak.', 'Denetim başlatılamadı: Takip edilen dava yok.']);
+  // A work of this tab began before the page was looked at: not shown, and given back unspent
+  a = asker('go');
+  a._watchBusy = () => true;
+  a._sendBgMessage = async (type, p) => { a.told.push([type, p]); };
+  await a._askWatchCheck(['h1']);
+  assert.deepEqual([a.shown, a.told], [0, [[MSG.WATCH_PORTAL, { unasked: true }]]]);
 
   // --- The connection to the background is not closed under a work that leans on it
   const Port = tabMethods('    _closeBackgroundPortIfIdle() {', '    /** @param {{ general?: boolean }} [opts] general', {});
@@ -11851,4 +12166,2757 @@ test('activity log: the keyring file of the folder keeps what it holds for chain
   assert.match(ui, /const keyless = all\.filter\(\(s\) => !wrapped\(s\)\);/);
   assert.match(ui, /Bu kesimlerin okuma anahtarı burada yok; hiçbir parola açmaz\./);
   assert.match(readSrc('activity/okuyucu-kalibi.html.txt'), /keylessNote: 'Anahtar, kesim Kâtip parolası belirlenmeden açıldıysa klasöre hiç yazılmaz;/);
+});
+
+// ---------------------------------------------------------------------------
+// The order of the works in the UYAP tabs, what is told, stopping (2.1.0)
+// ---------------------------------------------------------------------------
+
+const workLib = (() => {
+  require('../src/shared/case-queue.js');
+  return require('../src/shared/work-order.js');
+})();
+
+test('order of works: a work is followed through its own record; the turn stays with the one that has it', () => {
+  const cq = require('../src/shared/case-queue.js');
+  const h = (c) => c.repeat(64);
+  let q = cq.applyAction(null, { type: 'start', id: 'k1', tabId: 5, cases: [{ h: h('a'), q: 0 }, { h: h('b'), q: 0 }], queries: [{}] }, 1000);
+  const sync = (s, now) => workLib.applyAction(s, { type: 'sync', source: 'queue', job: workLib.fromQueue(q) }, now);
+  let s = sync(null, 1000);
+  assert.equal(s.jobs.length, 1);
+  const id = s.jobs[0].id;
+  assert.equal(s.turn, id);
+  // Another UYAP tab begins a work of its own: both are there, the turn does not move
+  const tab = (runStatus, extra = {}) => workLib.fromTab(9, { runStatus, caseHash: h('c'), progress: { total: 10, completed: 2, skipped: 1, failed: 1 }, work: {}, ...extra });
+  s = workLib.applyAction(s, { type: 'sync', source: 'tab:9', job: tab('RUNNING').job }, 1100);
+  assert.deepEqual(s.jobs.map((j) => j.kind), ['queue', 'download']);
+  assert.equal(s.turn, id);
+  assert.deepEqual(s.jobs[1].progress, { done: 4, total: 10, trouble: 1 });
+  assert.equal(workLib.applyAction(s, { type: 'sync', source: 'tab:9', job: tab('RUNNING').job }, 1200), null, 'the same state writes nothing');
+  // The queue is paused by the user: the turn goes to the other; nothing is told (the user did it)
+  q = cq.applyAction(q, { type: 'pause', reason: 'USER', text: '' }, 1300);
+  s = sync(s, 1300);
+  assert.equal(s.turn, s.jobs.find((j) => j.kind === 'download').id);
+  assert.deepEqual(s.notes, []);
+  // Gone on with and stopped: it stays (its cases can be gone on with) until its list is let go
+  q = cq.applyAction(q, { type: 'resume' }, 1400);
+  s = sync(s, 1400);
+  assert.equal(s.jobs[0].id, id, 'the same work, not a new one');
+  q = cq.applyAction(q, { type: 'stop' }, 1500);
+  s = sync(s, 1500);
+  assert.equal(s.jobs[0].state, 'stopped');
+  assert.deepEqual(workLib.view(s, 1500).stopped.map((j) => j.id), [id]);
+  s = workLib.applyAction(s, { type: 'sync', source: 'queue', job: null, outcome: 'drop' }, 1600);
+  assert.ok(!s.jobs.some((j) => j.kind === 'queue') && !s.done.some((j) => j.kind === 'queue'));
+  assert.equal(workLib.applyAction(s, { type: 'sync', source: 'queue', job: null, outcome: 'drop' }, 1700), null);
+});
+
+test('order of works: what a work ends with is told once, by counts only; a case’s name never gets in', () => {
+  const tab = (runStatus, progress) => workLib.fromTab(9, { runStatus, caseHash: 'c'.repeat(64), caseInfo: { title: '2023/1 - Örnek Mahkemesi' }, progress, work: {} });
+  const step = (s, t, now) => workLib.applyAction(s, { type: 'sync', source: 'tab:9', job: t.job }, now) || s;
+  let s = step(null, tab('RUNNING', { total: 3 }), 1);
+  s = step(s, tab('COMPLETED_WITH_ERRORS', { total: 3, completed: 2, failed: 1 }), 2);
+  assert.deepEqual(s.notes.map((n) => [n.tone, n.text]), [['warn', 'Dava indirme bitti: 3 evraktan 1 tanesi alınamadı.']]);
+  assert.equal(s.jobs.length, 0);
+  assert.equal(s.done[0].state, 'done');
+  // The tab goes on telling its last state: nothing new
+  assert.equal(workLib.applyAction(s, { type: 'sync', source: 'tab:9', job: tab('COMPLETED_WITH_ERRORS', { total: 3, completed: 2, failed: 1 }).job }, 3), null);
+  assert.ok(!JSON.stringify(s).includes('Örnek'));
+  // A line of a page that names a case is not kept; one that does not is
+  assert.equal(workLib.applyAction(s, { type: 'note', tone: 'ok', text: '2023/1 davasının indirme geçmişi sıfırlandı.' }, 4), null);
+  s = workLib.applyAction(s, { type: 'note', tone: 'ok', text: 'Yedek alındı: katip-yedek-20261224.tsnkatip.backup.' }, 5);
+  assert.equal(s.notes[0].text, 'Yedek alındı: katip-yedek-20261224.tsnkatip.backup.');
+  for (let i = 0; i < 40; i++) s = workLib.applyAction(s, { type: 'note', text: `n${i}` }, 10 + i);
+  assert.equal(s.notes.length, workLib.MAX_NOTES);
+  assert.equal(s.notes[0].text, 'n39');
+  assert.equal(workLib.applyAction(s, { type: 'dismiss', id: s.done[0].id }, 60).done.length, 0);
+  assert.equal(workLib.applyAction(s, { type: 'dismiss', id: 'yok' }, 60), null);
+});
+
+test('order of works: a download cut off by a page load goes on as the same work; a tab off the portal is told', () => {
+  const tab = (runStatus) => workLib.fromTab(9, { runStatus, caseHash: 'c'.repeat(64), progress: { total: 3 }, work: {} });
+  const step = (s, t, now) => workLib.applyAction(s, { type: 'sync', source: 'tab:9', job: t.job, stopped: t.stopped }, now);
+  let s = step(null, tab('RUNNING'), 1000);
+  const id = s.jobs[0].id;
+  s = step(s, tab('IDLE'), 2000);
+  assert.equal(s.done[0].cut, true);
+  assert.deepEqual(s.notes, [], 'the page may only have been refreshed: nothing is told yet');
+  const again = step(s, tab('RUNNING'), 3000);
+  assert.deepEqual([again.jobs[0].id, again.jobs[0].startedAt, again.done.length], [id, 1000, 0]);
+  assert.notEqual(step(s, tab('RUNNING'), 2000 + 16 * 60000).jobs[0].id, id, 'much later it is another work');
+  // The tab went to another site
+  const left = workLib.applyAction(again, { type: 'left', tabId: 9 }, 4000);
+  assert.equal(left.jobs.length, 0);
+  assert.match(left.notes[0].text, /yarıda kaldı: UYAP sekmesi portaldan ayrıldı/);
+  assert.equal(workLib.applyAction(again, { type: 'left', tabId: 8 }, 4000), null, 'another tab');
+  // Chrome gave the tab a new id: the work follows it
+  const moved = workLib.applyAction(again, { type: 'retab', from: 9, to: 90 }, 4000);
+  assert.deepEqual([moved.jobs[0].tabId, moved.jobs[0].source], [90, 'tab:90']);
+  // A hearings query whose page went away without a word: its lease ends it
+  const hs = workLib.applyAction(null, { type: 'sync', source: 'tab:9', job: workLib.fromTab(9, { runStatus: 'IDLE', work: { hearingsUntil: 5000 } }).job }, 1000);
+  assert.equal(workLib.view(hs, 4000).active.length, 1);
+  assert.equal(workLib.view(hs, 6000).active.length, 0);
+});
+
+test('order of works: the portal’s question is told while it waits, and is over when it is answered', () => {
+  const job = { tabId: 3, kind: 'hide', items: [{ no: '2023/1', court: 'Örnek' }, { no: '2023/2', court: 'Örnek' }], i: 0, results: [], state: 'running', consent: 'pending', question: 'Onaylıyor musunuz?', consentUntil: 301000, at: 1000, updatedAt: 1000 };
+  const sync = (s, j, now) => workLib.applyAction(s, { type: 'sync', source: 'hide', job: workLib.fromHide(j) }, now);
+  let s = sync(null, { ...job, question: '' }, 1000);
+  assert.equal(s.jobs[0].state, 'running');
+  s = sync(s, job, 2000);
+  assert.deepEqual([s.jobs[0].state, s.notes[0].until, Boolean(s.notes[0].over)], ['user', 301000, false]);
+  assert.equal(workLib.stateOf(s.jobs[0], 49000).label, 'Onayınız bekleniyor · 4:12');
+  assert.ok(!JSON.stringify(s).includes('2023/1') && !JSON.stringify(s).includes('Onaylıyor'));
+  s = sync(s, { ...job, consent: 'yes' }, 3000);
+  assert.equal(s.notes[0].over, true);
+  assert.equal(workLib.whyText(workLib.applyAction(sync(null, job, 2000), { type: 'sync', source: 'hide', job: null }, 3000).done[0], 3000), '', 'an ended work asks for nothing');
+  // Cancelled: said so until the step under way ends, then stopped (not “done”)
+  s = sync(s, { ...job, consent: 'no', cancel: true }, 4000);
+  assert.equal(workLib.stateOf(s.jobs[0], 4000).label, 'İptal ediliyor');
+  s = sync(s, { ...job, state: 'done', i: 2, cancel: true, results: [{ outcome: 'done' }, { outcome: 'cancelled' }] }, 5000);
+  assert.equal(s.done[0].state, 'stopped');
+});
+
+test('order of works: the questions before stopping count what is done; a count of pages is stopped without one', () => {
+  const q = workLib.stopQuestion({ kind: 'queue', state: 'running', progress: { done: 3, total: 5 } });
+  assert.equal(q.title, 'Kuyruk durdurulsun mu?');
+  assert.match(q.text, /^5 davadan 3 tanesi tamamlandı\..*sürdürülebilir\.$/);
+  assert.match(q.note, /Duraklat/);
+  assert.equal(workLib.stopQuestion({ kind: 'queue', state: 'paused', progress: { done: 3, total: 5 } }).note, '', 'paused already');
+  assert.equal(workLib.stopQuestion({ kind: 'scan', progress: {} }), null);
+  assert.equal(workLib.stopQuestion({ kind: 'hide', progress: { done: 1, total: 2 } }).yes, 'İptal et');
+  assert.equal(workLib.progressText({ kind: 'queue', progress: { done: 3, total: 5 }, docs: { done: 212, total: 905 } }), '3 / 5 dava · 212 / 905 evrak');
+  assert.equal(workLib.progressText({ kind: 'list', progress: { lists: 4, listTotal: 9, done: 0, total: 0 } }), '4 / 9 yargı türü');
+  assert.equal(workLib.percent({ kind: 'queue', progress: { done: 1, total: 4 }, docs: { done: 5, total: 10 } }), 38);
+  assert.equal(workLib.percent({ kind: 'hearings', progress: {} }), null);
+});
+
+test('queue: its tab leaves the portal — a running queue pauses with the reason, any other stays as it is', () => {
+  const cq = require('../src/shared/case-queue.js');
+  const q = cq.applyAction(null, { type: 'start', id: 'k', tabId: 5, cases: [{ h: 'a', q: 0 }], queries: [{}] }, 1);
+  assert.equal(cq.applyAction(q, { type: 'tabLeft', tabId: 6 }, 2), null);
+  const left = cq.applyAction(q, { type: 'tabLeft', tabId: 5 }, 2);
+  assert.deepEqual([left.state, left.pauseReason, left.tabId], ['paused', cq.PAUSE.LEFT, 5], 'the tab may come back: it is still the queue’s');
+  const session = cq.applyAction(q, { type: 'pause', reason: cq.PAUSE.SESSION, text: 'x' }, 2);
+  assert.equal(cq.applyAction(session, { type: 'tabLeft', tabId: 5 }, 3), null, 'the reason of an earlier pause stays');
+});
+
+test('hiding work: cancelled, what is done stays done and the rest is not touched, whatever step was under way', async () => {
+  const sw = codeOf('background/service-worker.js');
+  const src = sw.slice(sw.indexOf('function cancelRest(rec) {'), sw.indexOf('function retabHideJob('));
+  const make = (rec) => {
+    const store = { job: rec };
+    const after = [];
+    const api = new Function('chrome', 'readHideJob', 'HIDE_JOB_KEY', 'hideJobRunning', 'HIDE_JOB_TRIES', 'consentTime', 'watchLog', 'afterHideItem', 'declineRest', 'consentExpired', 'expireConsent', 'MSG',
+      `let hideChain = Promise.resolve(); ${src}; return { cancelHideJob, hideJobStep };`)(
+      { storage: { session: { set: async (o) => { store.job = o.job; } } }, tabs: { sendMessage: async () => ({ ok: true }) } }, async () => store.job, 'job', (j) => Boolean(j && j.state === 'running'), 4, async () => 300000, () => {},
+      async (_r, item) => { after.push(item.no); }, () => { throw new Error('not a refusal of the user'); }, () => false, null, {});
+    return { store, after, ...api };
+  };
+  const rec = { tabId: 3, kind: 'hide', items: [{ no: '1' }, { no: '2' }, { no: '3' }], i: 0, tries: 1, results: [], state: 'running', consent: 'yes', question: 'q', at: 10 };
+  // While the first case is being hidden: it ends as it ends, the others are left
+  let w = make({ ...rec });
+  assert.equal((await w.cancelHideJob(11)).ok, false, 'another work than the one shown');
+  assert.equal((await w.cancelHideJob(10)).ok, true);
+  assert.equal((await w.hideJobStep('consent', 3)).consent, 'no', 'a question open now is turned down');
+  await w.hideJobStep('item', 3, { outcome: 'done' });
+  assert.deepEqual([w.store.job.state, w.store.job.results.map((r) => r.outcome)], ['done', ['done', 'cancelled', 'cancelled']]);
+  assert.deepEqual(w.after, ['1']);
+  // “Onayla” was pressed before, and how the case ended is not certain: that is told, not “cancelled”
+  w = make({ ...rec });
+  await w.cancelHideJob();
+  await w.hideJobStep('item', 3, { outcome: 'notdone' });
+  assert.deepEqual(w.store.job.results.map((r) => r.outcome), ['notdone', 'cancelled', 'cancelled']);
+  // Its question was turned down because of it: told as cancelled, not as refused
+  w = make({ ...rec });
+  await w.cancelHideJob();
+  await w.hideJobStep('item', 3, { outcome: 'declined' });
+  assert.deepEqual(w.store.job.results.map((r) => r.outcome), ['cancelled', 'cancelled', 'cancelled']);
+  // The page was loaded anew meanwhile
+  w = make({ ...rec, i: 1, results: [{ no: '1', outcome: 'done' }] });
+  await w.cancelHideJob();
+  assert.equal((await w.hideJobStep('begin', 3)).job.state, 'done');
+  assert.deepEqual(w.store.job.results.map((r) => r.outcome), ['done', 'cancelled', 'cancelled']);
+  assert.equal((await w.cancelHideJob()).ok, false, 'nothing left to cancel');
+  // The background ended the work (10) and began another (20) in the same tab: a late step of the first one
+  // does nothing to it. The page answers the portal's question “İptal” then.
+  for (const [op, data] of [['item', { outcome: 'done' }], ['fail', { error: 'x' }], ['begin', {}], ['asked', { text: 'eski soru' }], ['consent', {}]]) {
+    const next = { ...rec, at: 20, question: '', consent: 'pending' };
+    w = make({ ...next });
+    assert.deepEqual(await w.hideJobStep(op, 3, data, 10), { ok: false }, op);
+    assert.deepEqual(w.store.job, next, op);
+    assert.deepEqual(w.after, [], op);
+  }
+  // Its own steps are taken, and so is the first one of a page loaded again, which does not know the work yet
+  w = make({ ...rec, at: 20 });
+  assert.equal((await w.hideJobStep('begin', 3, {})).job.at, 20);
+  assert.equal((await w.hideJobStep('item', 3, { outcome: 'done' }, 20)).job.i, 1);
+});
+
+test('what is told: a success goes by itself, later when long, at most 15 s; a warning or an error stays', () => {
+  const { lifeOf } = require('../src/ui/notify.js');
+  assert.equal(lifeOf('ok', 'Kaydedildi.'), 6000);
+  assert.ok(lifeOf('info', 'x'.repeat(120)) > 6000);
+  assert.equal(lifeOf('ok', 'x'.repeat(5000)), 15000);
+  assert.equal(lifeOf('warn', 'x'), 0);
+  assert.equal(lifeOf('error', 'x'), 0);
+});
+
+test('update check: a release that changes the extension’s identity is told, also when it was passed over', () => {
+  const U = require('../src/shared/update-check.js');
+  const list = [
+    { tag_name: 'v2.3.0', name: 'Kâtip 2.3.0' },
+    { tag_name: 'v2.2.0', name: 'Kâtip 2.2.0 [Yeni Kimlik]' },
+    { tag_name: 'v2.1.0', name: 'Kâtip 2.1.0' },
+    { tag_name: 'v3.0.0', name: '3.0 [yeni kimlik]', prerelease: true }
+  ];
+  const state = { latest: U.latestRelease(list), newIds: U.newIdVersions(list) };
+  assert.deepEqual(state.newIds, ['2.2.0'], 'no pre-release');
+  assert.equal(U.newerThan(state, '2.1.0').newId, true, '2.2.0 passed over on the way to 2.3.0');
+  assert.equal(U.newerThan(state, '2.2.0').newId, false, 'the change is behind');
+  assert.equal(U.newerThan({ latest: state.latest }, '2.1.0').newId, false, 'a state kept by an earlier version');
+  assert.equal(U.isFirstUse({}), true);
+  assert.equal(U.isFirstUse({ katip_sozlesme_onayi: { version: '2.1' } }), false);
+  assert.equal(U.isFirstUse({ uyap_dl_completed_hashes_v1: {} }), false);
+  assert.equal(U.isFirstUse(null), false, 'not known: nothing is claimed');
+  // The backup is taken after the work under way has ended (it writes records until then)
+  delete globalThis.UyapDownloader.UPDATE_STEPS;
+  require('../src/ui/update-ui.js');
+  const steps = globalThis.UyapDownloader.UPDATE_STEPS;
+  assert.ok(steps.findIndex((t) => /Süren iş/.test(t)) < steps.findIndex((t) => /^Yedek alınır/.test(t)));
+  assert.equal(globalThis.UyapDownloader.updateWorkText([]), '');
+});
+
+test('order of works: a record left behind begins nothing; a query goes on over a page load; a closed tab ends the check', () => {
+  const run = { id: 'w', tabId: 3, hs: ['a', 'b'], done: ['a'], startedAt: 1000, updatedAt: 1000 };
+  const watch = (s, r, now) => workLib.applyAction(s, { type: 'sync', source: 'watch', job: workLib.fromWatch(r) }, now);
+  // The worker starts again and again long after the check stopped moving: no line is added
+  let s = watch(null, run, 2000);
+  s = workLib.applyAction(s, { type: 'expire' }, 1000 + 11 * 60000);
+  assert.equal(s.done.length, 1);
+  assert.equal(watch(s, run, 1000 + 12 * 60000), null);
+  assert.equal(workLib.applyAction(s, { type: 'dismiss', id: watch(null, run, 2000).jobs[0].id }, 1000 + 12 * 60000).done.length, 0, 'closed under the name the page knows it by');
+  assert.match(codeOf('background/service-worker.js'), /case MSG\.WORK_DISMISS: \{[\s\S]{0,160}?await updateWork\(\{ type: 'expire' \}\);\s*return \{ ok: await updateWork\(\{ type: 'dismiss'/);
+  // Off the portal it stays paused until its own record moves
+  s = workLib.applyAction(watch(null, run, 2000), { type: 'left', tabId: 3 }, 3000);
+  assert.deepEqual([s.jobs[0].state, s.jobs[0].reason], ['paused', 'left']);
+  assert.equal(watch(s, run, 4000), null, 'the worker started again: nothing has moved');
+  assert.equal(watch(s, { ...run, updatedAt: 5000 }, 5000).jobs[0].state, 'running');
+  s = workLib.applyAction(watch(null, run, 2000), { type: 'left', tabId: 3, closed: true }, 3000);
+  assert.equal(s.jobs.length, 0);
+  assert.equal(s.notes[0].text, 'Takip denetimi yarıda kaldı: UYAP sekmesi kapandı.');
+  // A hearings query: a page just loaded says “free” in the middle of it; its lease is renewed by each step
+  const tab = (work) => ({ type: 'sync', source: 'tab:9', ...workLib.fromTab(9, { runStatus: 'IDLE', work }) });
+  s = workLib.applyAction(null, tab({ hearingsUntil: 5000 }), 1000);
+  assert.equal(workLib.applyAction(s, tab({}), 2000), null);
+  s = workLib.applyAction(s, tab({ hearingsUntil: 9000 }), 4000);
+  assert.equal(workLib.view(s, 6000).active.length, 1);
+  assert.equal(workLib.applyAction(s, tab({ hearingsEnded: true, hearingsStopped: true }), 6000).done[0].state, 'stopped');
+  // The name of a case's folder is no less a name than its title; a work's own error is cleaned as it is kept
+  assert.equal(workLib.keptText('“2024-999 Deniz İhtisas” klasörüne yazma izni yok.'), '');
+  s = workLib.applyAction(null, { type: 'sync', source: 'hide', job: workLib.fromHide({ kind: 'hide', items: [{}], i: 0, state: 'running', at: 1, updatedAt: 1 }) }, 2);
+  s = workLib.applyAction(s, { type: 'sync', source: 'hide', job: workLib.fromHide({ kind: 'hide', items: [{}], i: 0, state: 'failed', error: '2024/999 açılamadı', at: 1, updatedAt: 1 }) }, 3);
+  assert.equal(s.done[0].state, 'failed');
+  assert.ok(!JSON.stringify(s).includes('2024/999'));
+});
+
+test('the UYAP tab: on its way within the portal nothing happens; on another site the hiding ends and the queue pauses', async () => {
+  const sw = codeOf('background/service-worker.js');
+  const src = sw.slice(sw.indexOf('const isPortalAddress ='), sw.indexOf('chrome.tabs.onUpdated.addListener((tabId, info, tab) => {'));
+  assert.ok(src.length > 300);
+  const at = async (tab) => {
+    const did = [];
+    const fn = new Function('chrome', 'LEFT_CHECK_MS', 'isSupportedPortalUrl', 'readHideJob', 'hideJobStep', 'updateQueue', 'appendLog', 'updateWork', 'updateWatch', 'leanRecordOf', 'syncOpenStep', `${src}; return tabLeftPortal;`)(
+      { tabs: { get: async () => { if (!tab) throw new Error('no tab'); return tab; } } }, 0, (u) => u.startsWith('https://vatandas.uyap.gov.tr/'),
+      async () => ({ state: 'running', tabId: 5 }), async (op, id) => { did.push(`hide ${op} ${id}`); },
+      async (a) => { did.push(`queue ${a.type} ${a.tabId}`); return { ok: true, queue: { pauseText: 'x' } }; }, async () => {}, async (a) => { did.push(`work ${a.type}`); }, async () => ({ ok: false }), async (id) => { did.push(`lean ${id}`); },
+      async (op, id) => { did.push(`sync ${op} ${id}`); });
+    await fn(5);
+    return did;
+  };
+  assert.deepEqual(await at({ url: 'https://vatandas.uyap.gov.tr/main', status: 'complete' }), []);
+  assert.deepEqual(await at({ url: undefined, pendingUrl: 'https://vatandas.uyap.gov.tr/main', status: 'loading' }), []);
+  assert.deepEqual(await at(null), [], 'closed: told by its own event');
+  // The address of a site without permission is not given
+  assert.deepEqual(await at({ url: undefined, status: 'complete' }), ['hide fail 5', 'sync fail 5', 'queue tabLeft 5', 'lean 5', 'work left']);
+});
+
+test('the works on a page: what was told before the page was open is not told again, however late the first answer', () => {
+  const ui = codeOf('ui/work-ui.js');
+  const src = ui.slice(ui.indexOf('let told = -1;'), ui.indexOf('function start() {'));
+  const shown = [];
+  const make = () => new Function('ns', 'wo', 'doc', 'KIND', `let ready = false; let info = { work: wo.empty() }; const showQuestion = null; const tellError = null; ${src}; return { tellNotes, set: (work) => { ready = true; info = { work }; } };`)(
+    { notify: { show: (n) => shown.push(n.text), close() {} } }, workLib, { body: { dataset: {} } }, workLib.KIND);
+  let s = workLib.applyAction(null, { type: 'result', tone: 'warn', text: 'eski' }, 1);
+  const page = make();
+  page.tellNotes(); // the timer, before the worker has answered
+  page.set(s);
+  page.tellNotes();
+  assert.deepEqual(shown, []);
+  s = workLib.applyAction(s, { type: 'result', tone: 'warn', text: 'yeni' }, 2);
+  page.set(s);
+  page.tellNotes();
+  page.tellNotes();
+  assert.deepEqual(shown, ['yeni'], 'once');
+});
+
+test('the works on a page: what tells how things are is closed once they are not so; what happened stays', () => {
+  const ui = codeOf('ui/work-ui.js');
+  const src = ui.slice(ui.indexOf('let told = -1;'), ui.indexOf('function start() {'));
+  const open = new Map();
+  const newPage = () => new Function('ns', 'wo', 'doc', 'KIND', `let ready = true; let info = { work: wo.empty() }; const showQuestion = null; const tellError = null; ${src}; return { tell: (work) => { info = { work }; tellNotes(); } };`)(
+    { notify: { show: (n) => open.set(n.key, n.text), close: (k) => open.delete(k) } }, workLib, { body: { dataset: {} } }, workLib.KIND);
+  let page = newPage();
+  const says = (runStatus, pauseReason, at, s) => { const x = tabSays(runStatus); return act(s, { ...x, job: { ...x.job, reason: pauseReason } }, at); };
+  const texts = () => [...open.values()];
+  let s = says('RUNNING', '', 1, null);
+  page.tell(s);
+  // Paused as the session ended: the reason is told, on the card of the work as well
+  s = says('PAUSED', 'SESSION_EXPIRED', 2, s);
+  page.tell(s);
+  assert.deepEqual(texts(), ['Dava indirme duraklatıldı. UYAP oturumu sona erdi; portala yeniden giriş yapıldıktan sonra iş sürdürülebilir.']);
+  assert.match(workLib.whyText(s.jobs[0], 3, s), /^UYAP oturumu sona erdi; /);
+  s = says('RUNNING', '', 4, s);
+  page.tell(s);
+  assert.deepEqual(texts(), [], 'it goes on');
+  // Its end takes the place of a pause and is not closed with it
+  s = says('PAUSED', 'ERROR_STREAK', 5, s);
+  page.tell(s);
+  assert.equal(texts().length, 1);
+  const end = tabSays('COMPLETED_WITH_ERRORS');
+  s = act(s, { ...end, job: { ...end.job, progress: { done: 3, total: 4, trouble: 1 } } }, 6);
+  page.tell(s);
+  page.tell(s);
+  assert.deepEqual(texts(), ['Dava indirme bitti: 4 evraktan 1 tanesi alınamadı.']);
+  // Paused and gone on with between two looks of the page: nothing is shown of it
+  s = says('PAUSED', 'SESSION_EXPIRED', 7, act(null, tabSays('RUNNING'), 6));
+  page = newPage();
+  open.clear();
+  page.tell(act(null, tabSays('RUNNING'), 6));
+  page.tell(says('RUNNING', '', 8, s));
+  assert.deepEqual(texts(), []);
+  // The line that stopped: closed when it goes on
+  open.clear();
+  page = newPage();
+  s = workLib.ask(syncQueue(null, lineQueue(), 1000), HIDE_REQ, 1100).state;
+  s = act(s, { type: 'load', tabId: 5, between: true }, 1200);
+  page.tell(s);
+  s = act(s, { type: 'session', tabId: 5 }, 1300);
+  page.tell(s);
+  assert.equal(texts().filter((t) => /iş sırası durdu/.test(t)).length, 1, JSON.stringify(s.notes));
+  s = act(act(s, { type: 'login', tabId: 5 }, 1350) || s, { type: 'release' }, 1400);
+  assert.ok(!s.jobs.some(workLib.isHeldBack));
+  page.tell(s);
+  assert.deepEqual(texts().filter((t) => /iş sırası durdu/.test(t)), []);
+});
+
+test('a paused download that gave its page away and comes back paused: what is told of its pause stays', () => {
+  const paused = (runStatus) => { const x = tabSays(runStatus); return { ...x, job: { ...x.job, reason: runStatus === 'PAUSED' ? 'ERROR_STREAK' : '' } }; };
+  let s = act(act(null, tabSays('RUNNING'), 1000), paused('PAUSED'), 1100);
+  s = workLib.ask(s, LIST_REQ, 1200).state;
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 1300);
+  const list = s.jobs.find((j) => j.kind === 'list');
+  s = act(s, { type: 'end', id: list.id }, 1400);
+  const back = s.jobs.find((j) => j.kind === 'download');
+  assert.equal(back.restoring, true, JSON.stringify(s.jobs));
+  const note = s.notes.find((n) => n.jobId === back.id);
+  assert.deepEqual([note.stands, Boolean(note.over)], [true, false]);
+});
+
+test('a paused download whose tab left the portal: that is told until it comes back, paused or not', () => {
+  let s = act(act(null, tabSays('RUNNING'), 1000), tabSays('PAUSED'), 1100);
+  s = workLib.ask(s, LIST_REQ, 1200).state;
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 1300);
+  s = act(s, { type: 'left', tabId: 9 }, 1400);
+  const off = () => s.notes.find((n) => /portalda değil/.test(n.text));
+  assert.ok(off() && !off().over, JSON.stringify(s.notes));
+  s = act(s, { type: 'login', tabId: 9 }, 1500);
+  s = act(s, { type: 'release' }, 1600);
+  const list = s.jobs.find((j) => j.kind === 'list');
+  if (list) s = act(s, { type: 'end', id: list.id }, 1700);
+  assert.ok(s.jobs.some((j) => j.kind === 'download' && (j.restoring || j.state === 'paused')), JSON.stringify(s.jobs));
+  assert.ok(!off() || off().over, JSON.stringify(s.notes));
+});
+
+test('the UYAP tab: not logged in while a run is paused in it as its session ended, whatever menu the page still shows', () => {
+  const { RUN_STATUS } = constants;
+  const main = codeOf('content/content-main.js');
+  const line = main.match(/\n\s+loggedIn: ([^\n]+),\n/)[1];
+  const loggedIn = (tab, { ended = false, menu = true } = {}) => new Function('pageState', 'portalQuery', 'RUN_STATUS', `return (${line});`).call(
+    tab, { isSessionEndedPage: () => ended }, { isMenuShown: () => menu }, RUN_STATUS);
+  const P = RUN_STATUS.PAUSED;
+  assert.equal(loggedIn({ sessionOverHere: true, runStatus: P, pauseReason: 'SESSION_EXPIRED' }), false);
+  // It came back paused to a page loaded after the login: the reason stays, the page is logged in
+  assert.equal(loggedIn({ sessionOverHere: false, runStatus: P, pauseReason: 'SESSION_EXPIRED' }), true);
+  // Stopped, and a later run paused by the user in the same page
+  assert.equal(loggedIn({ sessionOverHere: true, runStatus: P, pauseReason: 'USER' }), true);
+  assert.equal(loggedIn({ sessionOverHere: true, runStatus: RUN_STATUS.STOPPED, pauseReason: '' }), true);
+  assert.equal(loggedIn({ runStatus: RUN_STATUS.IDLE }, { ended: true }), false);
+  assert.equal(loggedIn({ runStatus: RUN_STATUS.IDLE }, { menu: false }), false);
+  // Where it is found out, and where the run goes on after the login
+  assert.match(main, /'SESSION_EXPIRED'\n\s+\);\n\s+this\.sessionOverHere = true;/);
+  assert.match(main, /resumeBatch\(\{ skipFailing = false \} = \{\}\) \{[\s\S]{0,500}?this\.sessionOverHere = false;/);
+});
+
+test('a hiding the user did not agree to is not told as done', () => {
+  const at = Date.now();
+  const rec = (outcomes) => ({ kind: 'hide', tabId: 5, at, updatedAt: at, state: 'done', items: outcomes.map(() => ({ no: '1' })), i: outcomes.length, consent: 'no', results: outcomes.map((outcome) => ({ outcome })) });
+  const endOf = (outcomes) => {
+    let s = act(null, { type: 'sync', source: 'hide', job: workLib.fromHide({ ...rec(outcomes), state: 'running', i: 0, results: [], consent: 'pending' }) }, at);
+    s = act(s, { type: 'sync', source: 'hide', job: workLib.fromHide(rec(outcomes)) }, at + 1);
+    return [workLib.stateOf(s.done[0], at + 2), workLib.progressText(s.done[0]), s.notes[0].text];
+  };
+  assert.deepEqual(endOf(['declined']), [{ label: 'İşlem yapılmadı', tone: 'neutral' }, '0 / 1 dava dosyasında işlem yapıldı', 'Dava dosyası gizleme: hiçbir dava dosyasında işlem yapılmadı.']);
+  assert.deepEqual(endOf(['done', 'notdone']), [{ label: 'Bitti', tone: 'warn' }, '1 / 2 dava dosyasında işlem yapıldı', 'Dava dosyası gizleme bitti: 2 dava dosyasından 1 tanesinde işlem yapıldı.']);
+  assert.deepEqual(endOf(['done']), [{ label: 'Bitti', tone: 'ok' }, '1 / 1 dava dosyasında işlem yapıldı', 'Dava dosyası gizleme bitti: 1 dava dosyası.']);
+});
+
+test('the settings page reads the download place as it opens, not only when it is come back to', () => {
+  const page = codeOf('settings/settings.js');
+  const at = page.indexOf('settingsForm.ready.then(refreshLock);');
+  assert.match(page.slice(at, at + 260), /\n  settingsForm\.refreshLocation\(\);/);
+  assert.doesNotMatch(codeOf('ui/settings-form.js'), /class="location-text">Chrome indirme klasörü</, 'no place is named before it is read');
+});
+
+// ---------- The line of the works (2.1.0) ----------
+
+const HX = (c) => c.repeat(64);
+const lineQueue = (over = {}) => {
+  const cq = require('../src/shared/case-queue.js');
+  const q = cq.applyAction(null, { type: 'start', id: 'k1', tabId: 5, cases: [{ h: HX('a'), q: 0 }, { h: HX('b'), q: 0 }, { h: HX('c'), q: 0 }], queries: [{}] }, 1000);
+  return { ...q, ...over };
+};
+const syncQueue = (s, q, now) => workLib.applyAction(s, { type: 'sync', source: 'queue', job: workLib.fromQueue(q) }, now) || s;
+const jobIn = (s, kind) => s.jobs.find((j) => j.kind === kind);
+const HEARINGS_REQ = { kind: 'hearings', short: true, page: true, key: 'hearings', tabId: 5, id: 'bilet-1' };
+const HIDE_REQ = { kind: 'hide', short: true, key: 'hide:1', tabId: 5 };
+
+test('the line: a short work waits for the case under way, the queue gives way between two cases and goes on by itself', () => {
+  let s = syncQueue(null, lineQueue(), 1000);
+  const a = workLib.ask(s, HEARINGS_REQ, 2000);
+  assert.deepEqual(a.answer, { queued: { id: 'bilet-1', text: 'Duruşma sorgusu sıraya alındı: Birden çok dava, süren dava bitince ara verecek.' } });
+  s = workLib.ask(a.state, HIDE_REQ, 2100).state;
+  assert.equal(jobIn(s, 'queue').state, 'running');
+  // A page load in the middle of a case is not a place to give way
+  s = workLib.applyAction(s, { type: 'load', tabId: 5, between: false }, 3000);
+  assert.deepEqual([jobIn(s, 'queue').state, workLib.turnOf(s, 5, false).run], ['running', 'queue']);
+  s = workLib.applyAction(s, { type: 'load', tabId: 5, between: true }, 4000);
+  assert.deepEqual([jobIn(s, 'queue').state, s.turn, jobIn(s, 'hearings').ready], ['yielded', 'bilet-1', true]);
+  assert.equal(workLib.turnOf(s, 5, false).run, '', 'the query is led by its page: the UYAP page begins nothing');
+  assert.equal(workLib.whyText(jobIn(s, 'queue'), 4000, s), 'Duruşma sorgusu bittikten sonra kendiliğinden sürecek.');
+  // The queue's own record says “running” all along: it stays one that gave way
+  assert.equal(jobIn(syncQueue(s, lineQueue({ updatedAt: 4100 }), 4100), 'queue').state, 'yielded');
+  // The page sends its step again under its mark, as often as it needs (the menu loads the portal's page)
+  const again = workLib.ask(s, HEARINGS_REQ, 4200);
+  assert.deepEqual(again.answer, { go: 'bilet-1' });
+  s = again.state;
+  assert.deepEqual(workLib.ask(s, HEARINGS_REQ, 4300).answer, { go: 'bilet-1' });
+  const tab = (work) => ({ type: 'sync', source: 'tab:5', ...workLib.fromTab(5, { runStatus: 'IDLE', work }) });
+  s = workLib.applyAction(s, tab({ hearingsUntil: 200000 }), 4400);
+  assert.deepEqual([jobIn(s, 'hearings').id, s.turn], ['bilet-1', 'bilet-1'], 'the same work, now told by the tab');
+  // Every short work that waits has its turn in the one break, in the order asked for
+  s = workLib.applyAction(s, tab({ hearingsEnded: true }), 5000);
+  assert.deepEqual([jobIn(s, 'queue').state, jobIn(s, 'hide').call, s.turn], ['yielded', 'due', jobIn(s, 'hide').id]);
+  s = workLib.applyAction(s, { type: 'sync', source: 'hide', job: workLib.fromHide({ kind: 'hide', items: [{}], i: 0, state: 'running', at: 5100, updatedAt: 5100, tabId: 5 }) }, 5100);
+  assert.equal(s.jobs.filter((j) => j.kind === 'hide').length, 1);
+  s = workLib.applyAction(s, { type: 'sync', source: 'hide', job: workLib.fromHide({ kind: 'hide', items: [{}], results: [{ outcome: 'done' }], i: 1, state: 'done', at: 5100, updatedAt: 5200, tabId: 5 }) }, 5200);
+  const q = jobIn(s, 'queue');
+  assert.deepEqual([q.state, q.call, s.turn], ['running', 'due', q.id], 'the turn goes back; the background loads its page');
+  s = workLib.applyAction(s, { type: 'called', id: q.id, tabId: 5 }, 5300);
+  s = workLib.applyAction(s, { type: 'load', tabId: 5, between: true }, 5400);
+  assert.deepEqual([workLib.turnOf(s, 5, false).run, jobIn(s, 'queue').starting], ['queue', false]);
+});
+
+test('the line: a queue paused or stopped by the user while it gave way stays so after the short work', () => {
+  const cq = require('../src/shared/case-queue.js');
+  for (const [type, state] of [['pause', 'paused'], ['stop', 'stopped']]) {
+    let s = workLib.ask(syncQueue(null, lineQueue(), 1000), HEARINGS_REQ, 2000).state;
+    s = workLib.applyAction(s, { type: 'load', tabId: 5, between: true }, 3000);
+    s = syncQueue(s, cq.applyAction(lineQueue(), { type }, 3100), 3100);
+    assert.equal(jobIn(s, 'queue').state, state);
+    s = workLib.ask(s, HEARINGS_REQ, 3200).state;
+    s = workLib.applyAction(s, { type: 'end', id: 'bilet-1' }, 4000);
+    assert.deepEqual([jobIn(s, 'queue').state, s.turn], [state, ''], type);
+  }
+});
+
+test('the line: a long work never goes in between; one work in all the tabs', () => {
+  let s = syncQueue(null, lineQueue(), 1000);
+  const dl = workLib.ask(s, { kind: 'download', key: `download:${HX('d')}`, h: HX('d'), tabId: 9, needs: true }, 2000);
+  assert.equal(dl.answer.queued.text, 'Dava indirme sıraya alındı: Birden çok dava bitince başlayacak.', 'also when it is asked for in another tab');
+  s = workLib.applyAction(dl.state, { type: 'load', tabId: 5, between: true }, 3000);
+  assert.deepEqual([jobIn(s, 'queue').state, jobIn(s, 'download').state], ['running', 'waiting']);
+  s = workLib.applyAction(s, { type: 'sync', source: 'queue', job: null, outcome: 'drop' }, 4000);
+  assert.deepEqual([jobIn(s, 'download').state, jobIn(s, 'download').call, workLib.turnOf(s, 9, false).run], ['running', 'due', '']);
+  const id = jobIn(s, 'download').id;
+  s = workLib.applyAction(s, { type: 'called', id, tabId: 9 }, 4100);
+  assert.deepEqual(workLib.turnOf(s, 9, false), { run: 'request', id }, 'a page load on the way to the case goes on with it');
+  for (let i = 0; i < workLib.START_TRIES; i += 1) s = workLib.applyAction(s, { type: 'begin', id, tabId: 9 }, 4200 + i);
+  assert.equal(workLib.applyAction(s, { type: 'begin', id, tabId: 9 }, 5000), null, 'not without end');
+  // From “ready” on a page load ends it: it is not begun a second time
+  s = workLib.applyAction(s, { type: 'ready', id }, 5100);
+  s = workLib.applyAction(s, { type: 'load', tabId: 9 }, 5200);
+  assert.equal(jobIn(s, 'download'), undefined);
+  assert.equal(s.done[0].state, 'failed');
+  assert.equal(s.notes[0].text, 'Dava indirme başlatılamadı. UYAP sayfası yeniden yüklendi.');
+});
+
+test('the line: refused only when the same work goes on or waits already, or the line is full', () => {
+  let s = syncQueue(null, lineQueue(), 1000);
+  s = workLib.ask(s, HIDE_REQ, 2000).state;
+  assert.match(workLib.ask(s, HIDE_REQ, 2100).answer.error, /^Dava dosyası gizleme zaten sırada; yeniden eklenmedi\.$/);
+  assert.ok(workLib.ask(s, { ...HIDE_REQ, key: 'hide:2' }, 2100).answer.queued, 'other cases are another work');
+  let run = workLib.applyAction(null, { type: 'sync', source: 'watch', job: workLib.fromWatch({ id: 'w', tabId: 3, hs: ['a'], done: [], startedAt: 1, updatedAt: 1 }) }, 2);
+  assert.match(workLib.ask(run, { kind: 'watch', key: 'watch', tabId: 3 }, 3).answer.error, /^Takip denetimi zaten sürüyor\.$/);
+  assert.ok(workLib.ask(run, { kind: 'list', short: true, key: 'list', tabId: 3 }, 3).answer.queued);
+  for (let i = 0; i < workLib.MAX_WAITING - 1; i += 1) s = workLib.ask(s, { ...HIDE_REQ, key: `hide:x${i}` }, 3000 + i).state;
+  const full = workLib.ask(s, { ...HIDE_REQ, key: 'hide:son' }, 9000);
+  assert.equal(full.state, null);
+  assert.match(full.answer.error, /^Sırada en çok 50 iş bekleyebilir\./);
+  // Nothing runs: the work is begun by the one that asked
+  const free = workLib.ask(null, { kind: 'download', key: 'download:x', h: HX('d'), tabId: 9 }, 1);
+  assert.ok(free.answer.go && free.state.turn === free.answer.go && !jobIn(free.state, 'download').call);
+  assert.ok(workLib.ask(free.state, { kind: 'scan', short: true, key: 'scan:', tabId: 9 }, 2).answer.queued, 'the next one, a moment later, does not begin beside it');
+});
+
+test('the line: a run paused in a page’s memory keeps its own tab, not the others; “Sürdür” waits and can be taken back', () => {
+  const push = (runStatus, done = 1) => ({ type: 'sync', source: 'tab:9', ...workLib.fromTab(9, { runStatus, caseHash: HX('d'), pauseReason: 'USER', progress: { completed: done, total: 5 } }) });
+  let s = workLib.applyAction(workLib.applyAction(null, push('RUNNING'), 1000), push('PAUSED'), 1100);
+  const here = workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, 2000);
+  assert.equal(here.answer.queued.text, 'Dava dosyası gizleme sıraya alındı: Dava indirme duraklatıldı; sürdürülüp bitince ya da durdurulunca başlayacak.');
+  assert.equal(here.state.turn, '');
+  const there = workLib.ask(here.state, { kind: 'download', key: 'download:e', h: HX('e'), tabId: 12 }, 2100);
+  assert.ok(there.answer.go, 'another tab is free for it');
+  // Gone on with while that one runs
+  const back = workLib.ask(there.state, { source: 'tab:9', kind: 'download', key: 'download', tabId: 9 }, 2200);
+  assert.match(back.answer.queued.text, /^Dava indirme sıraya alındı: Dava indirme bitince başlayacak\.$/);
+  s = workLib.applyAction(back.state, push('PAUSED', 1), 2300) || back.state;
+  const mine = () => s.jobs.find((j) => j.tabId === 9 && j.kind === 'download');
+  assert.equal(mine().state, 'waiting', 'its page says “paused” all along');
+  const cancelled = workLib.applyAction(s, { type: 'cancel', id: mine().id }, 2400);
+  assert.equal(cancelled.jobs.find((j) => j.id === mine().id).state, 'paused', 'taken back: as it stood');
+  s = workLib.applyAction(s, { type: 'end', id: there.answer.go }, 3000);
+  assert.deepEqual([mine().state, mine().call, s.turn], ['running', 'due', mine().id]);
+  s = workLib.applyAction(s, push('PAUSED', 1), 3050) || s;
+  assert.equal(mine().state, 'running', 'about to go on');
+  s = workLib.applyAction(s, push('RUNNING', 2), 3100);
+  assert.deepEqual([mine().starting, mine().before], [false, '']);
+  s = workLib.applyAction(s, push('COMPLETED', 5), 4000);
+  assert.equal(jobIn(s, 'hide').call, 'due', 'the tab is free: what waited for it has its turn');
+  // A queue whose case is in its page's memory keeps the tab as well; one paused between two cases does not
+  const cq = require('../src/shared/case-queue.js');
+  const paused = syncQueue(syncQueue(null, lineQueue(), 1000), cq.applyAction(lineQueue(), { type: 'pause' }, 1100), 1100);
+  assert.ok(workLib.ask(paused, HIDE_REQ, 1200).answer.go);
+  const held = workLib.applyAction(paused, { type: 'docs', done: 1, total: 4, held: true }, 1150);
+  assert.ok(workLib.ask(held, HIDE_REQ, 1200).answer.queued);
+});
+
+test('the line: what is not begun in its time gives the turn up; a queue whose page did not load is told to the background', () => {
+  let s = workLib.ask(syncQueue(null, lineQueue(), 1000), HEARINGS_REQ, 2000).state;
+  s = workLib.applyAction(s, { type: 'load', tabId: 5, between: true }, 3000);
+  // Its page was closed: nobody sends the step
+  assert.equal(workLib.applyAction(s, { type: 'expire' }, 3000 + workLib.CLAIM_MS), null);
+  s = workLib.applyAction(s, { type: 'expire' }, 3001 + workLib.CLAIM_MS);
+  assert.deepEqual([jobIn(s, 'hearings'), jobIn(s, 'queue').call], [undefined, 'due']);
+  assert.equal(s.done[0].text, 'Sayfası kapandığı için iş başlatılmadı.');
+  const at = jobIn(s, 'queue').startBy;
+  assert.equal(workLib.lateReturn(s, at), null);
+  assert.equal(workLib.lateReturn(s, at + 1).kind, 'queue');
+  assert.equal(workLib.applyAction(s, { type: 'expire' }, at + 1), null, 'the queue is paused in its own record, not here');
+  // A work asked for elsewhere that could not be begun is told, by its reason; the next one follows
+  s = workLib.ask(workLib.ask(syncQueue(null, lineQueue(), 1000), HIDE_REQ, 2000).state, { ...HIDE_REQ, key: 'hide:2' }, 2100).state;
+  s = workLib.applyAction(s, { type: 'sync', source: 'queue', job: null, outcome: 'drop' }, 3000);
+  const first = s.turn;
+  s = workLib.applyAction(s, { type: 'end', id: first, failed: true, text: 'Açık bir UYAP sekmesi yok.' }, 3100);
+  assert.deepEqual([s.notes[0].tone, s.notes[0].text], ['error', 'Dava dosyası gizleme başlatılamadı. Açık bir UYAP sekmesi yok.']);
+  assert.ok(s.turn && s.turn !== first);
+});
+
+test('the line: a work about a case that is not open now is prepared by the UYAP tab first; a page is told when it may read', () => {
+  const req = { id: 'bilet-2', kind: 'scan', what: 'manifest', short: true, page: true, needs: true, later: true, key: 'manifest:d', h: HX('d'), tabId: 5 };
+  let { state: s, answer } = workLib.ask(null, req, 1000);
+  assert.equal(answer.queued.id, 'bilet-2');
+  assert.deepEqual([jobIn(s, 'scan').call, Boolean(jobIn(s, 'scan').ready)], ['due', false]);
+  assert.ok(workLib.ask(s, { ...req, later: false }, 1100).answer.queued, 'not read before the case is open');
+  s = workLib.applyAction(s, { type: 'called', id: 'bilet-2', tabId: 5 }, 1200);
+  s = workLib.applyAction(s, { type: 'begin', id: 'bilet-2', tabId: 5 }, 1300);
+  s = workLib.applyAction(s, { type: 'load', tabId: 5 }, 1400);
+  assert.equal(workLib.turnOf(s, 5, false).run, 'request', 'the menu loaded the page on the way');
+  s = workLib.applyAction(s, { type: 'ready', id: 'bilet-2' }, 1500);
+  const go = workLib.ask(s, { ...req, later: false }, 1600);
+  assert.deepEqual(go.answer, { go: 'bilet-2' });
+  // The tab counts its pages and is idle again before its answer is out: the work is over with the answer
+  const tab = (runStatus) => ({ type: 'sync', source: 'tab:5', ...workLib.fromTab(5, { runStatus, caseHash: HX('d') }) });
+  s = workLib.applyAction(go.state, tab('SCANNING'), 1700);
+  s = workLib.applyAction(s, tab('IDLE'), 1800) || s;
+  assert.equal(s.turn, 'bilet-2');
+  s = workLib.applyAction(s, { type: 'end', id: 'bilet-2' }, 1900);
+  assert.deepEqual([s.jobs, s.turn], [[], '']);
+});
+
+test('the line: a check of the watch whose tab came back to the portal goes on only when the user says so, in its turn', () => {
+  const run = { id: 'w', tabId: 3, hs: ['a', 'b'], done: [], startedAt: 1000, updatedAt: 1000 };
+  const watch = (s, r, now) => workLib.applyAction(s, { type: 'sync', source: 'watch', job: workLib.fromWatch(r) }, now);
+  const left = workLib.applyAction(watch(null, run, 1000), { type: 'left', tabId: 3 }, 2000);
+  assert.equal(left.turn, '');
+  const back = workLib.applyAction(left, { type: 'load', tabId: 3 }, 3000);
+  assert.deepEqual([workLib.turnOf(back, 3, false).run, workLib.isBusy(back)], ['', false], 'not by itself, and the page is free for the question');
+  assert.deepEqual(workLib.heldQuestion(back, 3), { count: 1, text: 'UYAP sekmesi portaldan ayrıldığı için iş sırası durdu: 1 iş bekliyor. Sürdürülsün mü?' });
+  const on = workLib.applyAction(back, { type: 'release' }, 3100);
+  assert.deepEqual([jobIn(on, 'watch').state, jobIn(on, 'watch').call], ['running', 'due']);
+  assert.equal(workLib.turnOf(workLib.applyAction(on, { type: 'load', tabId: 3 }, 3200), 3, false).run, 'watch');
+  let s = workLib.ask(left, { kind: 'download', key: 'download:e', h: HX('e'), tabId: 9 }, 2500);
+  const id = s.answer.go;
+  s = workLib.applyAction(s.state, { type: 'load', tabId: 3 }, 3000);
+  s = workLib.applyAction(s, { type: 'release' }, 3050);
+  assert.deepEqual([jobIn(s, 'watch').state, workLib.turnOf(s, 3, false).run], ['yielded', '']);
+  s = watch(s, { ...run, updatedAt: 3100 }, 3100) || s;
+  assert.equal(jobIn(s, 'watch').state, 'yielded');
+  s = workLib.applyAction(s, { type: 'end', id }, 4000);
+  assert.deepEqual([jobIn(s, 'watch').state, jobIn(s, 'watch').call], ['running', 'due']);
+});
+
+test('queue of cases: more cases go to the end of the one under way; a finished one goes in again, a waiting one stays', () => {
+  const cq = require('../src/shared/case-queue.js');
+  let q = lineQueue();
+  q = cq.applyAction(cq.applyAction(q, { type: 'begin', h: HX('a') }, 2000), { type: 'end', h: HX('a'), outcome: cq.CASE_STATUS.DONE }, 2100);
+  q = cq.applyAction(q, { type: 'begin', h: HX('b') }, 2200);
+  const r = cq.applyAction(q, { type: 'add', cases: [{ h: HX('a'), q: 0 }, { h: HX('b'), q: 0 }, { h: HX('c'), q: 0 }, { h: HX('d'), q: 0 }], queries: [{ menu: 'yeni' }], onlyNew: true }, 3000);
+  assert.deepEqual(r.cases.map((c) => [c.h[0], c.status, c.q, c.onlyNew]), [['b', 'running', 0, undefined], ['c', 'waiting', 0, undefined], ['a', 'waiting', 1, true], ['d', 'waiting', 1, true]]);
+  assert.deepEqual([r.current, r.state, r.queries.length, r.onlyNew], [HX('b'), 'running', 2, false]);
+  assert.equal(q.cases.length, 3, 'the record before is left as it was');
+  assert.equal(cq.applyAction(q, { type: 'add', cases: [{ h: HX('c'), q: 0 }], queries: [{}] }, 3000), null, 'nothing new');
+  assert.equal(cq.applyAction(cq.applyAction(q, { type: 'stop' }, 3000), { type: 'add', cases: [{ h: HX('d'), q: 0 }], queries: [{}] }, 3100), null, 'a stopped queue takes none');
+});
+
+/** The part of the background that keeps the line of the works, over a store of its own; what it does to the tabs is noted. */
+function lineWorker(store = {}, { tabs = [{ id: 5 }, { id: 9 }], refresh = false, ended = false } = {}) {
+  const sw = codeOf('background/service-worker.js');
+  const part = (from, to) => {
+    const i = sw.indexOf(from);
+    const j = sw.indexOf(to, i);
+    assert.ok(i > 0 && j > i, from);
+    return sw.slice(i, j);
+  };
+  const clock = {};
+  const did = [];
+  const listeners = [];
+  const copy = (v) => JSON.parse(JSON.stringify(v));
+  const chrome = {
+    storage: { session: {
+      get: async (keys) => Object.fromEntries([].concat(keys).filter((k) => k in store).map((k) => [k, copy(store[k])])),
+      set: async (o) => {
+        const changes = {};
+        for (const [k, v] of Object.entries(copy(o))) { changes[k] = { oldValue: store[k], newValue: v }; store[k] = v; }
+        for (const fn of listeners) fn(changes);
+      },
+      remove: async (k) => { const old = store[k]; delete store[k]; if (old) for (const fn of listeners) fn({ [k]: { oldValue: old } }); },
+      onChanged: { addListener: (fn) => listeners.push(fn) }
+    } },
+    alarms: { create: () => { clock.on = true; }, clear: async () => { clock.on = false; }, onAlarm: { addListener() {} } },
+    tabs: {
+      get: async (id) => { const t = tabs.find((x) => x.id === id); if (!t) throw new Error('no tab'); return { url: 'https://vatandas.uyap.gov.tr/main', ...t }; },
+      reload: async (id) => { did.push(`reload ${id}`); },
+      sendMessage: async (id, m) => {
+        if (m.type === 'PORTAL_SESSION') return { ok: true, state: { ended: ended === true } };
+        did.push(`${m.type} ${id}`);
+        return { ok: true };
+      }
+    }
+  };
+  const caseQueue = require('../src/shared/case-queue.js');
+  const caseWatch = require('../src/shared/case-watch.js');
+  if (refresh) store.katip_yenile_surdur_5 = { v: 1, tabId: 5, savedAt: Date.now(), caseHash: HX('a'), items: [] };
+  const watchRun = () => caseWatch.currentRun(store[caseWatch.RUN_KEY], Date.now());
+  const scope = {
+    chrome, did, globalThis: { UyapDownloader: { workOrder: workLib, caseQueue, refreshRecord: require('../src/shared/refresh-record.js') } }, QUEUE_KEY: 'katip_dava_kuyrugu', caseWatch, MSG: constants.MSG, SESSION_REFRESH: constants.SESSION_REFRESH,
+    readWatchState: async () => ({ list: store.liste || null, run: watchRun() }),
+    updateWatch: async (a) => {
+      const next = caseWatch.applyAction({ list: store.liste || null, run: watchRun() }, a, Date.now());
+      if (!next) return { ok: false };
+      if (next.run) await chrome.storage.session.set({ [caseWatch.RUN_KEY]: next.run });
+      else await chrome.storage.session.remove(caseWatch.RUN_KEY);
+      return { ok: true, run: next.run };
+    },
+    heldOwnerTabs: async () => new Set(store.bekleyenler || []), flushHeldOriginals: async (f) => { did.push(`flush ${f.owner}`); },
+    tabClosed: (id) => { did.push(`closed ${id}`); }, tabLeftPortal: async (id) => { did.push(`left ${id}`); },
+    askOnDesktop: async () => {}, isPortalAddress: (u) => String(u).startsWith('https://vatandas.uyap.gov.tr/'), findPortalTab: async () => tabs[0] || null,
+    queueChain: Promise.resolve(), watchChain: Promise.resolve(), hideChain: null, syncChain: null,
+    readQueue: async () => store.katip_dava_kuyrugu || null, ensureContentScriptsInjected: async () => {},
+    updateQueue: async (a) => { did.push(`queue ${a.type} ${a.reason}`); store.katip_dava_kuyrugu = caseQueue.applyAction(store.katip_dava_kuyrugu, a, Date.now()); },
+    beginHideJob: async (kind, items, tab) => { did.push(`hide ${kind} ${items.length} ${tab.id}`); return { ok: true }; },
+    cleanHideItems: constants.cleanHideItems, LIMITS: constants.LIMITS, HIDE_KINDS: ['hide', 'unhide', 'read'], digestOf: async (t) => t, isCaseFinal: caseQueue.isFinal,
+    beginSyncOpen: async (h, tab) => { did.push(`sync ${tab.id}`); return { ok: false, error: 'Dava bulunamadı.' }; }, setTimeout: (fn, ms) => { if (ms < 1000) setTimeout(fn, 0); return 0; }
+  };
+  const src = part('const workOrder = globalThis.UyapDownloader.workOrder;', "const openTitles = new Map();") + part('const refreshRecord = globalThis.UyapDownloader.refreshRecord;', "const WRITER_URL = ")
+    + part('async function casesInDownload(items) {', 'async function digestOf(text) {');
+  const api = new Function('scope', `with (scope) { return (() => { ${src}
+    return { startHideJob, releaseLine, saveRefreshRecord, takeRefreshRecord, watch: scope.updateWatch, askTurn, endTurn, updateWork, turnOnLoad, ticketState, expireWork, reconcileWork, idle: async () => { for (let i = 0; i < 12; i += 1) { await new Promise((resolve) => setTimeout(resolve, 0)); await workChain; } } }; })(); }`)(scope);
+  return Object.assign(api, { store, did, clock, work: () => store[workLib.WORK_KEY], requests: () => Object.keys(store[workLib.REQUEST_KEY] || {}).length });
+}
+
+test('the background and the line: what waits is begun when the queue gives way, then the queue’s page is loaded again; what it was to do is kept only until then', async () => {
+  const w = lineWorker({ katip_dava_kuyrugu: lineQueue() });
+  await w.reconcileWork();
+  const hide = await w.askTurn(HIDE_REQ, { op: 'hide', kind: 'hide', items: [{ no: '2024/9001' }] });
+  assert.match(hide.queued.text, /süren dava bitince ara verecek/);
+  const dl = await w.askTurn({ kind: 'download', key: 'download:d', h: HX('d'), tabId: 9, needs: true }, { type: 'START_BATCH', payload: {} });
+  await w.idle();
+  assert.deepEqual([w.did, w.requests()], [[], 2]);
+  assert.ok(!JSON.stringify(w.work()).includes('2024/9001'), 'the record the pages read holds no number of a case');
+  // Between two cases
+  assert.deepEqual(await w.turnOnLoad(5), { ok: true, run: '', id: '', busy: true });
+  await w.idle();
+  assert.deepEqual([w.did, w.requests()], [['hide hide 1 5', 'reload 5'], 1], 'begun, over, and the queue’s page is loaded again');
+  assert.equal(jobIn(w.work(), 'queue').state, 'running');
+  assert.equal((await w.turnOnLoad(5)).run, 'queue');
+  assert.equal(jobIn(w.work(), 'download').id, dl.queued.id, 'the long one waits on');
+  // The queue is over: the download is begun in its own tab
+  delete w.store.katip_dava_kuyrugu;
+  await w.updateWork({ type: 'sync', source: 'queue', job: null, outcome: 'drop' });
+  await w.idle();
+  assert.equal(w.did[2], 'WORK_RUN 9');
+  assert.equal((await w.turnOnLoad(9)).run, 'request');
+});
+
+test('the background and the line: a case under way is no place to give way, a page loaded with its run put away is', async () => {
+  const cq = require('../src/shared/case-queue.js');
+  const mid = cq.applyAction(lineQueue(), { type: 'begin', h: HX('a') }, 1100);
+  let w = lineWorker({ katip_dava_kuyrugu: mid });
+  await w.askTurn(HIDE_REQ, { op: 'hide', kind: 'hide', items: [{}] });
+  assert.equal((await w.turnOnLoad(5)).run, 'queue');
+  // Nothing waits: a page refresh goes on with its case
+  w = lineWorker({ katip_dava_kuyrugu: mid }, { refresh: true });
+  assert.equal((await w.turnOnLoad(5)).run, 'refresh');
+  await w.idle();
+  assert.deepEqual(w.did, []);
+  // A short work waits: it is done first, the run stays in its record, and the page is loaded again for it
+  w = lineWorker({ katip_dava_kuyrugu: mid }, { refresh: true });
+  await w.askTurn(HIDE_REQ, { op: 'hide', kind: 'hide', items: [{}] });
+  assert.equal((await w.turnOnLoad(5)).run, '');
+  await w.idle();
+  assert.deepEqual(w.did, ['hide hide 1 5', 'reload 5']);
+  assert.ok(w.store.katip_yenile_surdur_5);
+  assert.equal((await w.turnOnLoad(5)).run, 'refresh');
+  assert.equal(jobIn(w.work(), 'queue').kept, false);
+  // Another tab of the portal: nothing of this queue is its own
+  assert.deepEqual(await w.turnOnLoad(9), { ok: true, run: '', id: '', busy: true });
+});
+
+test('the background and the line: it is kept over a stop of the worker; a work whose turn had come is begun by the next one', async () => {
+  const first = lineWorker({ katip_dava_kuyrugu: lineQueue() });
+  await first.askTurn(HIDE_REQ, { op: 'hide', kind: 'hide', items: [{}, {}] });
+  // Stopped right after the turn was given: written, not begun
+  const s = workLib.applyAction(first.work(), { type: 'load', tabId: 5, between: true }, Date.now());
+  assert.equal(jobIn(s, 'hide').call, 'due');
+  const next = lineWorker({ ...first.store, [workLib.WORK_KEY]: s });
+  await next.reconcileWork();
+  await next.idle();
+  assert.equal(next.did[0], 'hide hide 2 5');
+  assert.equal(next.did.filter((x) => x.startsWith('hide')).length, 1, 'once');
+});
+
+test('the background and the line: a UYAP tab that is gone, a case that cannot be opened, a queue whose page does not come back', async () => {
+  // Asked for in a tab that was closed: another UYAP tab is used
+  let w = lineWorker({ katip_dava_kuyrugu: lineQueue() }, { tabs: [{ id: 5 }] });
+  await w.askTurn({ kind: 'download', key: 'download:d', h: HX('d'), tabId: 77, needs: true }, { type: 'START_BATCH', payload: {} });
+  await w.updateWork({ type: 'sync', source: 'queue', job: null, outcome: 'drop' });
+  await w.idle();
+  assert.deepEqual([w.did, jobIn(w.work(), 'download').tabId], [['WORK_RUN 5'], 5]);
+  w = lineWorker({ katip_dava_kuyrugu: lineQueue() }, { tabs: [] });
+  await w.askTurn({ kind: 'syncOpen', short: true, key: 'syncOpen:d', h: HX('d'), tabId: 5 }, { op: 'syncOpen', caseHash: HX('d') });
+  await w.updateWork({ type: 'sync', source: 'queue', job: null, outcome: 'drop' });
+  await w.idle();
+  // It is not dropped: it stays in the line with what it is to do, and the user is asked at the next login
+  assert.equal(w.work().notes[0].text, 'UYAP sekmesi kapandığı için iş sırası durdu: 1 iş bekliyor. Portala giriş yapılınca sürdürülüp sürdürülmeyeceği sorulur.');
+  assert.deepEqual([jobIn(w.work(), 'syncOpen').state, jobIn(w.work(), 'syncOpen').held, w.requests(), w.clock.on], ['waiting', 'closed', 1, false], 'no alarm while nothing can go on');
+  // The turn went back to a queue whose page is not loaded in its time: paused in its own record
+  w = lineWorker({ katip_dava_kuyrugu: lineQueue() });
+  await w.askTurn({ kind: 'syncOpen', short: true, key: 'syncOpen:d', h: HX('d'), tabId: 5 }, { op: 'syncOpen', caseHash: HX('d') });
+  await w.turnOnLoad(5);
+  await w.idle();
+  assert.deepEqual(w.did, ['sync 5', 'reload 5']);
+  const s = w.work();
+  jobIn(s, 'queue').startBy = 1;
+  await w.expireWork();
+  assert.equal(w.did[2], `queue pause ${require('../src/shared/case-queue.js').PAUSE.RELOAD}`);
+  assert.equal(w.store.katip_dava_kuyrugu.state, 'paused');
+});
+
+test('the background and the line: a page is told how its own waiting work stands', async () => {
+  const w = lineWorker({ katip_dava_kuyrugu: lineQueue() });
+  const a = await w.askTurn(HEARINGS_REQ);
+  assert.deepEqual(await w.ticketState('bilet-1'), { ok: true, state: 'waiting', text: a.queued.text });
+  await w.turnOnLoad(5);
+  assert.equal((await w.ticketState('bilet-1')).state, 'ready');
+  await w.updateWork({ type: 'cancel', id: 'bilet-1' });
+  assert.deepEqual(await w.ticketState('bilet-1'), { ok: true, state: 'gone', text: '' });
+  await w.idle();
+  assert.deepEqual(w.did, ['reload 5'], 'given up when its turn had come: the queue goes on');
+});
+
+test('a case opened for a sync: two requests at once, a late answer and a new tab id never touch another opening', async () => {
+  const sw = codeOf('background/service-worker.js');
+  const begin = sw.slice(sw.indexOf('async function beginSyncOpen('), sw.indexOf("const SYNC_OPEN_KEY ="));
+  const steps = sw.slice(sw.indexOf('const SYNC_OPEN_KEY ='), sw.indexOf("const REMOVED_KEY ="));
+  assert.ok(begin.length > 400 && steps.length > 900);
+  const store = {};
+  const opened = [];
+  let answer = async () => ({ ok: true });
+  const slow = () => new Promise((resolve) => { setTimeout(resolve, 5); });
+  const chrome = {
+    storage: { session: { get: async (k) => { await slow(); return k in store ? { [k]: { ...store[k] } } : {}; }, set: async (o) => { await slow(); Object.assign(store, o); }, remove: async (k) => { await slow(); delete store[k]; } } },
+    tabs: { update: async () => {}, sendMessage: async () => answer(), create: async (o) => { opened.push(o.url); } },
+    runtime: { getURL: (p) => `chrome-extension://x/${p}` }
+  };
+  const S = new Function('chrome', 'MSG', 'caseHistoryState', 'ensureContentScriptsInjected', 'self', `${steps}; ${begin}; return { beginSyncOpen, syncOpenStep, retabSyncOpen };`)(
+    chrome, constants.MSG, async () => ({ record: { query: { menu: 'dosya' } } }), async () => {}, { UyapDownloader: { shell: { caseRef: async () => 'ad1' } } });
+  const rec = () => store.katip_esitleme_acilisi;
+  // 1. Two at once: one is written, the other is told
+  const both = await Promise.all([S.beginSyncOpen(HX('a'), { id: 5 }), S.beginSyncOpen(HX('b'), { id: 9 })]);
+  assert.deepEqual(both.map((r) => r.ok), [true, false]);
+  assert.deepEqual([rec().caseHash, rec().tabId], [HX('a'), 5]);
+  // 2. The tab's answer comes late, when that opening is over and another one has begun: it is left alone
+  await S.syncOpenStep('fail', 5, 'olmadı');
+  let late;
+  answer = () => new Promise((resolve) => { late = () => resolve({ ok: false, error: 'geç' }); });
+  const slowOne = S.beginSyncOpen(HX('b'), { id: 5 });
+  while (!late) await slow();
+  await S.syncOpenStep('fail', 5, 'x');
+  answer = async () => ({ ok: true });
+  await slow();
+  assert.equal((await S.beginSyncOpen(HX('c'), { id: 9 })).ok, true);
+  late();
+  assert.equal((await slowOne).ok, false);
+  assert.equal(rec().caseHash, HX('c'));
+  // 3. Steps at the same time do not write over each other's; the record follows a tab's new id
+  await S.retabSyncOpen(9, 90);
+  const steps3 = await Promise.all([S.syncOpenStep('begin', 90), S.syncOpenStep('done', 90), S.syncOpenStep('fail', 90, 'son')]);
+  assert.deepEqual(steps3.map((r) => r.ok), [true, true, false]);
+  assert.equal(rec().state, 'done');
+  assert.deepEqual(opened, ['chrome-extension://x/src/sync/sync.html?tabId=90&dava=ad1'], 'the page is for that case, whatever is open in the tab by then');
+  // The page follows the opening before it is asked for: an end told before the answer is not lost
+  const page = codeOf('cases/cases.js');
+  const call = page.indexOf('MSG.CASE_OPEN_FOR_SYNC');
+  assert.ok(page.lastIndexOf('page.syncing = c;', call) > page.indexOf('async function syncCase('));
+});
+
+test('the UYAP tab and the line: a message begins its work at once, waits, or is told why not; pausing never waits', async () => {
+  const { PORTAL_WORK, MSG } = constants;
+  const cq = require('../src/shared/case-queue.js');
+  const query = { menu: 'dosya' };
+  const Tab = tabMethods('    async _lineBusy() {', '    async _openForTurn(request) {', { RUN_STATUS: constants.RUN_STATUS, PAGE_FREE_MS: 3000,
+    MSG, PORTAL_WORK, caseQueue: cq, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), sha256Hex: async (t) => `h(${t})`, buildCaseSignature: (t) => t, caseWindow: { openCaseInfo: () => (Tab.open ? { title: Tab.open } : null) },
+    portalQuery: { isValidQuery: (q) => Boolean(q && q.menu), readVisibleQueryForm: () => null }, caseList: { visibleCaseList: () => null },
+    pageState: { isSessionEndedPage: () => Tab.ended === true }, isAgreementAccepted: () => true, readAgreementRecord: async () => ({}), AGREEMENT_REQUIRED_MESSAGE: 'x'
+  });
+  Tab.open = 'dava-a';
+  const tab = (answer, more = {}) => Object.assign(new Tab(), {
+    asked: [], steps: [], logs: [], caseHash: 'h(dava-a)', lastQuery: query, failedItems: [], turnRunning: '', stored: null,
+    runOpen: false, _pageFree: async () => true, getPublicState: () => ({ runStatus: 'IDLE', progress: {}, work: {}, settings: { gizli: 1 } }),
+    _isRunActive: () => false, _loadQueue: async () => null, _log(level, text) { this.logs.push(text); }, _withoutCaseName: (t) => t,
+    async _storeSettings(s) { this.stored = s; },
+    async _sendBgMessage(type, p) {
+      if (type === MSG.WORK_STEP) { this.steps.push([p.op, p.error].filter(Boolean).join(' ')); return typeof more.step === 'function' ? more.step(p) : { ok: true }; }
+      this.asked.push(p);
+      return answer;
+    }
+  }, more);
+  // Its turn is given: done, and the turn given up
+  let t = tab({ ok: true, go: 'n1' });
+  assert.deepEqual(await t._inTurn({ type: MSG.START_BATCH, onlyNew: true }, async () => 'oldu'), { result: 'oldu' });
+  assert.deepEqual([t.asked[0].req.kind, t.asked[0].req.key, t.asked[0].req.later, t.asked[0].request.query, t.steps], ['download', 'download:h(dava-a)', false, query, ['done']]);
+  // Not done: the turn does not stay with it
+  t = tab({ ok: true, go: 'n1' });
+  await assert.rejects(t._inTurn({ type: MSG.SCAN_ALL_PAGES }, async () => { throw new Error('okunamadı'); }), /okunamadı/);
+  assert.deepEqual(t.steps, ['fail okunamadı']);
+  // Asked for again right after its answer: the end of the first one is told before the second is asked for
+  t = tab({ ok: true, go: 'n1' });
+  const seen = [];
+  const send0 = t._sendBgMessage;
+  t._sendBgMessage = function send(type, p) { seen.push(type === MSG.WORK_STEP ? p.op : 'ask'); return send0.call(this, type, p); };
+  await t._inTurn({ type: MSG.BUILD_SYNC_MANIFEST }, async () => 1);
+  await t._inTurn({ type: MSG.BUILD_SYNC_MANIFEST }, async () => 2);
+  assert.deepEqual(seen, ['ask', 'done', 'ask', 'done']);
+  // A list asked for while the run before it still counts is read a moment later, not put in the line behind it
+  t = tab({ ok: true, go: 'n1' }, { runOpen: true });
+  setTimeout(() => { t.runOpen = false; }, 30);
+  assert.deepEqual(await t._inTurn({ type: MSG.BUILD_SYNC_MANIFEST }, async () => (t.runOpen ? 'erken' : 'okundu')), { result: 'okundu' });
+  // It waits: nothing is done now; the settings chosen with it are stored, not kept with it
+  t = tab({ ok: true, queued: { id: 'n2', text: 'sırada' } });
+  const wait = await t._inTurn({ type: MSG.START_BATCH, settings: { a: 1 }, selection: ['x'] }, async () => assert.fail('not begun'));
+  assert.deepEqual([wait.queued.id, t.stored, t.asked[0].request.payload, t.logs], ['n2', { a: 1 }, { selection: ['x'] }, ['sırada']]);
+  await assert.rejects(tab({ ok: true, error: 'zaten sırada' })._inTurn({ type: MSG.WATCH_CHECK, list: 'only' }, async () => {}), /zaten sırada/);
+  // A page names its case and another one is open here now: its case is opened first, in its turn
+  t = tab({ ok: true, queued: { id: 'n3', text: '' } });
+  await t._inTurn({ type: MSG.START_BATCH, caseHash: 'h(dava-b)', query: { menu: 'danistay' } }, async () => assert.fail('the wrong case'));
+  assert.deepEqual([t.asked[0].req.h, t.asked[0].req.later, t.asked[0].request.query], ['h(dava-b)', true, { menu: 'danistay' }]);
+  t = tab({ ok: true, queued: { id: 'n3', text: '' } });
+  await t._inTurn({ type: MSG.START_BATCH, caseHash: 'h(dava-b)' }, async () => {});
+  assert.equal(t.asked[0].request.query, null, 'the query of the case open here is not that of another');
+  // More cases for the queue under way ask for no turn; nor does what begins no work
+  t = tab(null, { _loadQueue: async () => lineQueue() });
+  assert.deepEqual(await t._inTurn({ type: MSG.QUEUE_START, cases: [] }, async () => 'eklendi'), { result: 'eklendi' });
+  for (const type of [MSG.PAUSE_BATCH, MSG.STOP_BATCH, MSG.CANCEL_SCAN, MSG.GET_STATE, MSG.HEARINGS_STOP]) await t._inTurn({ type }, async () => {});
+  assert.deepEqual(t.asked, []);
+  // No answer from the background: as before there was a line, the tab's own checks decide
+  assert.deepEqual(await tab(null)._inTurn({ type: MSG.START_BATCH }, async () => 'oldu'), { result: 'oldu' });
+
+  // Its turn has come
+  const turn = (request, more = {}) => {
+    const x = tab(null, { did: [], step: (p) => (p.op === 'begin' ? { ok: true, request, page: more.page === true } : { ok: true }), async _openForTurn() { if (more.lost) throw new Error('açılamadı'); this.did.push('aç'); }, async _act(m) { this.did.push(m); }, ...more });
+    return x._runTurn('n4').then(() => x);
+  };
+  t = await turn({ type: MSG.START_BATCH, payload: { onlyNew: true } });
+  assert.deepEqual([t.did, t.steps, t.turnRunning], [['aç', { type: MSG.START_BATCH, onlyNew: true }], ['begin', 'ready', 'done'], '']);
+  t = await turn({ type: MSG.BUILD_SYNC_MANIFEST, payload: {} }, { page: true });
+  assert.deepEqual([t.did, t.steps], [['aç'], ['begin', 'ready']], 'its page reads it');
+  t = await turn({ type: MSG.START_BATCH, payload: {} }, { lost: true });
+  assert.deepEqual([t.did, t.steps], [[], ['begin', 'fail açılamadı']]);
+  // The documents to be tried again went with the page's memory: the same documents are asked for by their digests
+  t = await turn({ type: MSG.RETRY_FAILED, payload: {}, again: { selection: ['e1'], writeTarget: '' } });
+  assert.deepEqual(t.did[1], { type: MSG.START_BATCH, selection: ['e1'], writeTarget: '' });
+  t = await turn({ type: MSG.RETRY_FAILED, payload: {}, again: {} }, { failedItems: [{}] });
+  assert.equal(t.did[1].type, MSG.RETRY_FAILED);
+  // The next work comes while the last step of the one before is still being answered; the same one twice is one
+  const two = tab(null, { did: [], step: async (p) => { if (p.op === 'done') await new Promise((resolve) => { setTimeout(resolve, 60); }); return p.op === 'begin' ? { ok: true, request: { type: p.id, payload: {} } } : { ok: true }; }, async _openForTurn() {}, async _act(m) { this.did.push(m.type); } });
+  await Promise.all([two._runTurn('n5'), two._runTurn('n5'), two._runTurn('n6')]);
+  assert.deepEqual(two.did, ['n5', 'n6']);
+  Tab.ended = true;
+  t = await turn({ type: MSG.START_BATCH, payload: {} });
+  assert.match(t.steps[1], /^fail UYAP oturumu sona ermiş/);
+});
+
+test('the UYAP tab on load: the work whose turn it is goes on; without an answer every kept work is looked for, as before', async () => {
+  const { MSG } = constants;
+  const Tab = tabMethods('    async _continueWork() {', '    _continueKeptWorks() {', { MSG, sleep: async () => {} });
+  const load = async (answers) => {
+    const did = [];
+    const t = Object.assign(new Tab(), { asked: 0, async _sendBgMessage() { const a = answers[Math.min(this.asked, answers.length - 1)]; this.asked += 1; if (a === 'yok') throw new Error('no answer'); return a; } });
+    for (const m of ['_resumeIfRefreshed', '_continueQueue', '_continueSyncOpen', '_continueHideJob', '_continueWatch', '_runTurn', '_continueKeptWorks']) t[m] = async (a) => { did.push(a === undefined ? m : `${m} ${JSON.stringify(a)}`); };
+    await t._continueWork();
+    return did;
+  };
+  for (const [run, did] of [['queue', ['_continueQueue']], ['refresh', ['_resumeIfRefreshed {"paused":false}', '_continueQueue']], ['syncOpen', ['_continueSyncOpen']], ['hide', ['_continueHideJob']], ['watch', ['_continueWatch']], ['', ['_continueWatch {"mayRun":false}']]]) {
+    assert.deepEqual(await load([{ ok: true, run }]), did, run);
+  }
+  assert.deepEqual(await load([{ ok: true, run: 'request', id: 'n1' }]), ['_runTurn "n1"']);
+  assert.deepEqual(await load(['yok', { ok: true, run: 'queue' }]), ['_continueQueue'], 'the worker was starting');
+  assert.deepEqual(await load(['yok']), ['_continueKeptWorks']);
+  assert.deepEqual(await load([{ ok: false, needsAgreement: true }]), ['_continueKeptWorks']);
+});
+
+test('a page that leads its work waits in the line and sends its message again under the same mark', async () => {
+  const src = codeOf('ui/work-turn.js');
+  const make = (tickets) => {
+    const sent = [];
+    const root = {
+      UyapDownloader: { MSG: constants.MSG }, addEventListener() {}
+    };
+    const chrome = { runtime: { sendMessage: async (m) => { sent.push(m.type); return m.type === constants.MSG.WORK_TICKET ? tickets.shift() || { ok: true, state: 'gone', text: '' } : { ok: true }; } }, storage: { onChanged: { addListener: (fn) => setTimeout(() => fn({ katip_is_sirasi: {} }, 'session'), 0), removeListener() {} } } };
+    new Function('globalThis', 'chrome', 'crypto', 'setTimeout', 'clearTimeout', src)(root, chrome, { randomUUID: () => 'b1' }, setTimeout, clearTimeout);
+    return { turn: root.UyapDownloader.workTurn, sent };
+  };
+  const answers = [{ ok: true, queued: { text: 'bekliyor' } }, { ok: true, state: 'liste' }];
+  const marks = [];
+  const told = [];
+  let p = make([{ ok: true, state: 'waiting', text: 'bekliyor' }, { ok: true, state: 'waiting', text: 'başka iş' }, { ok: true, state: 'ready' }]);
+  const r = await p.turn.run(async (id) => { marks.push(id); return answers.shift(); }, { onWait: (t) => told.push(t) });
+  assert.deepEqual([r.state, marks, told], ['liste', ['b1', 'b1'], ['bekliyor', 'bekliyor', 'başka iş']]);
+  p = make([{ ok: true, state: 'gone', text: 'Dava bulunamadı.' }]);
+  await assert.rejects(p.turn.run(async () => ({ ok: true, queued: { text: '' } })), /Dava bulunamadı\./);
+  p = make([]);
+  await assert.rejects(p.turn.run(async () => ({ ok: true, queued: { text: '' } }), { stopped: () => true }), (err) => err.code === 'STOPPED');
+  assert.deepEqual(p.sent, [constants.MSG.WORK_CANCEL], 'given up on the page: out of the line');
+  const plain = await make([]).turn.run(async () => ({ ok: false, error: 'yok' }));
+  assert.equal(plain.error, 'yok');
+});
+
+test('the line: a queue stopped while “Devam et” waited, or whose page was loaded before it went on, does not start again by itself', () => {
+  const cq = require('../src/shared/case-queue.js');
+  const paused = cq.applyAction(lineQueue(), { type: 'pause' }, 1100);
+  let s = syncQueue(syncQueue(null, lineQueue(), 1000), paused, 1100);
+  const other = workLib.ask(s, { kind: 'download', key: 'download:e', h: HX('e'), tabId: 9 }, 1200);
+  s = workLib.ask(other.state, { source: 'queue', kind: 'queue', key: 'queue', tabId: 5 }, 1300).state;
+  assert.equal(jobIn(s, 'queue').state, 'waiting');
+  s = syncQueue(s, cq.applyAction(paused, { type: 'stop' }, 1400), 1400);
+  assert.equal(jobIn(s, 'queue').state, 'stopped');
+  s = workLib.applyAction(s, { type: 'end', id: other.answer.go }, 1500);
+  assert.deepEqual([jobIn(s, 'queue').state, s.turn], ['stopped', '']);
+  // One stopped before, then asked to go on: it waits as such, and goes on in its turn
+  s = workLib.ask(workLib.ask(s, { kind: 'download', key: 'download:f', h: HX('f'), tabId: 9 }, 1600).state, { source: 'queue', kind: 'queue', key: 'queue', tabId: 5 }, 1700).state;
+  s = syncQueue(s, { ...cq.applyAction(paused, { type: 'stop' }, 1400), updatedAt: 1800 }, 1800);
+  assert.equal(jobIn(s, 'queue').state, 'waiting');
+  // Given the turn, but its page was loaded before its own record moved
+  s = workLib.ask(syncQueue(syncQueue(null, lineQueue(), 1000), paused, 1100), { source: 'queue', kind: 'queue', key: 'queue', tabId: 5 }, 1200).state;
+  assert.equal(jobIn(s, 'queue').state, 'running');
+  s = workLib.applyAction(s, { type: 'load', tabId: 5, between: false }, 1300);
+  assert.deepEqual([jobIn(s, 'queue').state, s.turn], ['paused', '']);
+});
+
+test('the line: what one tab tells does not free the page of a queue in another; a run that is still closing keeps its page', () => {
+  const cq = require('../src/shared/case-queue.js');
+  let s = syncQueue(syncQueue(null, lineQueue(), 1000), cq.applyAction(lineQueue(), { type: 'pause' }, 1100), 1100);
+  s = workLib.applyAction(s, { type: 'docs', done: 1, total: 4, held: true, tabId: 5 }, 1150);
+  assert.equal(workLib.applyAction(s, { type: 'docs', done: 0, total: 0, held: false, tabId: 9 }, 1160), null);
+  assert.ok(workLib.ask(s, HIDE_REQ, 1200).answer.queued);
+  // “Durdur” is shown at once; the turn is given when the last file is written
+  const push = (runStatus, open) => ({ type: 'sync', source: 'tab:9', ...workLib.fromTab(9, { runStatus, caseHash: HX('d'), progress: { completed: 1, total: 5 }, work: { open } }) });
+  let r = workLib.applyAction(null, push('RUNNING', true), 1000);
+  r = workLib.ask(r, { ...HIDE_REQ, tabId: 9 }, 1100).state;
+  r = workLib.applyAction(r, push('STOPPED', true), 1200) || r;
+  assert.equal(jobIn(r, 'hide').state, 'waiting');
+  r = workLib.applyAction(r, push('STOPPED', false), 1300);
+  assert.deepEqual([jobIn(r, 'hide').call, r.done[0].state], ['due', 'stopped']);
+  // One that is done has written everything: another tab does not wait for its last count
+  r = workLib.applyAction(null, push('RUNNING', true), 1000);
+  assert.equal(workLib.applyAction(r, push('COMPLETED', true), 1100).turn, '');
+  // A download beside a paused queue in the queue's own tab is told as this tab's work
+  const main = codeOf('content/content-main.js');
+  const State = tabMethods('    _workState() {', '    /** Counts (and a preview) of the documents UYAP sent without an extension', { RUN_STATUS: constants.RUN_STATUS });
+  assert.ok(main.includes('_workState() {'));
+  const kept = (more) => Object.assign(new State(), { queue: { state: 'paused' }, queueIsMine: true, _isRunActive: () => true, _hearingsRunning: () => false }, more)._workState();
+  assert.equal(kept({}).kept, '');
+  assert.deepEqual([kept({ queueRun: {} }).kept, kept({ queueRun: {} }).held, kept({ queueMergeWait: true }).held], ['queue', true, true]);
+});
+
+test('the line: a work under way that is heard of no more ends; off the portal it ends at once', () => {
+  const go = workLib.ask(null, { kind: 'scan', what: 'evrakTab', short: true, key: 'evrakTab:', tabId: 9 }, 1000);
+  assert.equal(workLib.applyAction(go.state, { type: 'expire' }, 1000 + 14 * 60000), null);
+  assert.equal(workLib.applyAction(go.state, { type: 'expire' }, 1000 + 16 * 60000).turn, '');
+  assert.equal(workLib.applyAction(go.state, { type: 'left', tabId: 9 }, 2000).turn, '');
+  // A long reading that is told of now and then goes on
+  const scan = (s, n, now) => workLib.applyAction(s, { type: 'sync', source: 'tab:9', ...workLib.fromTab(9, { runStatus: 'SCANNING', caseHash: HX('d'), progress: { completed: n } }) }, now) || s;
+  let s = scan(go.state, 0, 1100);
+  s = scan(s, 1, 1000 + 12 * 60000);
+  assert.equal(workLib.applyAction(s, { type: 'expire' }, 1000 + 20 * 60000), null);
+});
+
+test('the background and the line: the only UYAP tab left holds a paused run: the work waits for it; a case being opened for a work given up is stopped', async () => {
+  const push = (runStatus) => ({ type: 'sync', source: 'tab:5', ...workLib.fromTab(5, { runStatus, caseHash: HX('d'), pauseReason: 'USER', progress: { completed: 1, total: 5 } }) });
+  const w = lineWorker({}, { tabs: [{ id: 5 }] });
+  await w.updateWork(push('RUNNING'));
+  await w.askTurn({ kind: 'download', key: 'download:e', h: HX('e'), tabId: 77, needs: true }, { type: 'START_BATCH', payload: {} });
+  await w.updateWork(push('PAUSED'));
+  await w.idle();
+  const waits = () => w.work().jobs.find((j) => j.h === HX('e'));
+  assert.deepEqual([w.did, waits().state, waits().tabId, w.requests()], [[], 'waiting', 5, 1]);
+  await w.updateWork(push('RUNNING'));
+  await w.updateWork(push('COMPLETED'));
+  await w.idle();
+  assert.deepEqual(w.did, ['WORK_RUN 5']);
+  // Taken out of the line in the moment before it is begun
+  const c = lineWorker({ katip_dava_kuyrugu: lineQueue() });
+  const asked = await c.askTurn(HIDE_REQ, { op: 'hide', kind: 'hide', items: [{}] });
+  await c.updateWork({ type: 'sync', source: 'queue', job: null, outcome: 'drop' });
+  await c.updateWork({ type: 'end', id: asked.queued.id, failed: true, text: 'x' });
+  await c.idle();
+  assert.deepEqual(c.did, []);
+  // Led by a page that was closed while the UYAP tab opened its case
+  const p = lineWorker({ katip_dava_kuyrugu: lineQueue() });
+  await p.askTurn({ id: 'b9', kind: 'scan', what: 'selection', short: true, page: true, needs: true, key: 'selection:d', h: HX('d'), tabId: 9 }, { type: 'BUILD_SELECTION_LIST', payload: {} });
+  await p.updateWork({ type: 'sync', source: 'queue', job: null, outcome: 'drop' });
+  await p.idle();
+  await p.updateWork({ type: 'begin', id: 'b9', tabId: 9 });
+  await p.updateWork({ type: 'cancel', id: 'b9' });
+  await p.idle();
+  assert.deepEqual(p.did, ['WORK_RUN 9', 'WORK_RUN 9'], 'begun, then told to stop');
+});
+
+test('the UYAP tab: a work given up while the page before it closes never begins; an unanswered page is not waited for without end', async () => {
+  const { RUN_STATUS, MSG, PORTAL_WORK } = constants;
+  const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, Math.min(ms, 5)); });
+  const Tab = tabMethods('    async _pageFree(', '    async _openForTurn(request) {', { RUN_STATUS, MSG, PORTAL_WORK, PAGE_FREE_MS: 60, sleep, pageState: { isSessionEndedPage: () => false }, isAgreementAccepted: () => true, readAgreementRecord: async () => ({}), AGREEMENT_REQUIRED_MESSAGE: 'x' });
+  const tab = (more = {}) => Object.assign(new Tab(), {
+    runStatus: 'STOPPED', runOpen: true, turnRunning: '', steps: [], did: [], ports: 0, _watchBusy: () => false, _ensureBackgroundPort() { this.ports += 1; }, _withoutCaseName: (t) => t, _log() {},
+    async _sendBgMessage(type, p) { this.steps.push(p.op); return p.op === 'begin' ? { ok: true, request: { type: MSG.START_BATCH, payload: {} } } : { ok: true }; },
+    async _openForTurn() { this.did.push('aç'); }, async _act() { this.did.push('başla'); }
+  }, more);
+  let t = tab();
+  const run = t._runTurn('n1');
+  await sleep(5);
+  assert.deepEqual(t._stopTurn('n1'), { ok: true });
+  t.runOpen = false;
+  await run;
+  assert.deepEqual([t.did, t.steps, t.turnRunning], [[], ['begin'], ''], 'nothing is opened, nothing is told of it');
+  assert.ok(t.ports > 0, 'a hidden tab is woken');
+  // Let go in time: it begins; not at all: it is told
+  t = tab();
+  setTimeout(() => { t.runOpen = false; }, 10);
+  await t._runTurn('n2');
+  assert.deepEqual([t.did, t.steps], [['aç', 'başla'], ['begin', 'ready', 'done']]);
+  t = tab();
+  await t._runTurn('n3');
+  assert.deepEqual([t.did, t.steps], [[], ['begin', 'fail']]);
+  assert.equal(await tab({ runStatus: RUN_STATUS.PAUSED })._pageFree(), false, 'a paused run is not waited for');
+  // Another work's opening is waited for, one's own is not
+  assert.equal(await tab({ runOpen: false, turnRunning: 'n4' })._pageFree(), false);
+  assert.equal(await tab({ runOpen: false, turnRunning: 'n4' })._pageFree({ mine: 'n4' }), true);
+  assert.match(codeOf('ui/work-ui.js'), /j\.state === STATE\.WAITING && !j\.holds/);
+});
+
+// ---------- A work gives way in the middle of its case (2.1.0) ----------
+
+const tabSays = (runStatus, { tab = 9, done = 1, h = HX('d'), gives = true, ...more } = {}) => ({ type: 'sync', source: `tab:${tab}`, ...workLib.fromTab(tab, { runStatus, caseHash: h, pauseReason: 'USER', progress: { completed: done, total: 5 }, work: { open: true, gives }, ...more }) });
+const act = (s, a, now) => workLib.applyAction(s, a, now) || s;
+const LIST_REQ = { kind: 'list', short: true, key: 'list', tabId: 9 };
+
+test('giving way: a download lets a short work before it between two documents and is the same work after it', () => {
+  let s = act(null, tabSays('RUNNING'), 1000);
+  const id = s.jobs[0].id;
+  assert.equal(workLib.mustYield(s, 9), false, 'nobody waits');
+  assert.equal(workLib.mustYield(workLib.ask(s, { kind: 'download', key: 'download:e', h: HX('e'), tabId: 9 }, 1100).state, 9), false, 'a long work waits for its end');
+  const asked = workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, 2000);
+  assert.equal(asked.answer.queued.text, 'Dava dosyası gizleme sıraya alındı: Dava indirme, süren evrak bitince ara verecek.');
+  s = asked.state;
+  assert.deepEqual([workLib.mustYield(s, 9), workLib.mustYield(s, 5)], [true, false], 'only the page of the work under way');
+  // Its page is loaded with the run in the record
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 3000);
+  const mine = () => s.jobs.find((j) => j.id === id);
+  assert.deepEqual([mine().state, mine().kept, s.turn], ['yielded', true, jobIn(s, 'hide').id]);
+  assert.equal(workLib.turnOf(s, 9, true).run, '', 'the page does not go on with it now');
+  // What the tab tells meanwhile is another work's; the portal's menu loads the page again
+  s = act(s, { type: 'sync', source: 'tab:9', job: null }, 3100);
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 3200);
+  assert.deepEqual([mine().state, mine().kept], ['yielded', true]);
+  s = act(s, { type: 'end', id: jobIn(s, 'hide').id }, 4000);
+  assert.deepEqual([mine().call, s.turn], ['due', id]);
+  s = act(s, { type: 'called', id, tabId: 9 }, 4100);
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 5000);
+  assert.deepEqual(workLib.turnOf(s, 9, true), { run: 'refresh', id });
+  s = act(s, tabSays('RUNNING', { done: 3 }), 5100);
+  assert.deepEqual([s.jobs.length, mine().state, mine().kept, mine().progress.done, s.done.filter((d) => d.kind === 'download').length], [1, 'running', false, 3, 0]);
+  assert.deepEqual(s.notes, [], 'giving way is not told as an event');
+});
+
+test('giving way: a run that cannot be found again, or waits for a decision, keeps its page, and the reason is told', () => {
+  let s = act(null, tabSays('RUNNING', { gives: false }), 1000);
+  assert.match(workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, 2000).answer.queued.text, /Dava indirme bitince başlayacak\.$/);
+  s = act(null, tabSays('AWAITING_DECISION'), 1000);
+  const a = workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, 2000);
+  assert.match(a.answer.queued.text, /uzun dosya adları için sizden karar bekliyor; karar verilince süren evraktan sonra ara verecek\.$/);
+  assert.equal(workLib.mustYield(a.state, 9), false);
+  // The queue's own record says “running” while its case waits for the decision
+  let q = act(syncQueue(null, lineQueue(), 1000), { type: 'docs', done: 1, total: 4, held: true, gives: true, asks: 'naming', tabId: 5 }, 1100);
+  assert.match(workLib.ask(q, HIDE_REQ, 1200).answer.queued.text, /^Dava dosyası gizleme sıraya alındı: Birden çok dava, uzun dosya adları için sizden karar bekliyor;/);
+  q = act(q, { type: 'docs', done: 1, total: 4, held: true, gives: true, asks: '', tabId: 5 }, 1300);
+  q = syncQueue(q, lineQueue({ updatedAt: 1400 }), 1400);
+  assert.match(workLib.ask(q, HIDE_REQ, 1500).answer.queued.text, /Birden çok dava, süren evrak bitince ara verecek\.$/, 'what its page told stays over a change of its own record');
+});
+
+test('giving way: a paused download gives its tab up and is paused again after the short work', () => {
+  let s = act(act(null, tabSays('RUNNING'), 1000), tabSays('PAUSED'), 1100);
+  const id = s.jobs[0].id;
+  const mine = () => s.jobs.find((j) => j.id === id);
+  assert.deepEqual(workLib.pausedInTheWay(s), []);
+  const a = workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, 2000);
+  assert.match(a.answer.queued.text, /Dava indirme duraklatıldı; sekmesini bırakınca başlayacak\.$/);
+  s = a.state;
+  assert.deepEqual([workLib.pausedInTheWay(s), s.turn], [[9], '']);
+  assert.deepEqual(workLib.pausedInTheWay(workLib.ask(act(act(null, tabSays('RUNNING'), 1), tabSays('PAUSED'), 2), { kind: 'download', key: 'download:e', h: HX('e'), tabId: 9 }, 3).state), [], 'not for a long work');
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 3000);
+  assert.deepEqual([mine().state, mine().kept, jobIn(s, 'hide').call], ['paused', true, 'due']);
+  assert.match(workLib.whyText(mine(), 3000, s), /yine duraklatılmış olarak/);
+  s = act(s, { type: 'end', id: jobIn(s, 'hide').id }, 4000);
+  assert.deepEqual([mine().call, mine().restoring, workLib.stateOf(mine(), 4000).label], ['due', true, 'Duraklatıldı']);
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 5000);
+  assert.deepEqual([mine().state, mine().kept, s.turn], ['paused', false, '']);
+  assert.deepEqual(workLib.turnOf(s, 9, true), { run: 'refresh', id, paused: true });
+  s = act(s, tabSays('PAUSED'), 5100);
+  assert.equal(mine().state, 'paused');
+  assert.equal(workLib.holderOfTab(s, 9).id, id, 'in the memory of its page again');
+  assert.deepEqual(s.notes, []);
+  // Taken out of the line while the page was being given up: the run stays in its page
+  let c = workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, 6000).state;
+  c = act(c, { type: 'cancel', id: jobIn(c, 'hide').id }, 6100);
+  c = act(c, { type: 'load', tabId: 9, refresh: true }, 6200);
+  assert.deepEqual([c.jobs[0].kept, workLib.turnOf(c, 9, true).paused], [false, true]);
+});
+
+test('giving way: “Sürdür” and “Durdur” reach a download whose page is another work’s', () => {
+  let s = act(act(null, tabSays('RUNNING'), 1000), tabSays('PAUSED'), 1100);
+  const id = s.jobs[0].id;
+  s = workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, 2000).state;
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 3000);
+  const on = workLib.ask(s, { source: 'tab:9', kind: 'download', key: 'download', tabId: 9 }, 3100);
+  assert.equal(on.answer.queued.text, 'Dava indirme sürdürülecek: Dava dosyası gizleme bittikten sonra kendiliğinden sürecek.');
+  let r = act(on.state, { type: 'end', id: jobIn(on.state, 'hide').id }, 4000);
+  r = act(r, { type: 'load', tabId: 9, refresh: true }, 5000);
+  assert.deepEqual(workLib.turnOf(r, 9, true), { run: 'refresh', id }, 'it comes back running');
+  // Gone on with in the moment it was coming back paused
+  let m = act(s, { type: 'end', id: jobIn(s, 'hide').id }, 4000);
+  m = workLib.ask(m, { source: 'tab:9', kind: 'download', key: 'download', tabId: 9 }, 4100).state;
+  m = act(m, { type: 'load', tabId: 9, refresh: true }, 5000);
+  assert.deepEqual(workLib.turnOf(m, 9, true), { run: 'refresh', id });
+  const off = act(s, { type: 'cancel', id }, 3200);
+  assert.deepEqual([off.jobs.map((j) => j.kind), off.done[0].kind, off.done[0].state], [['hide'], 'download', 'stopped']);
+});
+
+test('giving way: a queue in the middle of a case, running or paused, comes back as it was', () => {
+  const cq = require('../src/shared/case-queue.js');
+  const mid = cq.applyAction(lineQueue(), { type: 'begin', h: HX('a') }, 1100);
+  const held = { type: 'docs', done: 1, total: 4, held: true, gives: true, tabId: 5 };
+  const away = (q) => {
+    let s = act(syncQueue(null, q, 1200), held, 1300);
+    s = workLib.ask(s, HIDE_REQ, 2000).state;
+    s = act(s, { type: 'load', tabId: 5, refresh: true, between: false }, 3000);
+    return s;
+  };
+  let s = away(mid);
+  assert.deepEqual([jobIn(s, 'queue').state, jobIn(s, 'queue').kept, jobIn(s, 'hide').call], ['yielded', true, 'due']);
+  const paused = cq.applyAction(mid, { type: 'pause', reason: 'USER', text: '' }, 1200);
+  // Paused by the user while it had given way: paused when it comes back
+  s = syncQueue(s, cq.applyAction(mid, { type: 'pause', reason: 'USER', text: '' }, 3100), 3100);
+  s = act(s, { type: 'end', id: jobIn(s, 'hide').id }, 4000);
+  s = syncQueue(s, paused, 4050);
+  assert.deepEqual([jobIn(s, 'queue').restoring, s.turn], [true, jobIn(s, 'queue').id]);
+  s = act(s, { type: 'load', tabId: 5, refresh: true }, 5000);
+  assert.deepEqual([jobIn(s, 'queue').state, jobIn(s, 'queue').holds, workLib.turnOf(s, 5, true).paused], ['paused', true, true]);
+  // Paused before: its page is asked for, then as above; stopped meanwhile: nothing is kept of it
+  s = act(syncQueue(null, paused, 1200), held, 1300);
+  s = workLib.ask(s, HIDE_REQ, 2000).state;
+  assert.deepEqual(workLib.pausedInTheWay(s), [5]);
+  s = act(s, { type: 'load', tabId: 5, refresh: true }, 3000);
+  assert.deepEqual([jobIn(s, 'queue').state, jobIn(s, 'queue').kept], ['paused', true]);
+  s = syncQueue(s, cq.applyAction(paused, { type: 'stop' }, 3100), 3100);
+  assert.deepEqual([jobIn(s, 'queue').state, jobIn(s, 'queue').kept], ['stopped', false]);
+  // A paused queue between two cases has nothing in its page: a download's record in that tab is not its own
+  let t = syncQueue(null, cq.applyAction(lineQueue(), { type: 'pause', reason: 'USER', text: '' }, 1200), 1200);
+  t = act(t, tabSays('RUNNING', { tab: 5 }), 1300);
+  t = workLib.ask(t, HIDE_REQ, 2000).state;
+  t = act(t, { type: 'load', tabId: 5, refresh: true }, 3000);
+  assert.deepEqual([jobIn(t, 'download').kept, Boolean(jobIn(t, 'queue').kept)], [true, false]);
+});
+
+test('giving way: a page that does not come back, a closed tab, a new tab id', () => {
+  const cq = require('../src/shared/case-queue.js');
+  let s = act(null, tabSays('RUNNING'), 1000);
+  s = workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, 2000).state;
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 3000);
+  const moved = act(s, { type: 'retab', from: 9, to: 90 }, 3100);
+  let m = act(moved, { type: 'end', id: jobIn(moved, 'hide').id }, 3200);
+  m = act(m, { type: 'load', tabId: 90, refresh: true }, 3300);
+  m = act(m, tabSays('RUNNING', { tab: 90, done: 2 }), 3400);
+  assert.deepEqual(m.jobs.map((j) => [j.kind, j.tabId, j.source]), [['download', 90, 'tab:90']]);
+  assert.deepEqual([act(s, { type: 'left', tabId: 9, closed: true }, 3100).done.some((d) => d.kind === 'download'), act(s, { type: 'left', tabId: 9, closed: true }, 3100).notes.map((n) => n.text).slice(0, 2).sort()], [true, ['Dava dosyası gizleme başlatılamadı: UYAP sekmesi kapandığı için sırada bekliyor.', 'Dava indirme yarıda kaldı: UYAP sekmesi kapandı. İnen dosyalar yerinde.']]);
+  s = act(s, { type: 'end', id: jobIn(s, 'hide').id }, 4000);
+  const late = workLib.applyAction(s, { type: 'expire' }, 4000 + workLib.START_MS + 1);
+  assert.deepEqual([late.jobs, late.turn, late.notes[0].tone], [[], '', 'warn'], 'the line goes on');
+  // The record is gone: nothing to go on with
+  assert.equal(act(s, { type: 'load', tabId: 9, refresh: false }, 4500).jobs.length, 0);
+  // A paused run of a queue that does not come back: its case is opened again when it is gone on with, not tried for ever
+  const paused = cq.applyAction(cq.applyAction(lineQueue(), { type: 'begin', h: HX('a') }, 1100), { type: 'pause', reason: 'USER', text: '' }, 1200);
+  let q = act(syncQueue(null, paused, 1200), { type: 'docs', done: 1, total: 4, held: true, gives: true, tabId: 5 }, 1300);
+  q = act(workLib.ask(q, HIDE_REQ, 2000).state, { type: 'load', tabId: 5, refresh: true }, 3000);
+  q = act(q, { type: 'end', id: jobIn(q, 'hide').id }, 4000);
+  q = workLib.applyAction(q, { type: 'expire' }, 4000 + workLib.START_MS + 1);
+  assert.deepEqual([jobIn(q, 'queue').state, jobIn(q, 'queue').kept, q.turn], ['paused', false, '']);
+});
+
+test('the check of the watch: another reading begins while it gives way, and it is the check again after it', () => {
+  const cw = require('../src/shared/case-watch.js');
+  const list = cw.applyAction({ list: null, run: null }, { type: 'add', cases: [{ h: HX('a'), q: 0, no: '2024/9001' }, { h: HX('b'), q: 0, no: '2024/9002' }], queries: [{ menu: 'dosya' }], every: 7, time: '17:30' }, 1000).list;
+  let st = cw.applyAction({ list, run: null }, { type: 'begin', id: 'w1', tabId: 9, hs: [HX('a'), HX('b')] }, 1000);
+  assert.equal(cw.applyAction(st, { type: 'begin', id: 'w2', tabId: 9, hs: [], listKeys: ['1'] }, 1100), null, 'one check at a time');
+  st = cw.applyAction(st, { type: 'caseEnd', h: HX('a'), outcome: cw.CASE_STATUS.CHECKED, newCount: 0 }, 1200);
+  st = cw.applyAction(st, { type: 'away' }, 1300);
+  const HOUR = 60 * 60 * 1000;
+  assert.equal(cw.isLiveRun(st.run, HOUR), true, 'it does not move meanwhile, and is not taken for one that hangs');
+  const two = cw.applyAction(st, { type: 'begin', id: 'w2', tabId: 9, hs: [], listKeys: ['1'] }, HOUR);
+  assert.deepEqual([two.run.id, two.run.before.id], ['w2', 'w1']);
+  const back = cw.applyAction(two, { type: 'end', id: 'w2' }, HOUR + 1000);
+  assert.deepEqual([back.run.id, back.run.done, back.run.away], ['w1', [HX('a')], true]);
+  const on = cw.applyAction(back, { type: 'back' }, HOUR + 2000);
+  assert.deepEqual([on.run.away, cw.nextCaseOfRun(on.run, on.list).h], [false, HX('b')]);
+  // The tab of a check leaves the portal: it is waited for until the user has logged in again and answered,
+  // however long that takes, also when it had not given way
+  assert.equal(cw.applyAction({ list, run: { ...two.run, tabId: 5 } }, { type: 'left', tabId: 9 }, HOUR), null, 'it had given way already');
+  const under = cw.applyAction({ list, run: { ...on.run, tabId: 9 } }, { type: 'left', tabId: 9 }, HOUR).run;
+  assert.deepEqual([under.away, cw.isLiveRun(under, 30 * HOUR)], [true, true]);
+  assert.equal(cw.applyAction({ list, run: under }, { type: 'tabClosed', tabId: 9 }, 30 * HOUR).run, null, 'until its tab is closed');
+  // Each is stopped by its own id; everything at once for a reset
+  assert.deepEqual([cw.applyAction(two, { type: 'stop', id: 'w1' }, HOUR).run.id, cw.applyAction(two, { type: 'stop', id: 'w1' }, HOUR).run.before], ['w2', null]);
+  assert.equal(cw.applyAction(two, { type: 'stop', id: 'w2' }, HOUR).run.id, 'w1');
+  assert.equal(cw.applyAction(two, { type: 'stop', all: true }, HOUR).run, null);
+  assert.equal(cw.applyAction(two, { type: 'tabClosed', tabId: 9 }, HOUR).run, null);
+  const moved = cw.applyAction(two, { type: 'retab', from: 9, to: 90 }, HOUR).run;
+  assert.deepEqual([moved.tabId, moved.before.tabId], [90, 90]);
+  // A case taken out of the watch by the reading leaves the check that waits as well
+  const drop = cw.applyAction(two, { type: 'drop', hs: [HX('b')] }, HOUR);
+  assert.deepEqual([drop.run.id, drop.run.before.hs], ['w2', [HX('a')]]);
+});
+
+test('giving way: the check of the watch between two cases; a reading of the list in between is a work of its own', async () => {
+  const cw = require('../src/shared/case-watch.js');
+  const run = { v: cw.applyAction({ list: null, run: null }, { type: 'begin', id: 'x', tabId: 9, hs: [], listKeys: ['1'] }, 1).run.v, id: 'w1', tabId: 9, hs: [HX('a'), HX('b')], done: [HX('a')], current: HX('b'), tries: {}, startedAt: Date.now(), updatedAt: Date.now() };
+  const w = lineWorker({ [cw.RUN_KEY]: run }, { tabs: [{ id: 9 }] });
+  await w.reconcileWork();
+  const a = await w.askTurn(LIST_REQ, { type: 'WATCH_CHECK', payload: { list: 'only' } });
+  assert.match(a.queued.text, /Takip denetimi, süren adım bitince ara verecek\.$/);
+  assert.equal((await w.turnOnLoad(9)).run, 'watch', 'the portal’s menu loaded the page in the middle of a case');
+  const id = jobIn(w.work(), 'watch').id;
+  w.store[cw.RUN_KEY] = { ...w.store[cw.RUN_KEY], current: '' };
+  assert.equal((await w.turnOnLoad(9)).run, '');
+  assert.deepEqual([jobIn(w.work(), 'watch').state, w.store[cw.RUN_KEY].away], ['yielded', true]);
+  await w.idle();
+  assert.deepEqual(w.did, ['WORK_RUN 9']);
+  // The reading begins with the same record and ends
+  await w.watch({ type: 'begin', id: 'w2', tabId: 9, hs: [], listKeys: ['1'] });
+  await w.idle();
+  assert.deepEqual(w.work().jobs.map((j) => [j.kind, j.state]).sort(), [['list', 'running'], ['watch', 'yielded']]);
+  await w.watch({ type: 'listDone', key: '1', ok: true });
+  await w.watch({ type: 'listEnd', text: '' });
+  await w.watch({ type: 'end', id: 'w2' });
+  await w.idle();
+  assert.deepEqual([w.work().done.map((d) => [d.kind, d.state]), jobIn(w.work(), 'watch').id, w.did[1]], [[['list', 'done']], id, 'reload 9']);
+  assert.equal((await w.turnOnLoad(9)).run, 'watch');
+  assert.equal(w.store[cw.RUN_KEY].away, false);
+  assert.equal(jobIn(w.work(), 'watch').state, 'running');
+});
+
+test('the record of a page refresh made lean: no evrak id, name or date is left, only what each document came to', () => {
+  const rr = require('../src/shared/refresh-record.js');
+  const record = {
+    v: 1, caseHash: HX('d'), savedAt: 1000, totalPages: 2, query: { menu: 'dosya' }, selection: [HX('1')],
+    items: [
+      { docHash: HX('1'), inMemoryEvrakId: 'EVRAK-77', label: 'Dilekçe', date: '01.02.2024', runOutcome: 'downloaded', savedGlobalNo: '4455' },
+      { docHash: HX('2'), inMemoryEvrakId: 'EVRAK-78', parentEvrakId: 'EVRAK-77', label: 'Ek 1', runOutcome: '' },
+      { docHash: HX('3'), inMemoryEvrakId: 'EVRAK-79', label: 'Karar', runOutcome: 'failed' }
+    ]
+  };
+  const lean = rr.leanRecord(record);
+  assert.deepEqual(lean.outcomes, [[HX('1'), 'downloaded', '4455'], [HX('3'), 'failed', '']]);
+  assert.ok(!/EVRAK-|Dilekçe|Karar|01\.02/.test(JSON.stringify(lean)));
+  assert.deepEqual([lean.items, lean.rescan, lean.selection], [null, true, [HX('1')]]);
+  assert.deepEqual(rr.leanRecord(lean).outcomes, lean.outcomes, 'made lean twice: nothing is lost');
+  const TTL = 15 * 60 * 1000;
+  assert.deepEqual([rr.isRecordUsable(record, 1000 + TTL + 1, TTL), rr.isRecordUsable(lean, 1000 + 10 * TTL, TTL)], [false, true]);
+});
+
+test('the background: a run put away is made lean before 15 minutes are over, and let go when nobody comes back to it', async () => {
+  const cq = require('../src/shared/case-queue.js');
+  const KEY = 'katip_yenile_surdur_5';
+  const mid = cq.applyAction(lineQueue(), { type: 'begin', h: HX('a') }, 1100);
+  const away = async () => {
+    const w = lineWorker({ katip_dava_kuyrugu: mid });
+    await w.reconcileWork();
+    await w.askTurn({ kind: 'list', short: true, key: 'list', tabId: 5 }, { type: 'WATCH_CHECK', payload: {} });
+    await w.saveRefreshRecord(5, { v: 1, caseHash: HX('a'), items: [{ docHash: HX('1'), inMemoryEvrakId: 'EVRAK-1', runOutcome: 'downloaded' }] });
+    await w.turnOnLoad(5);
+    await w.idle();
+    return w;
+  };
+  let w = await away();
+  w.store[KEY].savedAt = Date.now() - 12 * 60 * 1000;
+  await w.expireWork();
+  assert.ok(Array.isArray(w.store[KEY].items));
+  w.store[KEY].savedAt = Date.now() - 14 * 60 * 1000;
+  await w.expireWork();
+  assert.ok(!JSON.stringify(w.store[KEY]).includes('EVRAK-1'));
+  w.store[KEY].savedAt = Date.now() - 3 * 60 * 60 * 1000;
+  assert.deepEqual((await w.takeRefreshRecord(5)).outcomes, [[HX('1'), 'downloaded', '']]);
+  // The computer slept: made lean when its page is loaded, not used as it was
+  w = await away();
+  w.store[KEY].savedAt = Date.now() - 60 * 60 * 1000;
+  await w.endTurn(jobIn(w.work(), 'list').id);
+  await w.idle();
+  assert.equal((await w.turnOnLoad(5)).run, 'refresh');
+  assert.equal(w.store[KEY].lean, true);
+  // The queue is stopped while its page is another work's
+  w = await away();
+  const stopped = cq.applyAction(w.store.katip_dava_kuyrugu, { type: 'stop' }, Date.now());
+  w.store.katip_dava_kuyrugu = stopped;
+  await w.updateWork({ type: 'sync', source: 'queue', job: workLib.fromQueue(stopped) });
+  assert.equal(w.store[KEY], undefined);
+  // A record no work comes back to is not kept either
+  w = lineWorker({}, { refresh: true });
+  assert.equal((await w.turnOnLoad(5)).run, '');
+  assert.equal(w.store[KEY], undefined);
+});
+
+test('the background: a paused page is asked to give way; a download stopped while away writes the originals that waited', async () => {
+  const w = lineWorker({ bekleyenler: [9] });
+  await w.idle();
+  await w.updateWork(tabSays('PAUSED'));
+  await w.askTurn({ ...HIDE_REQ, tabId: 9 }, { op: 'hide', kind: 'hide', items: [{}] });
+  await w.idle();
+  assert.deepEqual(w.did, ['WORK_YIELD 9']);
+  await w.expireWork();
+  assert.deepEqual(w.did, ['WORK_YIELD 9', 'WORK_YIELD 9'], 'told again when it was not heard');
+  await w.saveRefreshRecord(9, { v: 1, caseHash: HX('d'), items: [] });
+  await w.turnOnLoad(9);
+  await w.idle();
+  const dl = jobIn(w.work(), 'download');
+  assert.equal(dl.kept, true);
+  await w.updateWork({ type: 'cancel', id: dl.id });
+  await w.idle();
+  assert.equal(w.store.katip_yenile_surdur_9, undefined);
+  assert.ok(w.did.includes('flush 9'), w.did.join());
+});
+
+test('the UYAP tab: documents under way finish before the page is given up; an unanswered question gives nothing up', async () => {
+  const { RUN_STATUS, MSG } = constants;
+  const refreshSignal = () => Object.assign(new Error('x'), { code: 'SESSION_REFRESH' });
+  const scope = { RUN_STATUS, MSG, refreshSignal, DOMException, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms > 1000 ? 5 : ms); }) };
+  const Pool = tabMethods('    async _runItemsPool(', '    async _downloadPlannedItems(', scope);
+  const Ask = tabMethods('    async _isYieldDue(', '    /** The query the open case is found by again', scope);
+  const Wait = tabMethods('    async _waitIfPausedOrAborted(signal) {', '    pauseBatch(', scope);
+  const page = (more = {}) => {
+    const t = Object.assign(new Pool(), { settings: { maxConcurrency: 2 }, runStatus: RUN_STATUS.RUNNING, refreshQuery: {}, downloading: true, runOpen: true, pauseResolvers: [], done: [], sent: [], _isRefreshDue: () => false }, more);
+    for (const [C, names] of [[Ask, ['_isYieldDue', '_pageCanBeGiven', 'giveWay']], [Wait, ['_waitIfPausedOrAborted']]]) for (const n of names) t[n] = C.prototype[n];
+    t._sendBgMessage = async (type) => { t.sent.push(type); return t.answer ? t.answer() : { ok: true, yield: false }; };
+    t._processItemWithRetries = async (item) => { await new Promise((resolve) => { setTimeout(resolve, item.ms || 1); }); t.done.push(item.n); };
+    return t;
+  };
+  const items = (n, ms) => Array.from({ length: n }, (_, i) => ({ n: i, ms: ms && ms[i] }));
+  let t = page();
+  t.answer = () => ({ ok: true, yield: t.done.length > 0 });
+  await assert.rejects(t._runItemsPool(items(6, [1, 40]), null, {}), (e) => e.code === 'SESSION_REFRESH');
+  assert.deepEqual(t.done, [0, 1], 'the slow one is not cut off, no other is begun');
+  // Nothing is left to download: the run ends instead of giving way
+  t = page({ settings: { maxConcurrency: 1 } });
+  t.answer = () => ({ ok: true, yield: t.done.length === 2 });
+  await t._runItemsPool(items(2), null, {});
+  assert.deepEqual(t.done, [0, 1]);
+  // The background does not answer, or the case could not be found again
+  t = page();
+  t.answer = () => new Promise(() => {});
+  await t._runItemsPool(items(3), null, {});
+  assert.equal(t.done.length, 3);
+  t = page({ refreshQuery: null, answer: () => ({ ok: true, yield: true }) });
+  await t._runItemsPool(items(2), null, {});
+  assert.deepEqual([t.done.length, t.sent.length], [2, 0]);
+  // Paused: the page is given up when asked for, where it can be
+  t = page({ runStatus: RUN_STATUS.PAUSED });
+  const waits = t._runItemsPool(items(3), null, {});
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  t.giveWay();
+  await assert.rejects(waits, (e) => e.code === 'SESSION_REFRESH');
+  assert.deepEqual(t.done, []);
+  const how = (more) => page({ runStatus: RUN_STATUS.PAUSED, downloading: false, ...more })._pageCanBeGiven();
+  assert.deepEqual([
+    how({}), how({ awayRecord: {} }), how({ downloading: true, yieldOff: true }), how({ runOpen: false, queueRun: { opened: false } }), how({ runOpen: true, queueRun: { opened: true } }),
+    how({ runOpen: false, queueMergeWait: true }), how({ runOpen: false, queueMergeWait: true, mergeJobTaken: true })
+  ], ['', 'record', '', 'load', '', '', 'load']);
+  t = page({ runStatus: RUN_STATUS.PAUSED, downloading: false, runOpen: false, queueRun: { opened: false } });
+  t.giveWay();
+  t.giveWay();
+  assert.deepEqual(t.sent, [MSG.QUEUE_RELOAD], 'loaded again once');
+});
+
+test('giving way: “Sürdür” is not lost while a short work goes on in the same tab under its own name', () => {
+  let s = act(act(null, tabSays('RUNNING'), 1000), tabSays('PAUSED'), 1100);
+  const id = s.jobs[0].id;
+  s = workLib.ask(s, { ...HEARINGS_REQ, tabId: 9 }, 2000).state;
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 3000);
+  s = workLib.ask(s, { ...HEARINGS_REQ, tabId: 9 }, 3100).state;
+  s = act(s, { type: 'sync', source: 'tab:9', ...workLib.fromTab(9, { runStatus: 'IDLE', work: { hearingsUntil: 90000 } }) }, 3200);
+  assert.equal(jobIn(s, 'hearings').source, 'tab:9');
+  // Its menu loads the page while the record of the run is there: the run is not gone on with before its turn
+  const menu = act(s, { type: 'load', tabId: 9, refresh: true }, 3250);
+  assert.deepEqual([workLib.turnOf(menu, 9, true).run, jobIn(menu, 'download').kept], ['', true]);
+  const on = workLib.ask(s, { source: 'tab:9', kind: 'download', key: 'download', tabId: 9 }, 3300);
+  assert.match(on.answer.queued.text, /^Dava indirme sürdürülecek: Duruşma sorgusu bittikten sonra/);
+  assert.equal(on.state.jobs.find((j) => j.id === id).state, 'yielded');
+});
+
+test('the background: a paused run that is away is looked after every minute; one given back late is not lost on the way to its case', async () => {
+  let w = lineWorker();
+  await w.idle();
+  await w.updateWork(tabSays('PAUSED'));
+  await w.askTurn({ ...HIDE_REQ, tabId: 9 }, { op: 'hide', kind: 'hide', items: [{}] });
+  const record = { v: 1, caseHash: HX('d'), items: [{ docHash: HX('1'), inMemoryEvrakId: 'EVRAK-1', runOutcome: 'downloaded' }] };
+  await w.saveRefreshRecord(9, record);
+  // The short work has begun and nothing else waits: only the paused run is away
+  await w.updateWork({ type: 'load', tabId: 9, refresh: true });
+  const s = w.work();
+  Object.assign(jobIn(s, 'hide'), { starting: false, call: '', startBy: 0, source: 'hide' });
+  w.store[workLib.WORK_KEY] = s;
+  w.clock.on = null;
+  await w.updateWork({ type: 'note', text: 'x' });
+  assert.notEqual(w.clock.on, false, 'the minute alarm is not let go');
+  // Given back 13 minutes after it was put away: the case is still to be opened, the page may be loaded once more
+  w = lineWorker();
+  await w.updateWork(tabSays('RUNNING'));
+  await w.saveRefreshRecord(9, record);
+  w.store.katip_yenile_surdur_9.savedAt = Date.now() - 13 * 60 * 1000;
+  assert.equal((await w.turnOnLoad(9)).run, 'refresh');
+  assert.equal(w.store.katip_yenile_surdur_9.lean, true);
+  w.store.katip_yenile_surdur_9.savedAt = Date.now() - 16 * 60 * 1000;
+  assert.equal((await w.turnOnLoad(9)).run, 'refresh', 'the portal’s menu loaded the page again');
+});
+
+test('the background: a reading of the list that hangs does not hold the line; the check that gave way to it goes on', async () => {
+  const cw = require('../src/shared/case-watch.js');
+  const old = Date.now() - 11 * 60 * 1000;
+  const v = cw.applyAction({ list: null, run: null }, { type: 'begin', id: 'x', tabId: 9, hs: [], listKeys: ['1'] }, 1).run;
+  const check = { ...v, id: 'w1', list: undefined, hs: [HX('a'), HX('b')], done: [HX('a')], startedAt: old, updatedAt: old, away: true };
+  const w = lineWorker({ [cw.RUN_KEY]: check }, { tabs: [{ id: 9 }] });
+  await w.reconcileWork();
+  await w.askTurn(LIST_REQ, { type: 'WATCH_CHECK', payload: {} });
+  await w.updateWork({ type: 'load', tabId: 9, checkBetween: true });
+  await w.idle();
+  // Both in the record, the reading has not moved for 11 minutes (the computer slept)
+  await w.updateWork({ type: 'sync', source: 'watch', job: { ...workLib.fromWatch({ ...v, id: 'w2', updatedAt: Date.now() }) }, under: workLib.fromWatch(check) });
+  assert.deepEqual(w.work().jobs.map((j) => [j.kind, j.source]).sort(), [['list', 'watch'], ['watch', 'watch:kept']]);
+  w.store[cw.RUN_KEY] = { ...v, id: 'w2', updatedAt: old, before: check };
+  await w.expireWork();
+  await w.idle();
+  assert.deepEqual([w.store[cw.RUN_KEY].id, w.work().jobs.map((j) => [j.kind, j.source])], ['w1', [['watch', 'watch']]]);
+  assert.equal(w.did.at(-1), 'reload 9');
+  assert.equal((await w.turnOnLoad(9)).run, 'watch');
+  // Its tab leaves the portal and comes back while the reading goes on: asked about, and one that gave way again after it
+  let s = act(null, { type: 'sync', source: 'watch', job: workLib.fromWatch(check) }, 1000);
+  s = act(workLib.ask(s, LIST_REQ, 1100).state, { type: 'load', tabId: 9, checkBetween: true }, 1200);
+  s = act(s, { type: 'sync', source: 'watch', job: workLib.fromWatch({ ...v, id: 'w2', tabId: 5, updatedAt: 1300 }), under: workLib.fromWatch(check) }, 1300);
+  s = act(s, { type: 'left', tabId: 9 }, 1400);
+  s = act(s, { type: 'load', tabId: 9 }, 1500);
+  assert.equal(s.jobs.find((j) => j.source === 'watch:kept').held, 'left');
+  s = act(s, { type: 'release' }, 1600);
+  assert.deepEqual([s.jobs.find((j) => j.source === 'watch:kept').state, s.jobs.find((j) => j.source === 'watch:kept').held], ['yielded', '']);
+});
+
+test('the UYAP tab: a run put back paused keeps no evrak id while it waits, and its whole record again once it goes on', async () => {
+  const { RUN_STATUS, MSG } = constants;
+  const refreshRecord = require('../src/shared/refresh-record.js');
+  const refreshSignal = () => Object.assign(new Error('x'), { code: 'SESSION_REFRESH' });
+  const Here = tabMethods('    async _waitHere(record, signal) {', '    async _resumeAfterRefresh(', { RUN_STATUS, MSG, refreshRecord });
+  const Wait = tabMethods('    async _waitIfPausedOrAborted(signal) {', '    pauseBatch(', { RUN_STATUS, refreshSignal, DOMException });
+  const saved = [];
+  const t = Object.assign(new Here(), { runStatus: RUN_STATUS.PAUSED, pauseResolvers: [], async _sendBgMessage(type, p) { saved.push([type, p]); return { ok: true }; }, _pauseToKeep: () => ({ reason: 'USER' }), _waitIfPausedOrAborted: Wait.prototype._waitIfPausedOrAborted });
+  const record = { v: 1, caseHash: HX('d'), items: [{ docHash: HX('1'), inMemoryEvrakId: 'EVRAK-1', runOutcome: 'downloaded' }], paused: { reason: 'USER' } };
+  const waits = t._waitHere(record, null);
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  assert.equal(saved.length, 1);
+  assert.ok(!JSON.stringify(saved[0]).includes('EVRAK-1') && saved[0][1].stay === true && saved[0][1].record.paused.reason === 'USER');
+  t.runStatus = RUN_STATUS.RUNNING;
+  for (const r of t.pauseResolvers.splice(0)) r();
+  await waits;
+  assert.deepEqual([saved[1][0], saved[1][1].stay, saved[1][1].record.items.length, saved[1][1].record.paused], [MSG.SAVE_REFRESH_RECORD, true, 1, null]);
+  // One that runs writes nothing
+  await t._waitHere(record, null);
+  assert.equal(saved.length, 2);
+  // “Sonraki evrakları dene” is in the record: the portal's menu may load the page right after it
+  Object.assign(t, { runStatus: RUN_STATUS.PAUSED, pauseReason: 'ERROR_STREAK', errorStreakGuardOff: false, deniedGuardOff: false });
+  const again = t._waitHere(record, null);
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  Object.assign(t, { runStatus: RUN_STATUS.RUNNING, streakDecision: 'skip' });
+  for (const r of t.pauseResolvers.splice(0)) r();
+  await again;
+  assert.deepEqual(saved.at(-1)[1].record.guardsOff, [true, false]);
+});
+
+test('the UYAP tab: failed documents tried again give way; the documents of a run stopped half way are not begun after it', async () => {
+  const { RUN_STATUS, MSG } = constants;
+  const src = tabMethods('    async retryFailedItems() {', '    /**\n     * A run (also while paused', {
+    RUN_STATUS, MSG, RUN_OUTCOME: { NOT_SELECTED: 'secilmedi', FAILED: 'failed' }, TYPE_CHECK: { FAILED: 'f' }, bridge: { prepare: async () => {} }, logNames: {}, console
+  });
+  const item = (n, runOutcome) => ({ docHash: `h${n}`, runIndex: n, runOutcome });
+  const kept = [];
+  const t = Object.assign(new src(), {
+    failedItems: [item(1, 'failed'), item(2, 'failed')], lastRunItems: [item(0, 'downloaded'), item(1, 'failed'), item(2, 'failed'), item(3, ''), item(4, '')], typeChecks: [], progress: { completed: 1, skipped: 0, totalPages: 1 },
+    refreshQuery: {}, _isRunActive: () => false, _queryToReturn: () => null, runOutcomes: []
+  });
+  for (const m of ['_log', '_logRunSettings', '_beginCaseLog', '_ensureBackgroundPort', '_emitStateUpdate', '_closeBackgroundPortIfIdle', '_saveCaseLog', 'getPublicState']) t[m] = () => ({});
+  t._flushHeld = async () => {};
+  t._retryEachPage = async (items) => { items[0].runOutcome = 'downloaded'; throw Object.assign(new Error('x'), { code: 'SESSION_REFRESH' }); };
+  t._performSessionRefresh = async (items, pages, signal, more) => { kept.push(items.map((it) => it.runOutcome), more.selection, t.retryRun); throw Object.assign(new Error('dur'), { name: 'AbortError' }); };
+  await t.retryFailedItems();
+  assert.deepEqual(kept, [['downloaded', 'failed', '', 'secilmedi', 'secilmedi'], ['h2'], true]);
+  assert.equal(t.lastRunItems[3].runOutcome, '', 'the list of the page is left as it was');
+});
+
+// ---------- Special cases of the line (2.1.0) ----------
+
+const SYNC_REQ = { kind: 'syncOpen', short: true, key: 'syncOpen:e', h: HX('e'), tabId: 5 };
+
+test('the line stops when the session ends: nothing waiting is begun or lost, and the user is asked once at the next login', () => {
+  const cq = require('../src/shared/case-queue.js');
+  const q = lineQueue();
+  let s = syncQueue(null, q, 1000);
+  s = workLib.ask(s, HIDE_REQ, 1100).state;
+  s = workLib.ask(s, { kind: 'download', key: 'download:d', h: HX('d'), tabId: 9 }, 1200).state;
+  s = syncQueue(s, cq.applyAction(q, { type: 'pause', reason: cq.PAUSE.SESSION, text: 'x' }, 2000), 2000);
+  assert.deepEqual([s.turn, s.jobs.map((j) => [j.kind, j.state, j.held || ''])], ['', [['queue', 'paused', ''], ['hide', 'waiting', 'session'], ['download', 'waiting', 'session']]]);
+  assert.ok(s.notes.some((n) => n.text === 'UYAP oturumu sona erdiği için iş sırası durdu: 2 iş bekliyor. Portala giriş yapılınca sürdürülüp sürdürülmeyeceği sorulur.'));
+  assert.equal(workLib.isBusy(s), false, 'the question is not held back by what it is about');
+  assert.deepEqual(workLib.heldQuestion(s, 5), { count: 3, text: 'UYAP oturumu sona erdiği için iş sırası durdu: 3 iş bekliyor. Sürdürülsün mü?' });
+  assert.equal(workLib.heldQuestion(s, 9).count, 2, 'the queue is asked about in its own tab');
+  assert.match(workLib.whyText(jobIn(s, 'hide'), 0, s), /iş sırası durdu; portala giriş yapılıp sıra sürdürülünce başlayacak\.$/);
+  // Not asked about before a page is logged in: another tab may still show its old menu
+  assert.deepEqual([s.out, act(s, { type: 'login', tabId: 9 }, 2500).out], [true, false]);
+  // Neither a page load nor the time nor a page that asks to give way begins any of it
+  for (const a of [{ type: 'load', tabId: 5, between: true }, { type: 'load', tabId: 9 }]) assert.equal((act(s, a, 3000) || s).turn, '');
+  // Left for later: not asked again, until the line stops anew
+  const later = act(s, { type: 'later', tabId: 5 }, 3000);
+  assert.equal(workLib.heldQuestion(later, 5).count, 0);
+  assert.equal(workLib.heldQuestion(act(later, { type: 'session', tabId: 5 }, 4000), 5).count, 2);
+  // A work asked for meanwhile is begun at once; what was left stays where it is
+  const other = workLib.ask(later, SYNC_REQ, 4000);
+  assert.ok(other.answer.go);
+  assert.equal(jobIn(act(other.state, { type: 'end', id: other.answer.go }, 5000), 'hide').state, 'waiting');
+  // Asked for again while it is held: told that the line stopped, not that it goes on
+  assert.match(workLib.ask(s, { kind: 'download', key: 'download:d', h: HX('d'), tabId: 9 }, 5000).answer.error, /İşler sayfasından sürdürülebilir\.$/);
+  // Gone on with: the short one first, then the long ones in their order
+  const on = act(s, { type: 'release' }, 6000);
+  assert.deepEqual([on.turn, jobIn(on, 'hide').call], [jobIn(on, 'hide').id, 'due']);
+  // “Giriş yaptım, devam et” on the paused run itself goes on with the line as well
+  const own = workLib.ask(s, { kind: 'queue', source: 'queue', key: 'queue', tabId: 5 }, 6000);
+  assert.ok(own.answer.go && own.state.jobs.every((j) => !j.held));
+});
+
+test('the line stops: a login page in another tab says nothing about a work that goes on; one that gave way is kept', () => {
+  let s = workLib.ask(act(null, tabSays('RUNNING'), 1000), { ...HIDE_REQ, tabId: 9 }, 1100).state;
+  assert.equal(workLib.applyAction(s, { type: 'session', tabId: 5 }, 1200), null, 'the tab that works would know');
+  // The run gave way, and the short work before it finds the session over
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 2000);
+  s = act(s, { type: 'session', tabId: 9 }, 3000);
+  s = act(s, { type: 'end', id: jobIn(s, 'hide').id }, 3100);
+  assert.deepEqual([jobIn(s, 'download').state, jobIn(s, 'download').held, s.turn], ['yielded', 'session', '']);
+  // The tab has room for one run put away: another long work waits for it, a short one does not
+  const long = workLib.ask(s, { kind: 'download', key: 'download:e', h: HX('e'), tabId: 9 }, 4000);
+  assert.match(long.answer.queued.text, /: Dava indirme ara verdi; sürdürülüp bitince ya da durdurulunca başlayacak\.$/);
+  assert.ok(workLib.ask(s, { ...HIDE_REQ, key: 'hide:2', tabId: 9 }, 4000).answer.go);
+  assert.ok(workLib.ask(s, { kind: 'download', key: 'download:e', h: HX('e'), tabId: 5 }, 4000).answer.go, 'another tab');
+  // Its own “Sürdür”
+  const on = workLib.ask(s, { kind: 'download', source: 'tab:9', key: 'download', tabId: 9 }, 5000);
+  assert.deepEqual([jobIn(on.state, 'download').state, jobIn(on.state, 'download').call], ['running', 'due']);
+});
+
+test('a download that gave way and whose tab leaves the portal is not lost; one paused by the user comes back paused, unasked', () => {
+  let s = workLib.ask(act(null, tabSays('RUNNING', { done: 2 }), 1000), { ...HIDE_REQ, tabId: 9 }, 1100).state;
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 2000);
+  s = act(s, { type: 'left', tabId: 9 }, 3000);
+  assert.deepEqual([jobIn(s, 'download').state, jobIn(s, 'download').held, s.notes.some((n) => n.text === 'Dava indirme ara verdi: UYAP sekmesi portalda değil. İnen dosyalar yerinde.')], ['yielded', 'left', true]);
+  // The short work whose turn had come, and whose case was being opened there, stays in the line as well
+  assert.deepEqual([jobIn(s, 'hide').state, jobIn(s, 'hide').held, s.turn], ['waiting', 'left', '']);
+  assert.equal(act(s, { type: 'left', tabId: 9 }, 3100).notes.length, s.notes.length, 'told once');
+  s = act(s, { type: 'cancel', id: jobIn(s, 'hide').id }, 3200);
+  s = act(s, { type: 'load', tabId: 9, refresh: true }, 4000);
+  assert.deepEqual([workLib.heldQuestion(s, 5, [9]).count, workLib.heldQuestion(s, 5, []).count], [0, 1], 'not asked in another tab while its own is off the portal');
+  assert.equal(act(s, { type: 'later', tabId: 5, off: [9] }, 4100).jobs[0].told, false, '“Sonra” there says nothing about it');
+  assert.deepEqual([workLib.turnOf(s, 9, true).run, workLib.heldQuestion(s, 9).text], ['', 'UYAP sekmesi portaldan ayrıldığı için iş sırası durdu: 1 iş bekliyor. Sürdürülsün mü?']);
+  s = act(s, { type: 'release' }, 5000);
+  assert.equal(jobIn(s, 'download').call, 'due');
+  s = act(act(s, { type: 'called', id: s.turn, tabId: 9 }, 5100), { type: 'load', tabId: 9, refresh: true }, 5200);
+  assert.deepEqual(workLib.turnOf(s, 9, true).run, 'refresh');
+  // Paused by the user before it was put away
+  const paused = { ...s, turn: '', jobs: [{ ...jobIn(s, 'download'), state: 'paused', reason: 'USER', source: 'kept:9', kept: true, held: '', starting: false }] };
+  let p = act(paused, { type: 'left', tabId: 9 }, 6000);
+  assert.deepEqual([p.jobs[0].held, p.turn, workLib.heldQuestion(p, 9).count], ['left', '', 0]);
+  p = act(p, { type: 'load', tabId: 9 }, 7000);
+  assert.equal(p.turn, '', 'not on a page that may be the login page');
+  p = act(p, { type: 'login', tabId: 9 }, 7100);
+  assert.deepEqual([p.jobs[0].restoring, p.jobs[0].call], [true, 'due'], 'its page is loaded for it again');
+  // The same when the session ended while a short work had its page
+  let e = act({ ...paused, notes: [] }, { type: 'session', tabId: 9 }, 6000);
+  assert.deepEqual([e.jobs[0].held, workLib.heldQuestion(e, 9).count], ['session', 0]);
+  e = act(e, { type: 'login', tabId: 9 }, 7000);
+  assert.equal(e.jobs[0].call, 'due');
+});
+
+test('the background and the line: a work whose turn comes on a login page stays in the line with what it is to do, and is begun once it is gone on with', async () => {
+  const w = lineWorker({ katip_dava_kuyrugu: lineQueue() }, { ended: true });
+  await w.askTurn(HIDE_REQ, { op: 'hide', kind: 'hide', items: [{ no: '2024/9001' }] });
+  await w.askTurn(SYNC_REQ, { op: 'syncOpen', caseHash: HX('e') });
+  delete w.store.katip_dava_kuyrugu;
+  await w.updateWork({ type: 'sync', source: 'queue', job: null, outcome: 'drop' });
+  await w.idle();
+  assert.deepEqual([w.did, w.work().jobs.map((j) => [j.kind, j.state, j.held]), w.requests()], [[], [['hide', 'waiting', 'session'], ['syncOpen', 'waiting', 'session']], 2], 'nothing begun, and nobody asked before a page is logged in');
+  assert.equal(w.work().notes.filter((n) => /iş sırası durdu/.test(n.text)).length, 1, 'told once, not for each work');
+  // Logged in again (a worker of its own: this one was stopped meanwhile)
+  const next = lineWorker({ ...w.store });
+  await next.reconcileWork();
+  await next.idle();
+  assert.deepEqual(next.did, [], 'not by itself');
+  assert.deepEqual(await next.releaseLine(5), { ok: true });
+  await next.idle();
+  assert.equal(next.did[0], 'hide hide 1 5');
+  // A work goes on in another tab as the page is loaded: the question is offered when it is over
+  let s = workLib.ask(null, SYNC_REQ, Date.now()).state;
+  s = { ...s, turn: '', jobs: s.jobs.map((j) => ({ ...j, state: 'waiting', held: 'left', starting: false, begun: false })) };
+  const go = workLib.ask(s, { ...HIDE_REQ, tabId: 9 }, Date.now());
+  const offers = lineWorker({ [workLib.WORK_KEY]: go.state });
+  await offers.idle();
+  assert.deepEqual(offers.did, []);
+  await offers.endTurn(go.answer.go);
+  await offers.idle();
+  assert.deepEqual(offers.did, ['WORK_OFFER 5']);
+  // A run put away goes on in its own tab only: not offered in another one while that tab is off the portal
+  const kept = { ...s, jobs: [{ ...s.jobs[0], kind: 'download', state: 'yielded', source: 'kept:9', kept: true, tabId: 9 }] };
+  const other = workLib.ask(kept, HIDE_REQ, Date.now());
+  const lone = lineWorker({ [workLib.WORK_KEY]: other.state }, { tabs: [{ id: 5 }, { id: 9, url: 'https://giris.example/' }] });
+  await lone.idle();
+  await lone.endTurn(other.answer.go);
+  await lone.idle();
+  assert.deepEqual(lone.did.filter((x) => x.startsWith('WORK_OFFER')), []);
+  assert.deepEqual(await lineWorker({}).releaseLine(5), { ok: true, none: true }, 'answered in another tab meanwhile');
+});
+
+test('the background and the line: a paused queue is gone on with in its own tab; tabs closed or off the portal meanwhile are seen when the worker starts', async () => {
+  const cq = require('../src/shared/case-queue.js');
+  const paused = cq.applyAction(lineQueue(), { type: 'pause', reason: cq.PAUSE.SESSION, text: 'x' }, 1100);
+  let w = lineWorker({ katip_dava_kuyrugu: paused });
+  await w.reconcileWork();
+  await w.askTurn({ kind: 'download', key: 'download:d', h: HX('d'), tabId: 77, needs: true }, { type: 'START_BATCH', payload: {} });
+  assert.deepEqual(await w.releaseLine(5), { ok: true });
+  assert.ok(w.did.includes('QUEUE_RESUME 5'));
+  const work = act(syncQueue(null, lineQueue(), 1000), { type: 'sync', source: 'tab:9', ...workLib.fromTab(9, { runStatus: 'PAUSED', caseHash: HX('d') }) }, 1100);
+  w = lineWorker({ [workLib.WORK_KEY]: work }, { tabs: [{ id: 9, url: 'https://giris.example/' }] });
+  await w.idle();
+  assert.deepEqual(w.did, ['closed 5', 'left 9'], 'looked at as the worker starts');
+});
+
+test('a case to hide that waits in the queue: asked first; hidden after its download, never after one that was not complete', async () => {
+  const cq = require('../src/shared/case-queue.js');
+  const item = (c) => ({ h: HX(c), key: '1', no: '2024/9001', court: 'Örnek Mahkeme', type: 'Dava' });
+  const S = cq.CASE_STATUS;
+  let w = lineWorker({ katip_dava_kuyrugu: lineQueue() });
+  await w.reconcileWork();
+  const asked = await w.startHideJob('hide', [item('b'), item('e')]);
+  assert.deepEqual([asked.clash, asked.askedAt > 0], [[{ h: HX('b'), now: false, queue: true }], true]);
+  assert.deepEqual([w.did, w.requests()], [[], 0], 'nothing is begun before the user has chosen');
+  const r = await w.startHideJob('hide', [item('b'), item('e')], 'after');
+  assert.equal(r.queued.text, 'Dava dosyası gizleme sıraya alındı: Önce indirilmesi istenen davanın indirilmesi bitince başlayacak.');
+  // The queue does not give way for it before
+  await w.turnOnLoad(5);
+  await w.idle();
+  assert.deepEqual([w.did, jobIn(w.work(), 'queue').state], [[], 'running']);
+  const end = (q, outcome) => cq.applyAction(cq.applyAction(q, { type: 'begin', h: HX('b') }, 2000), { type: 'end', h: HX('b'), outcome }, 2100);
+  const settle = async (outcome) => {
+    const x = lineWorker(JSON.parse(JSON.stringify(w.store)));
+    x.store.katip_dava_kuyrugu = end(x.store.katip_dava_kuyrugu, outcome);
+    await x.updateWork({ type: 'sync', source: 'queue', job: workLib.fromQueue(x.store.katip_dava_kuyrugu) });
+    await x.turnOnLoad(5);
+    await x.idle();
+    return x;
+  };
+  // It ended while the question was on screen: what the user was asked about counts, not what is left of it
+  const late = async (outcome) => {
+    const x = lineWorker({ katip_dava_kuyrugu: end(lineQueue(), outcome) });
+    const r1 = await x.startHideJob('hide', [item('b')], 'after', { hs: [HX('b')], at: 2050 });
+    assert.equal(r1.ok, outcome === S.DONE, 'refused at once, with the reason, not told as waiting');
+    await x.turnOnLoad(5);
+    await x.idle();
+    return x.did.some((d) => d.startsWith('hide'));
+  };
+  assert.deepEqual([await late(S.DONE), await late(S.PARTIAL)], [true, false]);
+  const done = await settle(S.DONE);
+  assert.equal(done.did[0], 'hide hide 2 5');
+  for (const outcome of [S.PARTIAL, S.SKIPPED]) {
+    const not = await settle(outcome);
+    assert.deepEqual([not.did, jobIn(not.work(), 'hide'), not.requests()], [[], undefined, 0], outcome);
+    assert.match(not.work().notes[0].text, /^Dava dosyası gizleme: Önce indirilmesi istenen davanın indirilmesi tamamlanmadığı için işlem başlatılmadı; hiçbir dava dosyasında işlem yapılmadı\.$/);
+  }
+  // A queue that is let go before the case was downloaded
+  delete w.store.katip_dava_kuyrugu;
+  await w.updateWork({ type: 'sync', source: 'queue', job: null, outcome: 'drop' });
+  await w.idle();
+  assert.deepEqual([w.did, w.work().jobs], [[], []]);
+});
+
+test('a case to hide that is downloaded by itself, or by a queue that waits: found too; “Kuyruktan çıkar” takes it out', async () => {
+  const cq = require('../src/shared/case-queue.js');
+  const item = (c) => ({ h: HX(c), key: '1', no: '2024/9001', court: 'Örnek Mahkeme', type: 'Dava' });
+  const w = lineWorker({});
+  await w.updateWork(tabSays('RUNNING'));
+  await w.askTurn({ kind: 'queue', key: 'queue:1', tabId: 5 }, { type: 'QUEUE_START', payload: { cases: [{ h: HX('a'), q: 0 }, { h: HX('b'), q: 0 }], queries: [{}] } });
+  assert.deepEqual((await w.startHideJob('hide', [item('d'), item('a')])).clash, [{ h: HX('d'), now: true, queue: false }, { h: HX('a'), now: false, queue: true }]);
+  assert.ok((await w.startHideJob('hide', [item('d'), item('a')], 'drop')).queued);
+  assert.ok(w.did.includes('STOP_BATCH 9'));
+  const kept = Object.values(w.store[workLib.REQUEST_KEY]).find((x) => x.type === 'QUEUE_START');
+  assert.deepEqual(kept.payload.cases.map((c) => c.h), [HX('b')]);
+  // The case under way in the queue is ended by its page, which leaves a paused queue paused
+  const q = cq.applyAction(lineQueue(), { type: 'begin', h: HX('a') }, 1100);
+  const x = lineWorker({ katip_dava_kuyrugu: q });
+  await x.reconcileWork();
+  const job = x.startHideJob('hide', [item('a')], 'drop');
+  await x.idle();
+  assert.ok(x.did.includes('QUEUE_LEAVE_CASE 5'));
+  x.store.katip_dava_kuyrugu = cq.applyAction(x.store.katip_dava_kuyrugu, { type: 'end', h: HX('a'), outcome: cq.CASE_STATUS.SKIPPED }, 2000);
+  assert.ok((await job).queued);
+  // Paused in the middle: not told as being downloaded now
+  const p = lineWorker({});
+  await p.updateWork(tabSays('PAUSED'));
+  assert.deepEqual((await p.startHideJob('hide', [item('d')])).clash, [{ h: HX('d'), now: false, queue: false, part: true }]);
+  // Hidden only after a download that was complete, and never because of one that ended before it was asked for
+  const after = (end, gone) => {
+    let s = act(null, tabSays('RUNNING'), 1000);
+    if (gone) s = act(act(s, tabSays('COMPLETED', { done: 5 }), 1100), { ...tabSays('RUNNING') }, 1200);
+    s = workLib.ask(s, { ...HIDE_REQ, after: [HX('d')] }, 2000).state;
+    s = end ? act(s, tabSays(end, { done: 5 }), 3000) : { ...s, jobs: s.jobs.filter((j) => j.kind !== 'download') };
+    return workLib.downloadsBefore(s, null).done.length;
+  };
+  assert.deepEqual([after('COMPLETED'), after('COMPLETED_WITH_ERRORS'), after('STOPPED'), after('', true)], [1, 0, 0, 0], 'attachments that could not be opened are missing too');
+  // Other kinds of hiding work are not asked about
+  assert.equal((await lineWorker({ katip_dava_kuyrugu: lineQueue() }).startHideJob('unhide', [{ no: '2024/1', unit: 'x' }])).clash, undefined);
+});
+
+test('queue of cases: a case taken out or hidden is not looked for any more and counts neither as a try nor as a failure', () => {
+  const cq = require('../src/shared/case-queue.js');
+  const S = cq.CASE_STATUS;
+  let q = cq.applyAction(lineQueue(), { type: 'begin', h: HX('a') }, 1100);
+  // The one under way too, when it is not in the memory of its page
+  q = cq.applyAction(q, { type: 'drop', hs: [HX('a'), HX('b')] }, 1200);
+  assert.deepEqual([q.current, q.state, q.streak, cq.nextCase(q).h], ['', 'running', 0, HX('c')]);
+  assert.deepEqual(q.cases.map((c) => [c.status, Boolean(c.hiddenByUser)]), [[S.SKIPPED, false], [S.SKIPPED, false], [S.WAITING, false]]);
+  q = cq.applyAction(q, { type: 'hidden', h: HX('a') }, 1300);
+  q = cq.applyAction(q, { type: 'hidden', h: HX('c') }, 1300);
+  assert.deepEqual([q.state, q.cases.map((c) => Boolean(c.hiddenByUser)), cq.summaryOf(q).failed], ['done', [true, false, true], 0]);
+  assert.equal(cq.applyAction(q, { type: 'hidden', h: HX('a') }, 1400), null, 'once');
+  assert.equal(cq.applyAction(cq.applyAction(q, { type: 'retry', hs: [HX('a')] }, 1500), { type: 'begin', h: HX('a') }, 1600).cases[0].hiddenByUser, false, 'shown again on the portal: it can be tried again');
+  // A paused queue with nothing left is over: nobody is asked about it
+  const still = cq.applyAction(cq.applyAction(lineQueue(), { type: 'pause', reason: cq.PAUSE.SESSION, text: 'x' }, 2), { type: 'drop', hs: ['a', 'b', 'c'].map(HX) }, 3);
+  assert.deepEqual([still.state, still.pauseReason], ['done', '']);
+  // …but not while its page waits, paused, for a merge
+  let m = cq.applyAction(cq.applyAction(lineQueue(), { type: 'drop', hs: ['b', 'c'].map(HX) }, 1), { type: 'begin', h: HX('a') }, 2);
+  m = cq.applyAction(cq.applyAction(m, { type: 'end', h: HX('a'), outcome: S.DONE, merge: true }, 3), { type: 'pause', reason: 'USER', text: '' }, 4);
+  assert.equal(cq.applyAction(m, { type: 'mergeEnded', h: HX('a'), ok: true }, 5).state, 'paused');
+  // …also when its last case was ended by its page
+  let last = cq.applyAction(cq.applyAction(lineQueue(), { type: 'drop', hs: ['b', 'c'].map(HX) }, 1), { type: 'begin', h: HX('a') }, 2);
+  last = cq.applyAction(cq.applyAction(last, { type: 'pause', reason: 'USER', text: '' }, 3), { type: 'end', h: HX('a'), outcome: S.SKIPPED }, 4);
+  assert.equal(last.state, 'done');
+  // Downloaded before it was hidden: stays downloaded
+  let d = cq.applyAction(lineQueue(), { type: 'begin', h: HX('a') }, 1);
+  d = cq.applyAction(d, { type: 'end', h: HX('a'), outcome: S.DONE }, 2);
+  assert.equal(cq.applyAction(d, { type: 'hidden', h: HX('a') }, 3), null);
+  assert.equal(cq.applyAction(d, { type: 'drop', hs: [HX('a')] }, 3), null);
+});
+
+test('hiding: the answer is awaited for five minutes, for two when another work waits for the end of it', () => {
+  const alone = act(null, { type: 'sync', source: 'hide', job: { base: 'hide:1', kind: 'hide', state: 'running', tabId: 5, progress: {}, startedAt: 1 } }, 1);
+  assert.equal(workLib.othersWait(alone, 'hide'), false);
+  assert.equal(workLib.othersWait(workLib.ask(alone, SYNC_REQ, 2).state, 'hide'), true, 'one waits');
+  // One that gave way waits too
+  let s = workLib.ask(syncQueue(null, lineQueue(), 1000), HIDE_REQ, 1100).state;
+  s = act(s, { type: 'load', tabId: 5, between: true }, 1200);
+  s = act(s, { type: 'sync', source: 'hide', job: { base: 'hide:1', kind: 'hide', state: 'running', tabId: 5, progress: {}, startedAt: 1300 } }, 1300);
+  assert.deepEqual([jobIn(s, 'queue').state, workLib.othersWait(s, 'hide')], ['yielded', true]);
+  // Nobody waits for it when the line stands still
+  assert.equal(workLib.othersWait(act(s, { type: 'session', tabId: 5 }, 1400), 'hide'), false);
+  assert.deepEqual([constants.HIDE_CONSENT.MS, constants.HIDE_CONSENT.BUSY_MS], [300000, 120000]);
+});
+
+test('the watch: a case hidden through Kâtip leaves a check that gave way as well', () => {
+  const cw = require('../src/shared/case-watch.js');
+  const list = cw.applyAction({ list: null, run: null }, { type: 'add', cases: [{ h: HX('a'), q: 0, no: '2024/9001' }, { h: HX('b'), q: 0, no: '2024/9002' }], queries: [{ menu: 'dosya' }], every: 7, time: '17:30' }, 1000).list;
+  let st = cw.applyAction({ list, run: null }, { type: 'begin', id: 'w1', tabId: 9, hs: [HX('a'), HX('b')] }, 1000);
+  st = cw.applyAction(st, { type: 'away' }, 1300);
+  const one = cw.applyAction(st, { type: 'drop', hs: [HX('a')] }, 1400);
+  assert.deepEqual([one.run.hs, one.run.away], [[HX('b')], true]);
+  assert.equal(cw.applyAction(one, { type: 'drop', hs: [HX('b')] }, 1500).run, null, 'none left: the check is over');
+});
+
+test('UYAP’s login page given instead of a document is the end of the session; a document that speaks of an oturum is not', () => {
+  const { classifyErrorPage, ERROR_PAGE_KIND: K } = require('../src/portal/error-page.js');
+  assert.deepEqual(classifyErrorPage('<!DOCTYPE html><html><body><h1>e-Devlet Kapısı</h1><a>Giriş Yap</a></body></html>'), { kind: K.SESSION, message: '' });
+  assert.equal(classifyErrorPage('<html><body>Oturumunuz sonlandırılmıştır.</body></html>').kind, K.SESSION);
+  for (const text of [
+    '<html><body>Duruşmada oturum sona erdi, tutanak imzalandı.</body></html>',
+    '<html><body>Vatandaş portalına giriş yap denildi.</body></html>',
+    'e-Devlet Kapısı üzerinden giriş yapıldı',
+    // A document that speaks of a time-out, in its text or in its title, is not the portal's page
+    '<html><head><title>Tutanak</title></head><body>UYAP Bilişim Sistemi | Zaman Aşımı</body></html>',
+    '<html><head><title>Zaman Aşımı itirazı</title></head><body>x</body></html>',
+    '<html><head><title>Karar | Zaman aşımı nedeniyle ret</title></head><body>x</body></html>'
+  ]) assert.equal(classifyErrorPage(text).kind, K.UNREADABLE, text);
+  // The page the portal gives for a document once the session is over (seen on the portal; no cell, no login text)
+  const timeout = '<!DOCTYPE html>\n<html lang="en"><head>\n<meta charset="utf-8"/><title>UYAP Bilişim Sistemi | Zaman Aşımı</title></head><body><h3>Hata</h3><p>Lütfen tekrar deneyiniz.</p><a href="/main/jsp/vatandas/index.jsp">Ana sayfa</a></body></html>';
+  assert.deepEqual(classifyErrorPage(timeout), { kind: K.SESSION, message: '' });
+  // An error page whose cell tells something else is what its cell tells
+  assert.equal(classifyErrorPage(timeout.replace('<h3>Hata</h3>', '<table><tr><td><b>Hata Mesajı :</b></td><td>Http.status:403</td></tr></table>')).kind, K.DENIED);
+});
+
+test('the UYAP tab: a run that waits for UYAP’s document store gives way to a short work, and otherwise waits its time', async () => {
+  const { RUN_STATUS } = constants;
+  const Store = tabMethods('    async _waitForStore(ms, signal) {', '    async _waitIfPausedOrAborted(signal) {', {
+    RUN_STATUS, STORAGE_LOOK_MS: 5, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), refreshSignal: () => Object.assign(new Error('x'), { code: 'SESSION_REFRESH' })
+  });
+  const tab = (over) => Object.assign(new Store(), { runStatus: RUN_STATUS.RUNNING, downloading: true, looked: 0, async _isYieldDue() { this.looked += 1; return this.looked === 3; }, ...over });
+  const t = tab();
+  await assert.rejects(t._waitForStore(5000, null), { code: 'SESSION_REFRESH' });
+  assert.equal(t.looked, 3);
+  const at = Date.now();
+  await tab({ async _isYieldDue() { return false; } })._waitForStore(60, null);
+  assert.ok(Date.now() - at >= 55);
+  const paused = tab({ runStatus: RUN_STATUS.PAUSED, yieldAsked: true });
+  await paused._waitForStore(5000, null);
+  assert.equal(paused.looked, 0, 'its page is asked for: given at once');
+});
+
+test('Chrome’s question about several files: shown with the work and told, for a download and for the queue', () => {
+  const cq = require('../src/shared/case-queue.js');
+  assert.equal(cq.PAUSE.CHROME, workLib.CHROME_ASKS);
+  const said = tabSays('PAUSED');
+  let s = act(act(null, tabSays('RUNNING'), 1), { ...said, job: { ...said.job, reason: 'MULTI_DOWNLOAD' } }, 2);
+  assert.equal(workLib.stateOf(s.jobs[0], 3).label, 'Chrome’un sorusu bekleniyor');
+  assert.match(workLib.whyText(s.jobs[0], 3, s), /“İzin ver” seçildikten sonra iş sürdürülmelidir\.$/);
+  assert.match(s.notes[0].text, /^Dava indirme duraklatıldı: Chrome, UYAP sekmesinde/);
+  s = syncQueue(syncQueue(null, lineQueue(), 1), cq.applyAction(lineQueue(), { type: 'pause', reason: cq.PAUSE.CHROME, text: 'x' }, 2), 2);
+  assert.match(s.notes[0].text, /^Birden çok dava duraklatıldı: Chrome, /);
+  const main = codeOf('content/content-main.js');
+  assert.match(main, /this\.pauseBatch\(MULTI_DOWNLOAD_TEXT, caseQueue\.PAUSE\.CHROME\)/);
+});
+
+test('hiding: a page that does not work at a work of its tab is told to go on, and holds a cancelled one no longer', async () => {
+  const sw = codeOf('background/service-worker.js');
+  const cut = (from, to) => sw.slice(sw.indexOf(from), sw.indexOf(to, sw.indexOf(from)));
+  const make = (answer, rec) => {
+    const did = [];
+    const chrome = { tabs: { sendMessage: async (id, m) => { if (m.type === 'PORTAL_SESSION') return answer; did.push(`${m.type} ${m.at}`); return { ok: true }; } } };
+    const api = new Function('chrome', 'MSG', 'readHideJob', 'hideJobStep', 'setTimeout', `${cut('const CANCEL_ASKS = 4;', 'function hideJobStep(')} ${cut('const RETAB_LOOK_MS', 'const consentExpired =')}; return { endUnansweredCancel, goOnHiding };`)(
+      chrome, constants.MSG, async () => rec, async (op, _tab, _data, at) => { did.push(`${op} ${at}`); }, (fn, ms) => setTimeout(fn, ms > 1000 ? 1 : ms));
+    return { did, ...api };
+  };
+  const rec = { tabId: 3, at: 10, state: 'running', cancel: true };
+  const says = (hiding) => ({ ok: true, state: { hiding } });
+  let w = make(says(false), rec);
+  await w.goOnHiding(3);
+  await w.endUnansweredCancel({ tabId: 3, at: 10 });
+  assert.deepEqual(w.did, ['HIDE_JOB_RUN 10', 'fail 10']);
+  w = make(says(true), rec);
+  await w.goOnHiding(3);
+  await w.endUnansweredCancel({ tabId: 3, at: 10 });
+  assert.deepEqual(w.did, [], 'at work: its step ends it');
+  w = make(null, rec);
+  await w.endUnansweredCancel({ tabId: 3, at: 10 });
+  assert.deepEqual(w.did, ['fail 10']);
+  // Where a step comes in, and where the background ends or begins a work itself, it is named too
+  assert.match(sw, /return hideJobStep\(String\(message\.op \|\| ''\), senderTabId, message\.result \|\| message, Number\(message\.at\) \|\| 0\);/);
+  assert.match(sw, /hideJobStep\('fail', tabId, \{ error: 'UYAP sekmesi kapandı\.' \}, job\.at\)/);
+  assert.match(sw, /hideJobStep\('fail', tabId, \{ error: 'UYAP sekmesi portaldan ayrıldı\.' \}, job\.at\)/);
+  assert.match(sw, /\{ type: MSG\.HIDE_JOB_RUN, at: now \}/);
+});
+
+test('hiding: every step about the portal’s question names its work; another work begun since is answered “İptal”', async () => {
+  const { MSG } = constants;
+  const run = async (answers) => {
+    const sent = [];
+    const pressed = [];
+    const Ask = tabMethods('    async _answerPortal(job, signal, prefix) {', '    /** The result of a case from the portal', {
+      MSG, HIDE_CONSENT_MS: 1000, sleep: async () => {},
+      hiding: { waitForQuestion: async () => 'soru', answerQuestion: async (what) => { pressed.push(what); return true; } }
+    });
+    const t = Object.assign(new Ask(), { _emitStateUpdate() {}, async _sendBgMessage(type, p) { assert.equal(type, MSG.HIDE_JOB_STEP); sent.push([p.op, p.at]); return answers.shift(); } });
+    return { ...(await t._answerPortal({ at: 10, consent: 'pending', question: '' }, null, '')), sent, pressed };
+  };
+  const asked = { ok: true, job: { question: 'soru' } };
+  const agreed = await run([asked, { ok: true, consent: 'yes' }, { ok: true, consent: 'yes' }]);
+  assert.deepEqual([agreed.answer, agreed.pressed, agreed.sent], ['yes', ['confirm'], [['asked', 10], ['consent', 10], ['consent', 10]]]);
+  // The work ended after the user agreed and another one stands in its place: its steps are refused
+  const late = await run([asked, { ok: true, consent: 'yes' }, { ok: false }]);
+  assert.deepEqual([late.answer, late.pressed], ['no', ['cancel']]);
+  const gone = await run([{ ok: false }, { ok: false }]);
+  assert.deepEqual([gone.answer, gone.pressed], ['no', ['cancel']]);
+});
+
+test('the UYAP tab: a hiding asked for while the one before it ends in the page is begun after it, not taken for the same', async () => {
+  const { MSG } = constants;
+  const Run = tabMethods('    async runHideJob({ again = false, at = 0 } = {}) {', '    async _continueHideJob(at = 0) {', { MSG });
+  const tab = () => Object.assign(new Run(), {
+    begun: 0, ats: [], sent: [], hideRunning: true, syncOpening: false, _watchBusy: () => false, getPublicState: () => 'durum', _log() {},
+    async _pageFree() { await new Promise((resolve) => { setTimeout(resolve, 5); }); this.hideRunning = false; return true; },
+    async _continueHideJob(at) { this.begun += 1; this.ats.push(at); }, async _sendBgMessage(type, p) { this.sent.push(p.op); }
+  });
+  const t = tab();
+  await t.runHideJob({ at: 20 });
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  assert.deepEqual([t.begun, t.ats, t.sent], [1, [20], []]);
+  const same = tab();
+  await same.runHideJob({ again: true });
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  assert.deepEqual([same.begun, same.sent], [0, []], 'its own work goes on, and is not ended');
+});
+
+// ---------- Records of their own: the comparison lists, the last readings ----------
+
+const knownLib = require('../src/shared/known-docs.js');
+const kdH = (c) => c.repeat(64);
+/** The comparison lists over a store of the test; old: the one value of the earlier versions. */
+function testKnown(old) {
+  const store = memStore();
+  const legacy = { value: old, removes: 0, failRemove: false, read: async () => structuredClone(legacy.value), remove: async () => { if (legacy.failRemove) throw new Error('silinemedi'); legacy.removes += 1; legacy.value = undefined; } };
+  const secure = memSeal();
+  return { store, legacy, secure, known: knownLib.createKnownDocs({ store, secure, legacy }) };
+}
+const kdList = (n, at) => ({ at, hashes: Array.from({ length: n }, (_, i) => `d${at}-${i}`), att: { [`d${at}-0`]: 2 } });
+
+test('comparison lists: a record per case; keeping one writes only its own and the index; nothing tells which case it is', async () => {
+  const { store, known } = testKnown();
+  for (const [c, at] of [['a', 1], ['b', 2], ['c', 3]]) await known.save(kdH(c), kdList(5, at));
+  const key = (await store.keys(knownLib.PREFIX)).length;
+  assert.equal(key, 3);
+  const plain = JSON.stringify([...store.data]);
+  for (const c of ['a', 'b', 'c']) assert.ok(!plain.includes(kdH(c).slice(0, 16)), 'no digest of a case, neither in a key nor beside the sealed part');
+  const before = new Map(store.data);
+  await known.save(kdH('b'), kdList(6, 9));
+  const changed = [...store.data].filter(([k, v]) => before.get(k) !== v).map(([k]) => k);
+  assert.equal(changed.length, 2, 'its own record and the index');
+  assert.ok(changed.includes(knownLib.INDEX));
+  assert.equal((await store.keys(knownLib.PREFIX)).length, 3, 'in the place of its earlier one');
+  assert.deepEqual(await known.get(kdH('b')), kdList(6, 9));
+  assert.deepEqual(await known.get(kdH('a')), kdList(5, 1));
+  assert.equal(await known.get(kdH('d')), null);
+  assert.deepEqual(await known.times(), { [kdH('a')]: 1, [kdH('b')]: 9, [kdH('c')]: 3 });
+  // The limit of cases not watched: what is taken out goes with its record
+  await known.save(kdH('e'), kdList(1, 10), (all) => { assert.equal(all[kdH('e')].at, 10); delete all[kdH('a')]; });
+  assert.equal(await known.get(kdH('a')), null);
+  await known.remove([kdH('c'), kdH('yok')]);
+  assert.deepEqual(Object.keys(await known.times()).sort(), [kdH('b'), kdH('e')]);
+  assert.equal((await store.keys(knownLib.PREFIX)).length, 2, 'no record is left behind');
+  // The write is refused: the index and the records still agree
+  store.fail = () => true;
+  await assert.rejects(known.save(kdH('f'), kdList(1, 11)));
+  store.fail = null;
+  assert.equal(await known.get(kdH('f')), null);
+  assert.deepEqual(await known.get(kdH('e')), kdList(1, 10));
+});
+
+test('comparison lists: those of 2.0.1 are taken over whole; cut off at any point nothing is lost', async () => {
+  const lists = Object.fromEntries(['a', 'b', 'c', 'd'].map((c, i) => [kdH(c), kdList(300 + i, i + 1)]));
+  // As 2.0.1 stored them: one value, sealed and packed; and the plain value of a build before it
+  for (const sealed of [true, false]) {
+    const old = sealed ? await memSeal().seal(lists) : lists;
+    const t = testKnown(old);
+    // Read before they were taken over
+    assert.deepEqual(await t.known.get(kdH('c')), lists[kdH('c')]);
+    assert.deepEqual(await t.known.times(), Object.fromEntries(Object.entries(lists).map(([h, r]) => [h, r.at])));
+    assert.equal(t.store.data.size, 0, 'reading changes nothing');
+    assert.equal(await t.known.migrate(), true);
+    assert.equal(t.legacy.value, undefined);
+    assert.deepEqual((await t.known.openAll(await t.known.raw())).lists, lists);
+    assert.equal(await t.known.migrate(), false, 'once');
+  }
+  const old = await memSeal().seal(lists);
+  // 1) The records could not be written: the old value stays, and is read
+  let t = testKnown(old);
+  t.store.fail = () => true;
+  await assert.rejects(t.known.migrate());
+  assert.deepEqual([t.legacy.value, t.store.data.size], [old, 0]);
+  assert.deepEqual(await t.known.get(kdH('a')), lists[kdH('a')]);
+  await assert.rejects(t.known.save(kdH('a'), kdList(1, 50)), undefined, 'a list is not kept over what is not taken over yet');
+  t.store.fail = null;
+  await t.known.save(kdH('a'), kdList(1, 50));
+  assert.deepEqual((await t.known.openAll(await t.known.raw())).lists, { ...lists, [kdH('a')]: kdList(1, 50) });
+  assert.equal(t.legacy.value, undefined);
+  // 2) Cut off between the writing and the removal: both are there; the later list of a case counts
+  t = testKnown(old);
+  t.legacy.failRemove = true;
+  await assert.rejects(t.known.migrate(), /silinemedi/);
+  assert.equal(t.legacy.value, old);
+  assert.deepEqual(await t.known.get(kdH('b')), lists[kdH('b')]);
+  const n = (await t.store.keys(knownLib.PREFIX)).length;
+  t.legacy.failRemove = false;
+  assert.equal(await t.known.migrate(), true);
+  assert.equal((await t.store.keys(knownLib.PREFIX)).length, n, 'nothing is written twice');
+  // 3) What was written cannot be read back as it was: the old value is not removed
+  t = testKnown(old);
+  const between = t.store.between;
+  let reads = 0;
+  t.store.between = async (...a) => (await between(...a)).slice(0, (reads += 1) > 1 ? -1 : undefined);
+  await assert.rejects(t.known.migrate(), /doğrulanamadı/);
+  assert.equal(t.legacy.value, old);
+  // 4) Of a case both have, the later one stays (a profile taken back to 2.0.1 and forward again)
+  t = testKnown();
+  await t.known.save(kdH('a'), kdList(2, 100));
+  await t.known.save(kdH('b'), kdList(2, 1));
+  t.legacy.value = old;
+  assert.deepEqual([(await t.known.get(kdH('a'))).at, (await t.known.get(kdH('b'))).at], [100, 2]);
+  await t.known.migrate();
+  assert.deepEqual([(await t.known.get(kdH('a'))).at, (await t.known.get(kdH('b'))).hashes.length], [100, 301]);
+});
+
+test('comparison lists: a value this key cannot open counts as none, but stays until the next list; a failed reading is no empty one', async () => {
+  const secure = require('../src/shared/secure-store.js');
+  const foreign = await memSeal(secure.generateKey()).seal({ [kdH('a')]: kdList(3, 1) });
+  const t = testKnown(foreign);
+  assert.equal(await t.known.get(kdH('a')), null);
+  assert.equal(await t.known.migrate(), false);
+  assert.equal(t.legacy.value, foreign, 'not removed by itself');
+  await t.known.save(kdH('b'), kdList(1, 2));
+  assert.equal(t.legacy.value, undefined, 'written over, as before');
+  // An index of another key: the records it told of go with the next list, or they would stay for ever
+  const own = [...(await t.store.keys(knownLib.PREFIX))];
+  t.store.data.set(knownLib.INDEX, foreign);
+  assert.equal((await t.known.openAll(await t.known.raw())).lost, 1);
+  await t.known.save(kdH('c'), kdList(1, 3));
+  const left = await t.store.keys(knownLib.PREFIX);
+  assert.ok(left.length === 1 && !own.includes(left[0]));
+  // The device key could not be read for a moment
+  const store = memStore();
+  const value = await memSeal().seal({ [kdH('a')]: kdList(3, 1) });
+  let removed = 0;
+  const known = knownLib.createKnownDocs({ store, secure: { ...memSeal(), open: async () => { throw new Error('IndexedDB'); } }, legacy: { read: async () => value, remove: async () => { removed += 1; } } });
+  await assert.rejects(known.migrate({ overLost: true }), /IndexedDB/);
+  await assert.rejects(known.save(kdH('b'), kdList(1, 2)), /IndexedDB/);
+  assert.deepEqual([removed, store.data.size], [0, 0]);
+});
+
+/** The backup functions of the service worker over stores of the test. */
+async function testBackupWorker({ old, oldKey = 'katip_bilinen_evraklar_v1' } = {}) {
+  const secureLib = require('../src/shared/secure-store.js');
+  const key = await memKey;
+  const local = new Map(old === undefined ? [] : [[oldKey, old]]);
+  const chrome = { storage: { local: {
+    get: async (keys) => Object.fromEntries([].concat(keys).filter((k) => local.has(k)).map((k) => [k, structuredClone(local.get(k))])),
+    set: async (o) => { for (const [k, v] of Object.entries(o)) local.set(k, structuredClone(v)); },
+    remove: async (keys) => { for (const k of [].concat(keys)) local.delete(k); }
+  } } };
+  const store = memStore();
+  const secureStore = { isSealed: secureLib.isSealed, open: (v) => secureLib.open(v, key), sealVerified: (v) => secureLib.sealVerified(v, key), unpackWatchList: (v) => secureLib.unpackWatchList(v, key), packWatchList: (v) => secureLib.packWatchList(v, key) };
+  const folderStore = { personalEntries: (p) => store.between(p, `${p}\uffff`), personalApply: (p, d) => store.apply(p, d) };
+  const knownDocs = knownLib.createKnownDocs({ store, secure: memSeal(), legacy: { read: async () => local.get(oldKey), remove: async () => { local.delete(oldKey); } } });
+  const sw = readSrc('background/service-worker.js');
+  const cut = (from) => sw.slice(sw.indexOf(from), sw.indexOf('\n}\n', sw.indexOf(from)) + 3);
+  const code = 'const notWhileWiping = () => {};\n' + ['async function readBackupRaw()', 'async function openBackupRaw(', 'async function writeRestorePlan(', 'async function writeBackRaw('].map(cut).join('\n')
+    + sw.slice(sw.indexOf('const printOfRaw = '), sw.indexOf('\n', sw.indexOf('const printOfRaw = ')));
+  const fns = new Function('chrome', 'folderStore', 'secureStore', 'knownDocs', 'backupLib', 'STORAGE_KEYS', `${code}\nreturn { readBackupRaw, openBackupRaw, writeRestorePlan, writeBackRaw, printOfRaw };`)(chrome, folderStore, secureStore, knownDocs, bkLib(), constants.STORAGE_KEYS);
+  return { local, store, knownDocs, ...fns };
+}
+
+test('backup: the comparison lists go in and come back as before; the log and the last readings never do', async () => {
+  const b = bkLib();
+  const K = constants.STORAGE_KEYS;
+  const lists = { [kdH('a')]: kdList(4, 5), [kdH('b')]: kdList(2, 6) };
+  const w = await testBackupWorker();
+  for (const [h, rec] of Object.entries(lists)) await w.knownDocs.save(h, rec);
+  const logLib = require('../src/shared/session-log.js');
+  await logLib.createLog({ store: w.store, secure: memSeal() }).append([{ ts: Date.now(), text: 'GİZLİ-SATIR', c: 'GİZLİ-DAVA' }]);
+  for (const key of ['son:dava-listesi', 'son:durusmalar']) w.store.data.set(key, await memSeal().seal({ rows: ['GİZLİ-SATIR'] }));
+  const raw = await w.readBackupRaw();
+  assert.deepEqual(raw.personal, []);
+  const opened = await w.openBackupRaw(raw);
+  assert.deepEqual([opened.unreadable, opened.local[K.KNOWN_DOCS]], [{}, lists]);
+  const payload = b.buildPayload(opened, { appVersion: '2.1.0' });
+  assert.deepEqual(Object.keys(payload.local), [K.KNOWN_DOCS], 'under the name 2.0.1 reads');
+  assert.ok(!JSON.stringify(payload).includes('GİZLİ'));
+  // The print changes with a list, and with nothing else
+  const print = await w.printOfRaw(raw);
+  assert.equal(await w.printOfRaw(await w.readBackupRaw()), print);
+  await w.knownDocs.save(kdH('c'), kdList(1, 7));
+  assert.notEqual(await w.printOfRaw(await w.readBackupRaw()), print);
+
+  // Restored elsewhere: merged by the later one, or put in the place of all
+  const there = async (mode) => {
+    const x = await testBackupWorker();
+    await x.knownDocs.save(kdH('a'), kdList(1, 1));
+    await x.knownDocs.save(kdH('d'), kdList(1, 2));
+    await x.writeRestorePlan(b.planRestore(await x.openBackupRaw(await x.readBackupRaw()), payload, { mode, categories: ['history'] }));
+    assert.ok(![...x.local.keys()].includes(K.KNOWN_DOCS), 'never as one value again');
+    return (await x.knownDocs.openAll(await x.knownDocs.raw())).lists;
+  };
+  assert.deepEqual(await there('merge'), { ...lists, [kdH('d')]: kdList(1, 2) });
+  assert.deepEqual(await there('replace'), lists);
+
+  // Undone: the records are again exactly as they were
+  const x = await testBackupWorker();
+  await x.knownDocs.save(kdH('a'), kdList(1, 1));
+  const before = structuredClone(await x.readBackupRaw());
+  await x.writeRestorePlan(b.planRestore(await x.openBackupRaw(before), payload, { mode: 'replace', categories: ['history'] }));
+  await x.writeBackRaw(JSON.parse(JSON.stringify(before)));
+  assert.deepEqual((await x.readBackupRaw()).known, before.known);
+  // A restore that 2.0.1 began and could not end: what it had read holds the lists as one value
+  const old = await memSeal().seal(lists);
+  await x.writeBackRaw({ local: { [K.KNOWN_DOCS]: old }, personal: [] });
+  assert.deepEqual(Object.keys((await x.knownDocs.times())).sort(), Object.keys(lists).sort());
+  assert.equal(await x.knownDocs.migrate(), true);
+  assert.deepEqual((await x.knownDocs.openAll(await x.knownDocs.raw())).lists, lists);
+});
+
+test('backup: comparison lists not taken over yet are in it; one that cannot be opened is told, not left out silently', async () => {
+  const secureLib = require('../src/shared/secure-store.js');
+  const K = constants.STORAGE_KEYS;
+  const lists = { [kdH('a')]: kdList(4, 5) };
+  const w = await testBackupWorker({ old: await memSeal().seal(lists) });
+  assert.deepEqual((await w.openBackupRaw(await w.readBackupRaw())).local[K.KNOWN_DOCS], lists);
+  await w.knownDocs.migrate();
+  await w.knownDocs.save(kdH('b'), kdList(1, 6));
+  // One record damaged
+  const [first] = await w.store.keys(knownLib.PREFIX);
+  w.store.data.set(first, await memSeal(secureLib.generateKey()).seal({}));
+  const opened = await w.openBackupRaw(await w.readBackupRaw());
+  assert.deepEqual([opened.unreadable, opened.unreadableKeys, Object.keys(opened.local[K.KNOWN_DOCS]).length], [{ history: 1 }, [K.KNOWN_DOCS], 1]);
+});
+
+test('list of cases: on the disk only the last reading and the names it needs; a case hidden goes at once', () => {
+  const rows = { byType: { 1: { rows: [{ h: 'a' }, { h: 'b' }], at: 5 }, danistay: { rows: [{ h: 'c' }], at: 6 } }, titles: { a: 'A', b: 'B', c: 'C', eski: 'ESKİ', giden: 'GİDEN', gizli: 'GİZLİ' }, out: ['gizli'] };
+  const list = { changes: { fresh: [{ h: 'gizli' }, { h: 'a' }], closed: [], gone: [{ h: 'giden' }] } };
+  assert.deepEqual(caseWatch.keptRowsOf(rows, list), { byType: rows.byType, titles: { a: 'A', b: 'B', c: 'C', giden: 'GİDEN' } }, 'the name of a case gone stays until the user has seen it');
+  assert.deepEqual(caseWatch.keptRowsOf(rows, { changes: { fresh: [], closed: [], gone: [] } }).titles, { a: 'A', b: 'B', c: 'C' });
+  assert.deepEqual(caseWatch.keptRowsOf(null, null), { byType: {}, titles: {} });
+  const sw = codeOf('background/service-worker.js');
+  const hide = sw.slice(sw.indexOf('async function afterHideItem('), sw.indexOf('\n}\n', sw.indexOf('async function afterHideItem(')));
+  assert.match(hide, /out\.add\(item\.h\);\s*await saveCaseRows\(/);
+  // The kept rows are put into the session before anything reads or changes them
+  assert.match(sw, /watchChain = watchChain\.then\(takeKeptCaseRows\)/);
+  assert.match(sw, /async function readCaseListState\(\) \{\s*await takeKeptCaseRows\(\)/);
+  assert.match(sw, /await folderStore\.personalDelete\(LAST_READING\.CASE_ROWS\);\s*await chrome\.storage\.session\.remove\(caseWatch\.CASE_ROWS_KEY\);/);
+});
+
+test('list of cases: a reading of the disk that failed is tried again; until it succeeds nothing is written over what is kept', async () => {
+  const sw = readSrc('background/service-worker.js');
+  const part = sw.slice(sw.indexOf('let caseRowsTaken = null;'), sw.indexOf('async function forgetCaseRows()')) + sw.slice(sw.indexOf('async function readCaseListState()'), sw.indexOf('\n}\n', sw.indexOf('async function readCaseListState()')) + 3);
+  const make = (failures, slow = 0) => {
+    const session = new Map();
+    const kept = { byType: { 1: { rows: [{ h: 'a' }] }, 2: { rows: [{ h: 'b' }] } }, titles: { a: 'A', b: 'B' } };
+    const written = [];
+    let reads = 0;
+    const chrome = { storage: { session: { get: async (k) => (session.has(k) ? { [k]: session.get(k) } : {}), set: async (o) => { for (const [k, v] of Object.entries(o)) session.set(k, v); } } } };
+    const read = async () => { reads += 1; await new Promise((r) => setTimeout(r, slow)); if (failures-- > 0) throw new Error('IndexedDB'); return kept; };
+    const fns = new Function('chrome', 'caseWatch', 'readLastReading', 'writeLastReading', 'LAST_READING', 'readKept', 'watchLog', 'insist', `let watchChain = Promise.resolve();\n${part}\nreturn { readCaseListState, saveCaseRows, chain: () => watchChain };`)(chrome, caseWatch, read, async (k, v) => { written.push(v); }, { CASE_ROWS: 'son:dava-listesi' }, async () => ({}), () => {}, (fn) => fn());
+    return { ...fns, written, session, reads: () => reads };
+  };
+  const kinds = (rows) => Object.keys(rows.byType);
+  for (const failures of [0, 1]) {
+    const x = make(failures);
+    await x.chain();
+    const { rows } = await x.readCaseListState();
+    assert.deepEqual(kinds(rows), ['1', '2'], `${failures} failures`);
+    await x.saveCaseRows({ ...rows, byType: { ...rows.byType, 3: { rows: [{ h: 'c' }] } } }, null);
+    assert.deepEqual(kinds(x.written[0]), ['1', '2', '3']);
+    assert.equal(x.reads(), failures + 1, 'read no more than needed');
+  }
+  const x = make(99);
+  for (let i = 0; i < 2; i += 1) {
+    const { rows } = await x.readCaseListState();
+    assert.deepEqual(kinds(rows), [], 'the pages go on with none');
+    await assert.rejects(x.saveCaseRows({ ...rows, byType: { 3: { rows: [] } } }, null), /IndexedDB/);
+  }
+  assert.deepEqual([x.written.length, x.session.size], [0, 0], 'neither the disk nor the session is given less than there is');
+  // Asked by several at once: read once, and the kept rows never come after a newer list
+  const y = make(0, 20);
+  await Promise.all([y.readCaseListState(), y.readCaseListState(), y.saveCaseRows({ byType: { 9: { rows: [] } }, titles: {} }, null)]);
+  assert.deepEqual([y.reads(), kinds((await y.readCaseListState()).rows)], [1, ['9']]);
+});
+
+test('list of cases: a kind whose rows could not be kept does not count as read', async () => {
+  // Its rows would be missing, and the end of the reading would take those of the time before for the new ones
+  const main = readSrc('content/content-main.js');
+  const from = main.indexOf('      // Not kept, it is not read:');
+  const body = main.slice(from, main.indexOf("      return 'next';", from));
+  const run = async (answer, rows = [{ h: 'a', closed: false }]) => {
+    const told = [];
+    const done = [];
+    const tab = { _sendBgMessage: async () => { if (answer instanceof Error) throw answer; return answer; }, _log: (level, text) => told.push([level, text]), _withoutCaseName: (x) => x, _watchAction: async (a) => { done.push(a); } };
+    await new Function('MSG', 'portalQuery', 'LIST_LIMIT_WARNING', 'rows', 'more', 'name', 'key', `return (async function () { ${body} }).call(this);`).call(tab, { CASE_LIST_ACTION: 'x' }, { generalQuery: () => ({}) }, '', rows, false, 'Hukuk', '1');
+    return { ok: done[0].ok, level: told[0] && told[0][0] };
+  };
+  assert.deepEqual(await run({ ok: true }), { ok: true, level: 'info' });
+  assert.deepEqual(await run({ ok: false, error: 'IndexedDB' }), { ok: false, level: 'warn' });
+  assert.deepEqual(await run(new Error('kanal kapandı')), { ok: false, level: 'warn' });
+  assert.deepEqual(await run({ ok: true }, null), { ok: false, level: undefined });
+});
+
+test('the new records: read and changed only for the extension’s own pages; the reset waits for what is being written', () => {
+  const sw = codeOf('background/service-worker.js');
+  const M = constants.MSG;
+  for (const [m, guard] of [['LOG_READ', /if \(!isOwnPage\(sender\)\)/], ['HEARINGS_KEPT', /if \(!isPage\(sender, HEARINGS_URL\)\)/], ['SAVE_CASE_LIST_FILE', /if \(!isPage\(sender, WATCH_PAGE\)\)/], ['SAVE_HEARINGS_FILE', /if \(!isPage\(sender, HEARINGS_URL\)\)/]]) {
+    assert.equal(M[m], m);
+    const at = sw.indexOf(`case MSG.${m}: {`);
+    assert.ok(at > 0, m);
+    assert.match(sw.slice(at, at + 120), guard, m);
+    assert.ok(sw.slice(sw.indexOf('const BACKGROUND_MESSAGE_TYPES'), sw.indexOf(']);', sw.indexOf('const BACKGROUND_MESSAGE_TYPES'))).includes(`MSG.${m},`), `${m} is answered only after the agreement`);
+  }
+  const isPage = new Function('chrome', `${sw.slice(sw.indexOf('function isPage('), sw.indexOf('\n}\n', sw.indexOf('function isPage(')) + 2)} return isPage;`)({ runtime: { id: 'k', getURL: (p) => `chrome-extension://k/${p}` } });
+  const from = (url, o = {}) => ({ id: 'k', tab: { id: 1 }, url, ...o });
+  assert.ok(isPage(from('chrome-extension://k/src/watch/watch.html#liste'), 'src/watch/watch.html'));
+  assert.ok(isPage(from('chrome-extension://k/src/hearings/hearings.html?tabId=3'), 'src/hearings/hearings.html'));
+  assert.ok(!isPage(from('https://vatandas.uyap.gov.tr/main/jsp/vatandas/index.jsp'), 'src/watch/watch.html'));
+  assert.ok(!isPage(from('chrome-extension://k/src/watch/watch.html', { id: 'başka' }), 'src/watch/watch.html'));
+  const reset = sw.slice(sw.indexOf('async function resetAll('), sw.indexOf('\n}\n', sw.indexOf('async function resetAll(')));
+  const wait = reset.indexOf('Promise.all([activityFolderChain, logChain, caseLogChain, storageWriteLock, watchChain, hearingsChain])');
+  assert.ok(wait > 0 && wait < reset.indexOf('folderStore.clearStores('));
+  // Nothing gets into the store while it is being emptied, whoever began the reset
+  assert.equal((sw.match(/await resetAll\(/g) || []).length, 1, 'only through resetWhole');
+  assert.match(sw, /wiping = true;\s*try \{\s*return await resetAll\(options\);\s*\} finally \{\s*wiping = false;/);
+  assert.match(sw, /if \(restoring\) return \{ ok: false, code: 'BUSY'/);
+  assert.match(sw, /async function restoreBackup\(m\) \{\s*if \(resetUnderWay \|\| wiping\) return \{ ok: false, code: 'BUSY'/);
+  assert.match(sw, /if \(!\(await agreementAccepted\(\)\)\) return null;\s*const meta = await workLog\.append\(entries\);/);
+  // The database keeps its version: the new records are in a store there already is, which the reset clears whole
+  assert.match(codeOf('shared/folder-store.js'), /const DB_VERSION = 3;/);
+});
+
+test('hearings: the finished reading is kept with its day; the next one tells what is new, not what was never asked for', () => {
+  const h = hearingsLib;
+  const row = (o) => h.makeHearing({ unit: 'Örnek Mahkemesi', no: '2024/1', type: 'Hukuk', date: { y: 2027, mo: 1, d: 15, h: 10, mi: 0 }, action: 'Duruşma', result: 'Günü Verildi', ...o });
+  const first = [row(), row({ no: '2024/2' })];
+  const kept = h.cleanKept(JSON.parse(JSON.stringify({ at: H_NOW, from: '2027-01-01', to: '2027-02-28', queries: 2, notes: [' eksik  okundu ', ''], rows: [{ ...first[0], fresh: true }, first[1], { day: '2027-02-30', time: '10:00' }, null], fazla: 1 })));
+  assert.deepEqual([kept.rows.length, kept.rows[0].fresh, kept.rows[1].fresh, kept.notes, 'fazla' in kept], [2, true, undefined, ['eksik okundu'], false]);
+  assert.deepEqual({ ...kept.rows[1] }, first[1], 'the row as it was read, its key and time too');
+  for (const bad of [null, { ...kept, at: 0 }, { ...kept, from: '2027-03-01' }, { ...kept, to: 'x' }, { ...kept, rows: 'x' }]) assert.equal(h.cleanKept(bad), null);
+  // Moved to another day: new. Beyond the period asked for before: told apart. A changed result: the same hearing
+  const next = [row({ result: 'Ertelendi' }), row({ no: '2024/2', date: { y: 2027, mo: 2, d: 3, h: 9, mi: 30 } }), row({ no: '2024/9', date: { y: 2027, mo: 3, d: 1, h: 9, mi: 0 } })];
+  const news = h.newSince(kept, next, { from: '2027-01-10', to: '2027-03-10' });
+  assert.deepEqual([[...news.fresh], news.outside, news.shared], [[next[1].key], 1, true]);
+  assert.equal(h.newSince(kept, next, { from: '2027-03-01', to: '2027-03-31' }).shared, false, 'no day in common: “none new” is not said');
+  assert.deepEqual([h.newSince(null, next).fresh.size, h.newSince(null, next).outside], [0, 0]);
+  // Files made of a kept reading tell the day it was read, not the day they are made
+  const later = H_NOW + 20 * 86400000;
+  const opts = { from: '2027-01-01', to: '2027-02-28', now: later, readAt: H_NOW };
+  const day = h.trDate(h.today(H_NOW));
+  assert.ok(h.buildTxt(first, opts).includes(`Sorgu tarihi: ${day} `));
+  assert.ok(h.buildIcs(first, opts).replace(/\r\n /g, '').includes(`sorgu tarihi ${day}`));
+  assert.ok(h.sheetOf(first, opts).subtitle.includes(`Sorgu tarihi: ${day}`));
+  // The page: only a finished reading is kept, by the background
+  const page = codeOf('hearings/hearings.js');
+  assert.match(page, /if \(run\.status === 'done'\) await keep\(run\);/);
+  assert.equal((page.match(/op: 'save'/g) || []).length, 1);
+});
+
+test('list of cases: the files made of it — what is shown, when it was read, what is left out', async () => {
+  const f = require('../src/shared/case-list-files.js');
+  const at = new Date(2026, 11, 24, 9, 0).getTime();
+  const rows = [
+    { kind: 'Hukuk', court: 'Örnek 1. Asliye Hukuk Mahkemesi', no: '2024/999', type: 'Hukuk Dava Dosyası', opened: '01/02/2024 00:00', status: 'Açık', closed: false, role: 'Davacı', last: at, watched: true },
+    { kind: 'Hukuk', court: '=1+1', no: '2023/9;8', type: '', opened: 'bilinmez', status: '', closed: true, role: '', last: 0, watched: false }
+  ];
+  const about = { total: 5, times: [at, new Date(2026, 11, 20).getTime()], cut: ['Hukuk'] };
+  const csv = f.buildCsv(rows).split('\r\n');
+  assert.equal(csv[0], '\uFEFFYargı Türü;Mahkeme / Daire;Esas No;Dosya Türü;Açılış Tarihi;Durum;Rol;Son İndirme;Takip');
+  assert.equal(csv[1], 'Hukuk;Örnek 1. Asliye Hukuk Mahkemesi;2024/999;Hukuk Dava Dosyası;01.02.2024;Açık;Davacı;24.12.2026;Takipte');
+  assert.equal(csv[2], 'Hukuk;\'=1+1;"2023/9;8";;bilinmez;bilinmiyor;;;', 'no formula, a cell with ; in quotes, an unknown status told');
+  const sheet = f.sheetOf(rows, about);
+  assert.deepEqual([sheet.rows[0].cells[4], sheet.rows[1].cells[4], sheet.rows[0].cells[7], sheet.rows[1].muted], [{ date: '2024-02-01' }, { text: 'bilinmez' }, { date: '2026-12-24' }, true]);
+  for (const part of ['Listedeki 5 davadan 2 dava', '1 açık, 1 kapalı', 'Okuma tarihi: 20.12.2026 – 24.12.2026', '1.000 kayıt', 'Hukuk']) assert.ok(sheet.subtitle.includes(part), part);
+  const txt = f.buildTxt(rows, { ...about, total: 2, cut: [] });
+  assert.ok(txt.includes('\r\n2 dava (1 açık, 1 kapalı)\r\n') && txt.includes('  2024/999 - Örnek 1. Asliye Hukuk Mahkemesi - Hukuk Dava Dosyası — açılış 01.02.2024, durum: Açık, rol: Davacı, son indirme 24.12.2026, takipte'), txt);
+  assert.equal(f.fileBaseName(at), 'dava-listesi-20261224');
+  for (const n of ['dava-listesi-20261224.xlsx', 'dava-listesi-20261224.csv', 'dava-listesi-20261224.txt']) assert.ok(f.FILE_NAME.test(n));
+  for (const n of ['../dava-listesi-20261224.csv', 'dava-listesi-20261224.exe', 'dava-listesi-2026.csv']) assert.ok(!f.FILE_NAME.test(n), n);
+});
+
+test('“Kaydet” menu: a document already in the folder counts as saved only when it is surely the row’s own', async () => {
+  const doc = (label, o = {}) => ({ docHash: `h-${label}-${o.i || 0}`, label, meta: {}, isAttachment: false, globalNo: '', ...o });
+  const own = naming.isSurelyRowsOwn;
+  const a = doc('Dilekçe 01/02/2024');
+  const b = doc('Dilekçe 02/02/2024');
+  const c = doc('Karar 01/02/2024');
+  assert.ok(own(a, [a, b, c], '777'), 'no other row of its name and date');
+  const twin = doc('DİLEKÇE  01/02/2024', { i: 1 });
+  assert.ok(!own(a, [a, twin, c], '777'), 'the menu may have stayed on the other one');
+  assert.ok(own(a, [a, doc('Dilekçe 03/02/2024')], '777'), 'the date of the row counts');
+  const seen = { ...a, meta: { onayTarihi: '01/02/2024' } };
+  assert.ok(!own(seen, [seen, { ...twin, meta: { onayTarihi: '31/01/2024' } }], '777'), 'the same on the screen, whatever the tooltips tell');
+  assert.ok(!own(a, [a, { ...b, savedGlobalNo: '777' }], '777'), 'known as another row’s document');
+  assert.ok(!own(a, [a, { ...b, globalNo: '777' }], '777'));
+  // The tree tells the number of a document with attachments
+  const bare = doc('Dilekçe');
+  assert.ok(!own(bare, [bare, doc('Dilekçe', { i: 3, meta: { onayTarihi: '03/02/2024' } })], '777'), 'no date on the screen: the tooltip’s does not tell them apart');
+  const told = { ...a, globalNo: '5' };
+  assert.ok(own(told, [told, twin], '5') && !own(told, [told], '6'));
+  // Attachments: “Ek 1” of two documents looks the same; one not read could be another
+  const ek = doc('Ek 1', { isAttachment: true, globalNo: '9' });
+  assert.ok(own(ek, [a, ek], '777'));
+  assert.ok(!own(ek, [a, ek, doc('ek 1', { i: 2, isAttachment: true })], '777'));
+  assert.ok(!own(ek, [{ ...a, pendingAttachments: 2 }, ek], '777'));
+  for (const [i, l, n] of [[a, [b], '7'], [a, [a], ''], [null, [a], '7'], [a, null, '7']]) assert.ok(!own(i, l, n));
+
+  // The writing: the entry is saved already, or fails as before
+  const main = readSrc('content/content-main.js');
+  const cut = (from) => main.slice(main.indexOf(from), main.indexOf('\n    }\n', main.indexOf(from)) + 6);
+  const wrong = (name) => Object.assign(new Error(name), { code: 'WRONG_DOCUMENT' });
+  const Tab = new Function('GLOBAL_NO_PLACEHOLDER', 'globalNoFromServerName', 'isSurelyRowsOwn', 'wrongDocumentError', 'MSG', `return class { ${cut('    _isSurelyOwn(')} ${cut('    async _writeToChosenFolder(')} };`)(naming.GLOBAL_NO_PLACEHOLDER, naming.globalNoFromServerName, own, wrong, {});
+  const write = (items, item, sent = 'evrak_12345678.pdf', o = {}) => Object.assign(new Tab(), {
+    lastRunItems: items, writeTarget: 'root', settings: {}, _convertFor: () => null, _askWriter: async () => ({ ok: true, existing: true, size: 1 }),
+    _resolveTypedRelPath: async () => ({ rel: 'R/K/Dilekçe-12345678.pdf', typeCheck: null })
+  })._writeToChosenFolder(`R/K/Dilekçe-${naming.GLOBAL_NO_PLACEHOLDER}`, sent, { dataUrl: 'data:,' }, { item, ...o });
+  assert.deepEqual(await write([a, b], a).then((r) => [r.existing, r.existingName, r.globalNo]), [true, 'Dilekçe-12345678.pdf', naming.globalNoFromServerName('evrak_12345678.pdf')]);
+  assert.equal((await write([a, b], { ...a })).existing, true, 'tried again: a copy of its row');
+  await assert.rejects(write([a, twin], a), (e) => e.code === 'WRONG_DOCUMENT');
+  await assert.rejects(write(null, a), (e) => e.code === 'WRONG_DOCUMENT', 'the rows are not known');
+  assert.equal((await write([a, twin], a, undefined, { ownRow: true })).existing, true, 'double click: as before');
+  // The number stands in the tree, and so in the planned name: the file of that name is asked about only when that very one came
+  const no = naming.globalNoFromServerName('evrak_12345678.pdf');
+  const asked = [];
+  const planned = (item, o = {}) => Object.assign(new Tab(), {
+    lastRunItems: [item, twin], writeTarget: 'root', settings: {}, _convertFor: () => null, _askWriter: async (m) => { asked.push(m.sameDocument); return { ok: true, existing: m.sameDocument, size: 1 }; },
+    _resolveTypedRelPath: async () => ({ rel: `R/K/Dilekçe-${no}.pdf`, typeCheck: null })
+  })._writeToChosenFolder(`R/K/Dilekçe-${no}`, 'evrak_12345678.pdf', { dataUrl: 'data:,' }, { item, ...o });
+  assert.equal((await planned({ ...a, globalNo: no })).existing, true);
+  await planned({ ...a, globalNo: '5' });
+  await planned({ ...a, globalNo: no }, { ownRow: true });
+  assert.deepEqual(asked, [true, false, false], 'another number, or the double click: written as before');
+});
+
+/**
+ * Folders as Chrome keeps them: a folder inside another one has that one's permission (given or asked);
+ * `rule(handle)` is Chrome's question and its answer.
+ */
+function folderWorld() {
+  const w = { asked: [], sent: [], records: new Map(), prefs: {}, rule: () => 'prompt' };
+  const make = (name, parent = null) => {
+    const kids = new Map();
+    const h = {
+      name, parent, own: 'prompt', kids,
+      async queryPermission() { for (let x = h; x; x = x.parent) if (x.own === 'granted') return 'granted'; return h.own; },
+      async requestPermission() { w.asked.push(name); return w.rule(h); },
+      async getDirectoryHandle(n, { create } = {}) {
+        if (await h.queryPermission() !== 'granted') throw Object.assign(new Error('izin yok'), { name: 'NotAllowedError' });
+        if (!kids.has(n)) { if (!create) throw Object.assign(new Error('yok'), { name: 'NotFoundError' }); kids.set(n, make(n, h)); }
+        return kids.get(n);
+      },
+      async isSameEntry(o) { return o === h; },
+      async *keys() { yield* kids.keys(); },
+      async resolve(o) { const path = []; for (let x = o; x; x = x.parent) { if (x === h) return path; path.unshift(x.name); } return null; }
+    };
+    return h;
+  };
+  w.make = make;
+  w.give = (...hs) => { for (const h of hs) h.own = 'granted'; return 'granted'; };
+  return w;
+}
+
+async function withPlaces(w, fn) {
+  const U = globalThis.UyapDownloader;
+  require('../src/shared/folder-store.js');
+  const places = require('../src/shared/folder-places.js');
+  const kept = { chrome: globalThis.chrome, store: U.folderStore, MSG: U.MSG };
+  U.MSG = require('../src/shared/constants.js').MSG;
+  U.folderStore = { ...kept.store, loadFolderRecord: async (k) => w.records.get(k) || null, saveFolderRecord: async (k, r) => { w.records.set(k, r); } };
+  globalThis.chrome = { storage: { local: { get: async () => w.prefs } }, runtime: { sendMessage: async (m) => { w.sent.push(m.type); return { ok: true }; } } };
+  try {
+    await fn(places);
+  } finally {
+    globalThis.chrome = kept.chrome;
+    U.folderStore = kept.store;
+    U.MSG = kept.MSG;
+  }
+}
+const ALL_USED = { katip_otomatik_yedek_v1: { on: true, place: 'folder' }, katip_etkinlik_klasor_v1: { on: true }, katip_etkinlik_v1: { on: true }, katip_hatirlatici_tercihleri_v1: { logFile: true } };
+
+test('folder permissions: one answer that opens every folder is enough; the background is told once', async () => {
+  const w = folderWorld();
+  w.prefs = ALL_USED;
+  const [a, b, c, d] = ['Evrak', 'Yedek', 'Kayit', 'Hatirlatici'].map((n) => w.make(n));
+  ['root', 'yedek', 'etkinlik-kaydi', 'hatirlatici-kaydi'].forEach((k, i) => w.records.set(k, { handle: [a, b, c, d][i] }));
+  w.rule = () => w.give(a, b, c, d);
+  await withPlaces(w, async (places) => {
+    assert.deepEqual(places.missingOf(await places.list()).map((p) => p.name), ['İndirme yeri', 'Otomatik yedek', 'Etkinlik kaydı', 'Hatırlatıcı kaydı']);
+    const res = await places.renewAll();
+    assert.deepEqual([w.asked, res.missing.length, res.given, w.sent], [['Evrak'], 0, true, ['FOLDERS_RENEWED']]);
+    // Nothing missing: nothing asked, nobody told
+    await places.renewAll();
+    assert.deepEqual([w.asked.length, w.sent.length], [1, 1]);
+  });
+});
+
+test('folder permissions: a click that ran out, a closed question and a folder Chrome refuses', async () => {
+  // An older Chrome: each folder has its own question, and the click counts for the first one only
+  const w = folderWorld();
+  w.prefs = ALL_USED;
+  const [a, b] = [w.make('Evrak'), w.make('Yedek')];
+  w.records.set('root', { handle: a });
+  w.records.set('yedek', { handle: b });
+  let click = true;
+  w.rule = (h) => { if (!click) throw Object.assign(new Error('User activation is required'), { name: 'SecurityError' }); click = false; return w.give(h); };
+  await withPlaces(w, async (places) => {
+    const first = await places.renewAll();
+    assert.deepEqual([first.given, first.missing.map((p) => p.key)], [true, ['yedek']]);
+    assert.match(places.renewedText(first), /Kalan: Otomatik yedek\. Düğmeye yeniden basılmalıdır/);
+    click = true;
+    assert.equal((await places.renewAll()).missing.length, 0, 'the next click goes on');
+    // Closed: no second question after it (Chrome counts them), nobody is told
+    a.own = b.own = 'prompt';
+    w.asked.length = 0;
+    w.sent.length = 0;
+    w.rule = () => 'prompt';
+    const closed = await places.renewAll();
+    assert.deepEqual([w.asked, closed.given, w.sent], [['Evrak'], false, []]);
+    assert.match(places.renewedText(closed), /İzin verilmedi: İndirme yeri, Otomatik yedek/);
+    // Refused by Chrome without a question: the other one is still asked about
+    a.own = 'denied';
+    w.asked.length = 0;
+    w.rule = (h) => (h === a ? 'denied' : w.give(h));
+    const res = await places.renewAll();
+    assert.deepEqual([w.asked, res.missing.map((p) => p.key)], [['Evrak', 'Yedek'], ['root']]);
+    assert.match(places.renewedText(res), /Kalan: İndirme yeri\. İzin, Chrome’un site ayarlarından/, 'pressing again would open no question');
+    assert.match(places.renewedText(await places.renewAll()), /^İzin verilmedi: İndirme yeri\. İzin, Chrome’un site ayarlarından/);
+  });
+});
+
+test('folder permissions: a folder remembered but not written to any more is neither missing nor asked about', async () => {
+  const w = folderWorld();
+  for (const k of ['yedek', 'etkinlik-kaydi', 'hatirlatici-kaydi']) w.records.set(k, { handle: w.make(k) });
+  await withPlaces(w, async (places) => {
+    for (const prefs of [{}, { katip_etkinlik_klasor_v1: { on: true }, katip_etkinlik_v1: { on: false } }, { katip_otomatik_yedek_v1: { on: true, place: 'downloads' }, katip_etkinlik_klasor_v1: { on: false }, katip_hatirlatici_tercihleri_v1: { logFile: false } }]) {
+      w.prefs = prefs;
+      await places.renewAll();
+      assert.deepEqual([w.asked, places.missingOf(await places.list()).length], [[], 0]);
+    }
+    w.prefs = { katip_otomatik_yedek_v1: { on: true } };
+    assert.deepEqual(places.missingOf(await places.list()).map((p) => p.key), ['yedek']);
+  });
+  // The keys looked at are the writers' own
+  const sw = codeOf('background/service-worker.js');
+  const pref = (k) => require('../src/shared/folder-places.js').PLACES.find((p) => p.key === k).pref;
+  assert.ok(sw.includes(`const BACKUP_PREFS_KEY = '${pref('yedek')}';`) && sw.includes(`const ACTIVITY_FOLDER_KEY = '${pref('etkinlik-kaydi')}';`));
+  assert.equal(pref('hatirlatici-kaydi'), require('../src/shared/constants.js').STORAGE_KEYS.REMINDER_PREFS);
+  const K = globalThis.UyapDownloader.folderStore.FOLDER_KEYS;
+  assert.deepEqual(require('../src/shared/folder-places.js').PLACES.map((p) => p.key), [K.ROOT, K.BACKUP, K.ACTIVITY, K.REMINDER_LOG]);
+});
+
+test('kept inside the download location: its own folder under _katip, no second question; what was chosen before is not touched', async () => {
+  const w = folderWorld();
+  w.prefs = ALL_USED;
+  await withPlaces(w, async (places) => {
+    await assert.rejects(places.keepInLocation('yedek'), /Önce İndirme yeri sayfasında bir klasör seçilmelidir/);
+    await assert.rejects(places.keepInLocation('root'), /Geçersiz klasör/);
+    const root = w.make('Evrak');
+    const other = w.make('Disk');
+    w.records.set('root', { handle: root });
+    w.records.set('yedek', { handle: other });
+    await assert.rejects(places.keepInLocation('yedek'), /yazma izni verilmedi/);
+    assert.equal(w.records.get('yedek').handle, other, 'refused: the old choice stands');
+    assert.equal(root.kids.size, 0);
+    w.rule = (h) => w.give(h);
+    w.asked.length = 0;
+    const first = await places.keepInLocation('yedek');
+    assert.deepEqual([w.asked, first.same, [...root.kids.keys()], [...root.kids.get('_katip').kids.keys()]], [['Evrak'], false, ['_katip'], ['yedek']]);
+    assert.equal((await places.keepInLocation('yedek')).same, false, 'nothing written there yet, or deleted and made anew');
+    first.handle.kids.set('dosya', w.make('dosya', first.handle));
+    assert.equal((await places.keepInLocation('yedek')).same, true, 'pressed again: the same folder with what was written');
+    let row = (await places.list()).find((p) => p.key === 'yedek');
+    assert.deepEqual([row.label, row.state, row.moved], ['Evrak › _katip › yedek', 'granted', false]);
+    // Another download location: the backup stays where it is, and the page tells it
+    w.records.set('root', { handle: w.make('Yeni') });
+    row = (await places.list()).find((p) => p.key === 'yedek');
+    assert.deepEqual([row.label, row.moved], ['Evrak › _katip › yedek', true]);
+  });
+});
+
+test('_katip inside the download location is no case folder: folder sync, the folder’s listing and the ZIP leave it out', async () => {
+  const manifest = { caseTitle: 'T', caseFolderName: '2024-999 - X', rootFolderName: 'UYAP_Evraklar', entries: [{ h: 'h1', stem: 'UYAP_Evraklar/2024-999 - X/Dilekçe', label: 'Dilekçe' }] };
+  const own = [{ path: '_katip/yedek/katip-otomatik-yedek-20261224090000.tsnkatip.backup', size: 5 }, { path: '_KATIP/etkinlik-kaydi/Hata.html', size: 5 }, { path: '_katip/yedek/x.crdownload', size: 0 }];
+  // The download location was picked and the case is not in it: nothing of Kâtip's is told as foreign or broken
+  const r = folderSync.analyzeFolderAgainstManifest(manifest, own, 'Evrak');
+  assert.deepEqual([r.foreignFiles, r.brokenFiles, r.scannedFileCount], [[], [], 0]);
+  // Only at the top, and only that name
+  for (const [p, yes] of [['_katip', true], ['_katip/a', true], ['a/_katip/b', false], ['_katip2/a', false], ['_katip.txt', false], ['', false]]) assert.equal(folderSync.inKatipFolder(p), yes, p);
+  const dir = (kids) => ({ kind: 'directory', async *entries() { yield* Object.entries(kids); }, getDirectoryHandle: async (n) => { if (kids[n]) return kids[n]; throw Object.assign(new Error('yok'), { name: 'NotFoundError' }); } });
+  const file = { kind: 'file', getFile: async () => ({ size: 3, lastModified: 1 }) };
+  const target = postprocess.createFolderTarget(dir({ _katip: dir({ 'a.csv': file }), 'b.pdf': file }), { caseFolderName: 'X', stripCaseFolder: true });
+  assert.deepEqual((await target.list()).map((f) => f.path), ['b.pdf']);
+  assert.equal(zipWriter.isExcludedFromZip('_katip/yedek/a.backup'), true);
+  assert.match(codeOf('sync/sync.js'), /if \(inKatipFolder\(rel\)\) continue;/);
+});
+
+test('folder permissions: the text fits the Chrome in use (“Her ziyarette izin ver” from 122 on)', () => {
+  const places = require('../src/shared/folder-places.js');
+  const ua = (v) => `Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/${v}.0.0.0 Safari/537.36`;
+  assert.deepEqual([110, 121, 122, 159].map((v) => places.persistentOffered(ua(v))), [false, false, true, true]);
+  const els = ['yeni', 'eski'].map((izin) => ({ dataset: { izin }, hidden: false }));
+  for (const [offered, hidden] of [[true, [false, true]], [false, [true, false]]]) {
+    places.fitTexts({ querySelectorAll: () => els }, offered);
+    assert.deepEqual(els.map((e) => e.hidden), hidden);
+  }
+});
+
+test('folder permissions: given again, what waited is written; a backup only when the last one failed for the permission, and once', async () => {
+  const sw = readSrc('background/service-worker.js').replace(/\r\n/g, '\n');
+  const cut = (head) => { const from = sw.indexOf(head); assert.ok(from > 0, head); return sw.slice(from, sw.indexOf('\n}\n', from) + 3); };
+  // The real line of the backups: what decides is read in turn
+  const world = (prefs, state, { flush = async () => {} } = {}) => {
+    const w = { done: [], state: { print: '', files: [], ...state } };
+    const deps = {
+      chrome: { runtime: { sendMessage: async (m) => { w.done.push(m.type); } } }, MSG: { FOLDERS_CHANGED: 'değişti', BACKUP_CHANGED: 'yedek değişti' },
+      scheduleBackupAlarm: async () => {}, restoreRecovery: null, agreementAccepted: async () => true, AGREEMENT_REQUIRED_MESSAGE: '',
+      readAutoBackup: async () => ({ prefs, state: { ...w.state } }), backupLib: { isAutoDue: () => false, KINDS: {}, filesToPrune: () => [] },
+      folderStore: { idbGet: async () => ({ key: 1 }) }, BACKUP_KEY_RECORD: 'k', readBackupRaw: async () => ({}), printOfRaw: async () => 'p',
+      makeBackup: async () => ({ name: 'y', bytes: [], unreadable: {} }), sumOf: () => 0,
+      writeAutoBackupFile: async () => { await new Promise((r) => setTimeout(r, 5)); w.done.push('yedek'); return { ok: true, name: 'y' }; },
+      saveAutoState: async (s) => { w.state = s; }, noteBackupTaken: async () => {}, logActivity: () => {}, activityLib: { WHO: {} }, updateWork: async () => {},
+      flushActivityFolder: async () => { w.done.push('etkinlik'); await flush(); }, writeReminderLogFile: async () => { w.done.push('hatırlatıcı'); }
+    };
+    w.renewed = new Function(...Object.keys(deps), `let autoBackupChain = Promise.resolve(); ${cut('function runAutoBackup(')} ${cut('async function autoBackupOnce(')} ${cut('async function foldersRenewed() {')} return foldersRenewed;`)(...Object.values(deps));
+    w.backups = () => w.done.filter((x) => x === 'yedek').length;
+    return w;
+  };
+  const on = { on: true, place: 'folder', keep: 3 };
+  const twice = world(on, { errorCode: 'FOLDER_PERMISSION', error: 'x' });
+  await Promise.all([twice.renewed(), twice.renewed()]);
+  assert.equal(twice.backups(), 1, 'told twice, taken once');
+  assert.deepEqual([twice.done[0], twice.done.at(-1)], ['değişti', 'değişti'], 'the pages look before and after');
+  for (const [p, s] of [[on, { errorCode: '' }], [on, { errorCode: 'NO_KEY' }], [{ ...on, on: false }, { errorCode: 'FOLDER_PERMISSION' }], [{ ...on, place: 'downloads' }, { errorCode: 'FOLDER_PERMISSION' }]]) {
+    const w = world(p, s);
+    await w.renewed();
+    assert.equal(w.backups(), 0, JSON.stringify([p, s]));
+  }
+  const bad = world(on, {}, { flush: async () => { throw new Error('x'); } });
+  await bad.renewed();
+  assert.deepEqual([bad.done.includes('hatırlatıcı'), bad.done.at(-1)], [true, 'değişti'], 'one that fails does not hold the others back');
+  // Only Kâtip's own pages may tell it
+  assert.match(codeOf('background/service-worker.js'), /case MSG\.FOLDERS_RENEWED: \{\s*if \(!isOwnPage\(sender\)\) return \{ ok: false/);
+  // The pages that ask for the download location's permission tell it too
+  for (const f of ['queue/queue.js', 'select/select.js', 'ui/work-ui.js', 'popup/popup.js']) assert.match(codeOf(f), /type: asked \? MSG\.FOLDERS_RENEWED : MSG\.ENSURE_WRITER/, f);
+});
+
+test('folder sync: each folder chosen has a key of its own, so a download goes on finding its own case’s folder', async () => {
+  const src = codeOf('shared/folder-store.js');
+  const body = src.slice(src.indexOf('  const SYNC_PREFIX'), src.indexOf('  function clearFolderRecord(key) {'));
+  const db = new Map();
+  let clock = 0;
+  const deps = {
+    FOLDER_KEYS: { SYNC: 'sync', ROOT: 'root' }, saveFolderRecord: async (k, r) => { db.set(k, { ...r, savedAt: ++clock }); }, clearFolderRecord: async (k) => { db.delete(k); },
+    idbEntries: async (p) => [...db].filter(([k]) => k.startsWith(p)).map(([key, value]) => ({ key, value }))
+  };
+  Object.assign(deps, { loadFolderRecord: async (k) => db.get(k) || null, root: { UyapDownloader: constants } });
+  const store = new Function(...Object.keys(deps), `${body} return { saveSyncFolder, syncFolders, heldFolderRecord };`)(...Object.values(deps));
+  const dir = (name) => ({ name, isSameEntry: async (o) => o.name === name });
+  // The sync page: the same folder again keeps its key, another one gets another
+  const page = codeOf('sync/sync.js');
+  const keep = (state) => new Function('state', 'saveSyncFolder', `${page.slice(page.indexOf('  function keepSyncFolder() {'), page.indexOf('  async function startMissing() {'))} return keepSyncFolder;`)(state, store.saveSyncFolder);
+  db.set('sync', { handle: 'eski sürüm' });
+  const a = { dirHandle: dir('A'), analysis: { layout: 'case_folder' } };
+  const keepA = keep(a);
+  const keyA = await keepA();
+  const keyB = await keep({ dirHandle: dir('B'), analysis: { layout: 'parent_folder' } })();
+  assert.notEqual(keyA, keyB);
+  assert.deepEqual([db.get(keyA).handle.name, db.get(keyA).stripCaseFolder, db.get(keyB).handle.name, db.get(keyB).stripCaseFolder], ['A', true, 'B', false]);
+  assert.equal(await keepA(), keyA, 'applied, then downloaded: one record');
+  assert.equal(await keep({ dirHandle: dir('A'), analysis: { layout: 'case_folder' } })(), keyA, 'the same folder picked on another page: what waits there is found');
+  assert.notEqual(await keep({ dirHandle: dir('A'), analysis: { layout: 'parent_folder' } })(), keyA, 'the paths in it are others');
+  // The same page and folder for another case, taken otherwise: what is under way keeps the way it writes
+  a.analysis = { layout: 'parent_folder' };
+  assert.notEqual(await keepA(), keyA);
+  assert.equal(db.get(keyA).stripCaseFolder, true);
+  a.analysis = { layout: 'case_folder' };
+  a.dirHandle = dir('A2');
+  assert.notEqual(await keepA(), keyA, 'another folder picked while the first one is written into');
+  assert.equal(db.get(keyA).handle.name, 'A');
+  // Originals that waited: their own folder; with its record gone (a reset), their case's folder in the download location
+  db.set('root', { handle: dir('İndirme yeri') });
+  assert.equal((await store.heldFolderRecord(keyA)).handle.name, 'A');
+  const other = await store.heldFolderRecord('sync:ffffffffffffffff');
+  assert.deepEqual([other.handle.name, other.stripCaseFolder], ['İndirme yeri', false]);
+  assert.equal(await store.heldFolderRecord('başka'), null);
+  // Both that write what waited look there: the background's writer and the click that asks for the permission
+  const writer = codeOf('writer/writer.js');
+  const loads = [];
+  const cutFn = (head) => writer.slice(writer.indexOf(head), writer.indexOf('\n  }\n', writer.indexOf(head)) + 5);
+  const flushNow = new Function('globalThis', 'fail', 'forgetHeld', 'writeNewFile', 'loadFolderRecord', 'heldFolderRecord', 'folderPermission', `${cutFn('  async function folderHandleFor(')} ${cutFn('  async function heldFlushNow(')} return heldFlushNow;`)(
+    { UyapDownloader: { heldOriginals: { list: async () => [{ key: 'sync:ffffffffffffffff' }], flush: async (metas, deps) => { loads.push((await deps.folderHandleFor(metas[0].key)).handle.name); return { failed: [], written: [], same: [] }; } } } },
+    (m) => new Error(m), () => {}, null, deps.loadFolderRecord, store.heldFolderRecord, async () => 'granted');
+  await flushNow({ ids: ['1'] });
+  assert.deepEqual(loads, ['İndirme yeri']);
+  const popup = codeOf('popup/popup.js');
+  assert.match(popup.slice(popup.indexOf("els.heldWriteBtn.addEventListener('click'")), /^[^]{0,600}await heldFolderRecord\(key\)/);
+  // The keys the background and the UYAP tab take for such a folder; no name or digest of the case in them
+  for (const [k, yes] of [[keyA, true], ['sync', true], ['root', false], ['', false], [undefined, false], ['sync:x', false], [`${keyA}/..`, false]]) assert.equal(constants.isSyncFolderKey(k), yes, String(k));
+  // The oldest ones go, the record of an earlier version stays
+  for (let i = 0; i < 70; i += 1) await store.saveSyncFolder({ handle: dir(`K${i}`) });
+  assert.deepEqual([(await store.syncFolders()).length, (await store.syncFolders())[0].value.handle.name, db.has('sync'), db.has(keyA)], [60, 'K69', true, false]);
+});
+
+test('folder sync: the UYAP tab writes under the key it was given, also after giving way and for the ones that failed', async () => {
+  const main = codeOf('content/content-main.js');
+  const from = main.indexOf('    async _resolveWriteTarget(requested) {');
+  const Tab = new Function('isSyncFolderKey', 'MSG', 'sleep', `return class { ${main.slice(from, main.indexOf('    async _writeTargetOrFolderPage() {'))} };`)(constants.isSyncFolderKey, constants.MSG, async () => {});
+  const asked = [];
+  const tab = new Tab();
+  let st = { ok: true, configured: true, permission: 'granted', name: 'K' };
+  tab._sendBgMessage = async (type, p) => { asked.push(p.key); return st; };
+  const key = 'sync:0123456789abcdef';
+  assert.deepEqual([await tab._resolveWriteTarget(key), await tab._resolveWriteTarget(''), await tab._resolveWriteTarget('başka')], [key, 'root', 'root']);
+  assert.deepEqual(asked, [key, 'root', 'root']);
+  st = { ok: true, configured: false };
+  await assert.rejects(tab._resolveWriteTarget(key), /Eşitleme sayfasında seçilen klasöre erişilemedi/, 'never Chrome’s download folder instead');
+  assert.doesNotMatch(main, /(writeTarget|requested) === 'sync'/, 'no place left that knows only the one record');
+  assert.match(codeOf('background/service-worker.js'), /key: self\.UyapDownloader\.isSyncFolderKey\(t\.key\) \? t\.key : t\.key \? 'root' : ''/);
+});
+
+test('stopping a reading keeps the record of the download that gave way to it; stopping a run lets its own go', () => {
+  const main = codeOf('content/content-main.js');
+  const from = main.indexOf('    _abortRun() {');
+  const Tab = new Function('RUN_STATUS', 'MSG', `return class { ${main.slice(from, main.indexOf('\n    }\n', from) + 6)} };`)(constants.RUN_STATUS, constants.MSG);
+  for (const runOpen of [false, true]) {
+    const sent = [];
+    const tab = Object.assign(new Tab(), { runOpen, pauseResolvers: [], downloadWaiters: new Map(), _sendBgMessage: async (t) => { sent.push(t); }, _log() {}, _closeBackgroundPortIfIdle() {}, _emitStateUpdate() {}, getPublicState: () => ({}) });
+    tab._abortRun();
+    assert.equal(sent.includes(constants.MSG.CLEAR_REFRESH_RECORD), runOpen);
+    assert.equal(tab.runStatus, constants.RUN_STATUS.STOPPED);
+  }
+});
+
+test('a page that cannot be loaded again for the work given the turn: the work stands as it stood, the line stops', async () => {
+  const sw = codeOf('background/service-worker.js');
+  const from = sw.indexOf('async function callWork(job) {');
+  const run = async (reload) => {
+    const ended = [];
+    const deps = {
+      ANSWER_FIRST_MS: 0, workOrder: workLib, isPortalAddress: () => true, freePortalTab: async () => null, askTab: async () => null, MSG: constants.MSG,
+      endTurn: async (...a) => { ended.push(a); }, updateWork: async () => true,
+      chrome: { storage: { session: { get: async () => ({}) } }, tabs: { get: async () => ({ id: 5, url: 'https://vatandas.uyap.gov.tr/' }), reload } }
+    };
+    await new Function(...Object.keys(deps), `${sw.slice(from, sw.indexOf('\n}\n', from) + 3)} return callWork;`)(...Object.values(deps))({ id: 'd', tabId: 5 });
+    return ended;
+  };
+  assert.deepEqual(await run(async () => {}), []);
+  assert.deepEqual((await run(async () => { throw new Error('No tab with id: 5'); })).map((a) => [a[0], a[2]]), [['d', 'left']]);
+  // What that comes to in the line: the download is among those the user is asked about, the next work is not held up for good
+  let s = act(null, tabSays('RUNNING'), 1000);
+  s = workLib.ask(s, { kind: 'list', short: true, tabId: 9, key: 'l' }, 1100).state || s;
+  const d = s.jobs.find((j) => j.kind === 'download');
+  Object.assign(d, { state: 'running', kept: true, source: 'kept:9', starting: true, startBy: 9e9, call: 'sent' });
+  s.turn = d.id;
+  s = workLib.applyAction(s, { type: 'end', id: d.id, failed: true, hold: 'left', text: 'x' }, 1200);
+  const after = s.jobs.find((j) => j.id === d.id);
+  assert.deepEqual([after.state, after.held, after.starting, s.turn], ['yielded', 'left', false, '']);
+});
+
+test('the automatic backup inside the download location: its folder, deleted, is made again there; a chosen one is not', async () => {
+  const src = codeOf('writer/writer.js');
+  const from = src.indexOf('  async function remakeInLocation(handle) {');
+  const run = async ({ path, error = 'NotFoundError', root = true }) => {
+    const made = [];
+    const dir = () => ({ getDirectoryHandle: async (n, o) => { made.push([n, o.create]); return dir(); } });
+    const top = Object.assign(dir(), { resolve: async () => path });
+    const remake = new Function('loadFolderRecord', 'FOLDER_KEYS', `${src.slice(from, src.indexOf('  async function saveBackup('))} return remakeInLocation;`)(async () => (root ? { handle: top } : null), { ROOT: 'root' });
+    await remake({ keys: () => ({ next: async () => { if (error) throw Object.assign(new Error('x'), { name: error }); return { done: true }; } }) });
+    return made;
+  };
+  assert.deepEqual(await run({ path: ['_katip', 'yedek'] }), [['_katip', true], ['yedek', true]]);
+  assert.deepEqual(await run({ path: ['_katip', 'yedek'], error: '' }), [], 'still there');
+  assert.deepEqual(await run({ path: ['_katip', 'yedek'], error: 'NotAllowedError' }), []);
+  assert.deepEqual(await run({ path: null }), [], 'another place');
+  assert.deepEqual(await run({ path: ['Yedekler'] }), [], 'the user’s own folder is not made again');
+  assert.deepEqual(await run({ path: ['_katip', 'yedek'], root: false }), []);
+  assert.match(src.slice(src.indexOf('  async function saveBackup(')), /await remakeInLocation\(at\.handle\);\s*const res = await writeNewFile/);
+});
+
+test('a permission given while saving is told to the background; a waiting hiding work does not take the name of the one under way', async () => {
+  const src = codeOf('ui/save-files.js');
+  const run = async (first, second) => {
+    const sent = [];
+    const root = { UyapDownloader: { MSG: constants.MSG, folderStore: { FOLDER_KEYS: { ROOT: 'root' }, loadFolderRecord: async () => ({ handle: { name: 'K' } }), folderPermission: async (h, ask) => (ask ? second : first) } } };
+    new Function('globalThis', 'chrome', src)(root, { runtime: { sendMessage: async (m) => { sent.push(m.type); } } });
+    const ok = await root.UyapDownloader.saveFiles.folderForSaving().then(() => true, () => false);
+    return [ok, sent];
+  };
+  assert.deepEqual(await run('granted'), [true, []]);
+  assert.deepEqual(await run('prompt', 'granted'), [true, [constants.MSG.FOLDERS_RENEWED]]);
+  assert.deepEqual(await run('prompt', 'denied'), [false, []]);
+  const ui = codeOf('ui/work-ui.js');
+  const from = ui.indexOf('  function titleOf(job) {');
+  const running = { kind: 'hide', source: 'hide', progress: {} };
+  const waiting = { kind: 'hide', source: '', progress: {} };
+  const titleOf = new Function('HIDING', 'KIND', 'info', `${ui.slice(from, ui.indexOf('\n  }\n', from) + 5)} return titleOf;`)(['hide', 'unhide', 'hiddenList'], workLib.KIND, { work: { jobs: [running, waiting] }, titles: {}, hideTitle: '2024/1 - A' });
+  assert.deepEqual([titleOf(running), titleOf(waiting)], ['2024/1 - A', '']);
+});
+
+test('after “Tüm verileri sıfırla” the agreement page does not say Kâtip was loaded from another folder', async () => {
+  // Told in the session memory, not in the address: the pages open during the reset come to the agreement by themselves
+  const sw = codeOf('background/service-worker.js');
+  const reset = sw.slice(sw.indexOf('async function resetAll('), sw.indexOf('\n}\n', sw.indexOf('async function resetAll(')));
+  const [cleared, marked, told] = ['storage.session.clear()', 'updateCheck.RESET_MARK]: true', "phase: 'done'"].map((x) => reset.indexOf(x));
+  assert.ok(cleared > 0 && marked > cleared && told > marked, 'after the session was cleared, before the pages load again');
+  const page = codeOf('agreement/agreement.js');
+  const from = page.indexOf('    const emptied = await');
+  const body = page.slice(from, page.indexOf(';', page.indexOf("$('firstUse').hidden", from)) + 1);
+  const updateCheck = require('../src/shared/update-check.js');
+  const shown = async (session, local) => {
+    const el = {};
+    await new Function('$', 'chrome', 'updateCheck', `return (async () => { ${body} })();`)(() => el, { storage: { session: { get: async () => session }, local: { get: async () => local } } }, updateCheck);
+    return !el.hidden;
+  };
+  assert.deepEqual([await shown({}, {}), await shown({ [updateCheck.RESET_MARK]: true }, {}), await shown({}, { katip_sozlesme_onayi: {} })], [true, false, false]);
 });

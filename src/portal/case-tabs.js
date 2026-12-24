@@ -226,12 +226,13 @@
    * The tab is filled when the case window opens; it is opened only when it is still empty.
    *
    * hooks: { signal, pause(signal), onOpen() }
-   * @returns {Promise<{ shown, loaded, fields, opened }>} shown: the portal shows the tab; opened:
-   *   another tab than Evrak is shown now
+   * @returns {Promise<{ shown, loaded, fields, opened, name }>} shown: the portal shows the tab; opened:
+   *   another tab than Evrak is shown now; name: what the portal calls the tab in this case
    */
   async function readCaseDetails({ signal, pause, onOpen }, doc = document) {
     const link = findCaseDetailsTabLink(findCaseContainer(doc), doc);
-    if (!link) return { shown: false, loaded: false, fields: [], opened: false };
+    if (!link) return { shown: false, loaded: false, fields: [], opened: false, name: '' };
+    const name = lineText(link) || 'Dosya Ayrıntı Bilgileri';
     let loaded = caseDetailsLoaded(findCaseContainer(doc), doc);
     const opened = !loaded;
     if (!loaded) {
@@ -255,7 +256,7 @@
     // A tab without a table is another layout, left alone; a table whose cells are not known is told.
     const pane = caseDetailsPane(findCaseContainer(doc), doc);
     if (loaded && fields.length === 0 && pane.querySelector('td')) compat.report('detailsTab', 'fields');
-    return { shown: true, loaded, fields, opened };
+    return { shown: true, loaded, fields, opened, name };
   }
 
   const exported = {

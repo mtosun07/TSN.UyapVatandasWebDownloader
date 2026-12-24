@@ -221,6 +221,11 @@
       const SESSION_ERROR_MESSAGE = params.get('sessionError') === '403'
         ? 'http://avukatic.uyap.gov.tr/AVUKATWeb/exec returned Http.status:403 ***************Inner Throwable for tr.com.havelsan.uyap.system.comm.CommException:*************** none'
         : 'Doğrulama hatası.Lütfen tekrar deneyiniz.';
+      // sessionError=timeout: the page seen on 2026-12-24 after a logout in another tab, asked for a document:
+      // neither the cell nor the login texts, only its title tells it (the text of its body is made up).
+      const SESSION_TIMEOUT_PAGE = params.get('sessionError') === 'timeout'
+        ? '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8"/>\n<title>UYAP Bilişim Sistemi | Zaman Aşımı</title>\n</head>\n<body>\n<h3>Hata</h3>\n<p>Lütfen tekrar deneyiniz.</p>\n<a href="/main/jsp/vatandas/index.jsp">Ana Sayfa</a>\n</body>\n</html>\n'
+        : '';
       const DOCUMENT_ERROR_MESSAGE = 'Birkaç defa denemenize ragmen sorun devam ediyorsa TC Kimlik ve telefon numaranız, yapılan isleme ait ekran görüntüsü ve girilen tum bilgilerin detayları ile birlikte vatandas@adalet.gov.tr ye mail gonderebilirsiniz. ';
       // docError=<evrak_id>,...: UYAP cannot give these documents (e.g. a broken e-Yazışma package)
       // and answers with its error page, while the session stays open.
@@ -274,7 +279,11 @@
       //   repeat  the files this page has already sent for the same document (its main document and
       //           its other attachments), byte for byte: an archive that only repeats them
       const archiveDocs = new Map(String(params.get('archiveDoc') || '').split(',').filter(Boolean).map((pair) => pair.split(':')));
-      const servedBytes = new Map(); // evrak_id → bytes sent (for "repeat")
+      const servedBytes = new Map(); // evrak_id → bytes sent (for "repeat"; in the portal kept over a page load)
+      const SERVED = 'mockServed:';
+      if (params.get('portal') === '1' && archiveDocs.size) {
+        for (const k of Object.keys(sessionStorage).filter((x) => x.startsWith(SERVED))) servedBytes.set(k.slice(SERVED.length), Uint8Array.from(sessionStorage.getItem(k), (c) => c.charCodeAt(0)));
+      }
       const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
         let c = n;
         for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -960,7 +969,7 @@ startxref
         const storeFails = !sessionExpired && (storeErrors.get(evrakId) || 0) > 0;
         if (storeFails) storeErrors.set(evrakId, storeErrors.get(evrakId) - 1);
         if (sessionExpired || docErrorIds.has(evrakId) || storeFails) {
-          const errHtml = uyapErrorPage(sessionExpired ? SESSION_ERROR_MESSAGE : storeFails ? STORE_ERROR_MESSAGE : DOCUMENT_ERROR_MESSAGE);
+          const errHtml = (sessionExpired && SESSION_TIMEOUT_PAGE) || uyapErrorPage(sessionExpired ? SESSION_ERROR_MESSAGE : storeFails ? STORE_ERROR_MESSAGE : DOCUMENT_ERROR_MESSAGE);
           const errUrl = URL.createObjectURL(new Blob([errHtml], { type: 'text/html' }));
           const ea = document.createElement('a');
           ea.href = errUrl;
@@ -1003,7 +1012,12 @@ startxref
           : smallHtml
             ? new Blob([SMALL_HTML_DOC], { type: 'text/html' })
             : new Blob([createMinimalPdfBytes(label, evrakId)], { type: 'application/pdf' });
-        if (!archiveKind) blob.arrayBuffer().then((b) => servedBytes.set(evrakId, new Uint8Array(b)));
+        if (!archiveKind) {
+          blob.arrayBuffer().then((b) => {
+            servedBytes.set(evrakId, new Uint8Array(b));
+            if (params.get('portal') === '1' && archiveDocs.size) sessionStorage.setItem(SERVED + evrakId, String.fromCharCode(...new Uint8Array(b)));
+          });
+        }
         const blobUrl = URL.createObjectURL(blob);
 
         if (viewerNoAutoClick) {
@@ -1679,6 +1693,11 @@ startxref
         withPace(() => showQueryPage(sessionStorage.getItem('mockLastMenu') || (danistay ? 'danistay' : 'dosya')), 500);
       } else {
         withPace(showHome, 500);
+      }
+      // Logged out (window.__mockLogout): every page loaded from then on is the login page
+      window.__mockLogout = () => { sessionStorage.setItem('mockOut', '1'); return true; };
+      if (sessionStorage.getItem('mockOut') === '1') {
+        document.body.innerHTML = '<h1>UYAP Vatandaş Portal</h1><p>e-Devlet Kapısı ile</p><button type="button">Giriş Yap</button>';
       }
     })();
   </script>

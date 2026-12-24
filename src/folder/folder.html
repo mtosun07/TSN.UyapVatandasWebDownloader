@@ -31,15 +31,24 @@
       <div class="panel-body">
       <p class="current"><i data-i="klasor"></i><span id="currentText">Yükleniyor…</span></p>
       <p id="permissionNote" class="notice" data-tone="warn" hidden>
-        Bu klasöre yazma izni yenilenmelidir. İzin yenilenmeden indirme başlatılmaz.
-        <strong>İzni yenile</strong> düğmesine basılınca Chrome’un sorusunda <strong>Her ziyarette izin ver</strong> seçilirse izin kalıcı olur ve bir daha sorulmaz.
+        <span id="permissionText"></span>
+        <span data-izin="yeni"><strong>Klasör izinlerini yenile</strong> düğmesine basılınca Chrome’un sorusunda <strong>Her ziyarette izin ver</strong> seçilirse izin bütün klasörler için kalıcı olur ve bir daha sorulmaz.</span>
+        <span data-izin="eski" hidden>Bu Chrome sürümünde izin, Chrome her açıldığında yeniden sorulur; Chrome 122 ya da sonrasına güncellenirse kalıcı izin verilebilir.</span>
       </p>
       <div class="btn-row">
         <button id="pickBtn" class="btn btn-primary" type="button">Klasör seç</button>
-        <button id="renewBtn" class="btn btn-secondary" type="button" hidden>İzni yenile</button>
+        <button id="renewBtn" class="btn btn-secondary" type="button" hidden>Klasör izinlerini yenile</button>
         <button id="resetBtn" class="btn btn-quiet" type="button" hidden>Chrome indirme klasörünü kullan…</button>
       </div>
       <p id="statusText" class="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section id="placesCard" class="panel" aria-labelledby="placesTitle">
+      <div class="panel-head"><h2 id="placesTitle">Kâtip’in yazdığı klasörler</h2></div>
+      <div class="panel-body">
+      <ul id="placeList" class="places"></ul>
+      <p class="muted small">Otomatik yedek, etkinlik kaydı ve hatırlatıcı kaydı istenirse indirme yerinin içindeki <code>_katip</code> klasöründe tutulur; böylece tek klasörün izni hepsine yeter. Seçim, her birinin kendi sayfasında yapılır.</p>
       </div>
     </section>
 
@@ -88,7 +97,7 @@
         <li>Chrome indirme klasörü seçilirse evraklar, Chrome indirme klasöründe açılan ve adı ayarlarda belirlenen kök klasöre (varsayılan <code>UYAP_Evraklar</code>) kaydedilir.</li>
         <li>Bir klasör seçilirse dava klasörleri doğrudan o klasörün içinde oluşturulur; evraklar Chrome’un indirme klasörüne uğramadan Kâtip tarafından yazılır.</li>
         <li>Chrome, güvenlik nedeniyle seçilen klasörün tam yolunu eklentilere bildirmez; bu yüzden yalnızca klasörün adı görüntülenir.</li>
-        <li>Chrome yeniden başlatıldıktan sonraki ilk indirmede klasöre yazma izni bir kez daha sorulur. Bu soruda <strong>Her ziyarette izin ver</strong> seçeneği seçilirse izin kalıcı olur ve bir daha sorulmaz. İzin, Chrome’un site ayarlarından her zaman kaldırılabilir.</li>
+        <li><span data-izin="yeni">Chrome yeniden başlatıldıktan sonra klasörlere yazma izni bir kez daha sorulur. Bu soruda <strong>Her ziyarette izin ver</strong> seçeneği seçilirse izin bütün klasörler için kalıcı olur ve bir daha sorulmaz.</span><span data-izin="eski" hidden>Bu Chrome sürümünde klasörlere yazma izni, Chrome her yeniden başlatıldığında sorulur. Chrome 122 ya da sonrasına güncellenirse kalıcı izin verilebilir.</span> İzin, Chrome’un site ayarlarından her zaman kaldırılabilir.</li>
         <li>Klasörde bulunan dosyaların üzerine yazılmaz; aynı adlı bir dosya varsa yeni dosyanın adına “(1)” eklenir.</li>
       </ul>
       </div>
@@ -98,6 +107,7 @@
   <script src="../portal/definitions.js"></script>
   <script src="../shared/constants.js"></script>
   <script src="../shared/folder-store.js"></script>
+  <script src="../shared/folder-places.js"></script>
   <script src="../ui/shell.js"></script>
   <script src="folder.js"></script>
 </body>

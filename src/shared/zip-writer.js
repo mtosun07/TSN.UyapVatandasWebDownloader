@@ -50,7 +50,8 @@
   /** Names (lower case) and extensions never put into the archive. */
   const EXCLUDED_NAMES = new Set(['desktop.ini', 'thumbs.db', 'ehthumbs.db', '.ds_store']);
   const EXCLUDED_EXTS = new Set(['crdownload', 'crswap', 'tmp']);
-  const EXCLUDED_DIRS = new Set(['.tmp.drivedownload', '.tmp.driveupload']);
+  // “_katip”: Kâtip's own records inside the download location (folder-places.js), never a part of a case
+  const EXCLUDED_DIRS = new Set(['.tmp.drivedownload', '.tmp.driveupload', '_katip']);
 
   function fail(message, code) {
     const err = new Error(message);

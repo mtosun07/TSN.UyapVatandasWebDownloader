@@ -41,8 +41,7 @@
   };
 
   function showError(text) {
-    els.errorBox.textContent = text || '';
-    els.errorBox.hidden = !text;
+    globalThis.UyapDownloader.notify.result(els.errorBox, text, 'error', { away: true });
   }
 
   const kind = () => (els.kindSeg.querySelector('input:checked') || {}).value || '';
@@ -175,8 +174,7 @@
       const saved = await rui.openEditor({ preset: rui.presetOfNote(note), cases, notes, prefs });
       if (!saved) return;
       await rui.firstUse(saved);
-      els.okBox.textContent = `“${saved.title}” hatırlatıcısı kaydedildi; Hatırlatıcılar sayfasında görülür.`;
-      els.okBox.hidden = false;
+      ns.notify.result(els.okBox, `“${saved.title}” hatırlatıcısı kaydedildi; Hatırlatıcılar sayfasında görülür.`, 'ok', { kept: 'Hatırlatıcı kaydedildi.' });
     } catch (err) {
       showError(`Hatırlatıcı eklenemedi: ${err.message}`);
     }

@@ -83,6 +83,9 @@
     const resp = await chrome.tabs.sendMessage(tab.id, { type, ...payload });
     if (!resp) throw new Error('UYAP sekmesinden yanıt alınamadı.');
     if (!resp.ok) throw new Error(resp.error || 'UYAP sekmesinde işlem başarısız oldu.');
+    // Another work goes on in a UYAP tab: it waits in the line; more cases go to the queue under way
+    const told = resp.queued ? resp.queued.text : (resp.state && resp.state.told) || '';
+    if (told) ns.notify.show({ tone: 'info', key: 'sira', text: told });
     return resp.state;
   }
 
@@ -93,11 +96,13 @@
     const rec = await loadFolderRecord(FOLDER_KEYS.ROOT).catch(() => null);
     if (!rec || !rec.handle) return true;
     let permission = await folderPermission(rec.handle, false).catch(() => 'denied');
-    if (permission !== 'granted') permission = await folderPermission(rec.handle, true).catch(() => 'denied');
+    // Chrome's answer may open the other folders too: the background is told (shared/folder-places.js)
+    const asked = permission !== 'granted';
+    if (asked) permission = await folderPermission(rec.handle, true).catch(() => 'denied');
     if (permission !== 'granted') {
       throw new Error('Seçilen indirme klasörüne yazma izni verilmedi. İzin, bu sayfadaki İndirme ayarları › İndirme yeri › “İzni yenile” ile de verilebilir.');
     }
-    await chrome.runtime.sendMessage({ type: MSG.ENSURE_WRITER }).catch(() => null);
+    await chrome.runtime.sendMessage({ type: asked ? MSG.FOLDERS_RENEWED : MSG.ENSURE_WRITER }).catch(() => null);
     return true;
   }
 
@@ -158,8 +163,7 @@
 
   // ---------- Choosing cases ----------
 
-  /** The list of cases read last in this browser session: every yargı türü with its query. */
-  /** The list of cases of this browser session; kinds: only those (just read), else every kind read. */
+  /** The list of cases as last read, every yargı türü with its query; kinds: only those (just read), else every kind. */
   async function readSavedList(kinds = null, allRead = false) {
     const resp = await chrome.runtime.sendMessage({ type: MSG.GET_WATCH, rows: true }).catch(() => null);
     const byType = (resp && resp.caseRows && resp.caseRows.byType) || {};
@@ -201,7 +205,6 @@
     const warn = more.length ? `${more.map((k) => names[k] || `Yargı türü ${k}`).join(', ')}: ${ns.LIST_LIMIT_WARNING}` : '';
     els.listWarn.textContent = warn;
     show(els.listWarn, Boolean(warn));
-    fillFilters();
     buildList();
     show(els.picker, true);
   }
@@ -233,25 +236,14 @@
     return keys.length === boxes.length ? null : keys;
   }
 
-  /** “Kapalı ( 17.11.2026 … )” → “Kapalı”: the detail in brackets is left to the row. */
-  const statusGroup = (text) => String(text || '').replace(/\s*\(.*$/, '').trim() || 'Belirtilmemiş';
-
-  function fillSelect(select, values) {
-    const before = select.value;
-    const counts = new Map();
-    for (const v of values) counts.set(v, (counts.get(v) || 0) + 1);
-    const opts = [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0], 'tr', { numeric: true }));
-    select.replaceChildren(new Option('Tümü', ''), ...opts.map(([v, n]) => new Option(`${v} (${fmt(n)})`, v)));
-    select.value = counts.has(before) ? before : '';
-  }
-
-  function fillFilters() {
-    const rows = state.list.rows;
-    fillSelect(els.fCourt, rows.map((r) => r.court));
-    fillSelect(els.fType, rows.map((r) => r.type || 'Belirtilmemiş'));
-    fillSelect(els.fRole, rows.map((r) => r.role || 'Belirtilmemiş'));
-    fillSelect(els.fStatus, rows.map((r) => statusGroup(r.status)));
-  }
+  const { dateKey, noKey, statusGroup, sorted, sortByHeadings, linkFilters } = ns.tableTools;
+  /** Dosya türü follows the mahkeme chosen; taraf rolü and durum follow both. */
+  const listFilters = [
+    { select: els.fCourt, of: (r) => r.court },
+    { select: els.fType, of: (r) => r.type, under: [els.fCourt] },
+    { select: els.fRole, of: (r) => r.role, under: [els.fCourt, els.fType] },
+    { select: els.fStatus, of: (r) => statusGroup(r.status), under: [els.fCourt, els.fType] }
+  ];
 
   const typeNames = (ns.portal && ns.portal.definitions && ns.portal.definitions.QUERY.TYPE_NAMES) || {};
   /** The yargı türü of a row: its kind in the list of cases, else that of the query it was read from. */
@@ -297,15 +289,6 @@
 
   // Sorting by a column of the table
   const listSort = { key: '', dir: 1 };
-  const dateKey = (t) => {
-    const m = String(t || '').match(/(\d{1,2})[./](\d{1,2})[./](\d{4})/);
-    return m ? `${m[3]}${m[2].padStart(2, '0')}${m[1].padStart(2, '0')}` : '';
-  };
-  const noKey = (t) => {
-    const m = String(t || '').match(/(\d{4})\s*\/\s*(\d+)/);
-    return m ? `${m[1]}${m[2].padStart(9, '0')}` : String(t || '');
-  };
-  const collator = new Intl.Collator('tr-TR', { numeric: true, sensitivity: 'base' });
   function sortValue(v, key) {
     switch (key) {
       case 'kind': return v.kind;
@@ -316,14 +299,7 @@
     }
   }
   function sortRows() {
-    if (listSort.key) {
-      state.rowViews.sort((x, y) => listSort.dir * collator.compare(sortValue(x, listSort.key), sortValue(y, listSort.key)) || collator.compare(noKey(x.row.no), noKey(y.row.no)));
-    }
-    for (const th of document.querySelectorAll('#caseListTable thead th')) {
-      const btn = th.querySelector('.sort');
-      if (btn && btn.dataset.sort === listSort.key) th.setAttribute('aria-sort', listSort.dir > 0 ? 'ascending' : 'descending');
-      else th.removeAttribute('aria-sort');
-    }
+    state.rowViews = sorted(state.rowViews, listSort, sortValue, (v) => v.row.no);
     els.caseList.replaceChildren(...state.rowViews.map((v) => v.el));
   }
 
@@ -336,14 +312,12 @@
 
   function applyFilter() {
     const text = norm(els.q.value.trim());
+    const chosen = linkFilters(listFilters, state.rowViews.map((v) => v.row));
     let shown = 0;
     for (const v of state.rowViews) {
       const r = v.row;
       const ok = (!text || norm(r.title).includes(text)) &&
-        (!els.fCourt.value || r.court === els.fCourt.value) &&
-        (!els.fType.value || (r.type || 'Belirtilmemiş') === els.fType.value) &&
-        (!els.fRole.value || (r.role || 'Belirtilmemiş') === els.fRole.value) &&
-        (!els.fStatus.value || statusGroup(r.status) === els.fStatus.value) &&
+        chosen(r) &&
         (!els.fNever.checked || !state.known[r.h]);
       v.el.hidden = !ok;
       if (ok) shown += 1;
@@ -566,6 +540,7 @@
     if (c.error && c.retried && c.status === CASE_STATUS.WAITING) out.push(['Dava kuyruğun sonunda bir kez daha denenecek.', '']);
     if (n.approvals) out.push([`Otomatik işleme sınırlarını aşan ${fmt(n.approvals)} arşiv özgün hâliyle kaydedildi; klasör eşitleme sayfasından işlenebilir.`, '']);
     if (n.indexFailed) out.push(['Dava dosyası dizini yazılamadı; klasör eşitleme sayfasında ya da davanın sonraki indirmesinde yeniden oluşturulur.', 'error']);
+    if (c.hiddenByUser) out.push(['Dava dosyası Kâtip ile gizlendiği için indirilmedi. Gizliliği kaldırılırsa yeniden denenebilir.', '']);
     if (c.status === CASE_STATUS.HIDDEN) out.push(['UYAP bu davada Evrak sekmesini göstermiyor; evrakları portal üzerinden görüntülenemediği için indirilemez.', '']);
     if (c.status === CASE_STATUS.DECISION) out.push(['Bazı dosya yolları çok uzun; diğer davalar bitince nasıl kısaltılacağı eklenti penceresinde sorulacak.', '']);
     if (c.merge) out.push(c.merge.ok ? ['Dava birleşik PDF’i oluşturuldu.', ''] : [`Dava birleşik PDF’i oluşturulamadı: ${c.merge.error} Klasör eşitleme sayfasından yeniden oluşturulabilir.`, 'error']);
@@ -595,7 +570,7 @@
     name.textContent = nameOf(c, i);
     const badge = document.createElement('span');
     badge.className = 'badge';
-    const [text, tone] = STATUS_TEXT[c.status] || [c.status, 'neutral'];
+    const [text, tone] = c.hiddenByUser ? ['Gizlendi, atlandı', 'neutral'] : STATUS_TEXT[c.status] || [c.status, 'neutral'];
     badge.textContent = text;
     badge.dataset.tone = tone;
     li.append(no, name, badge);
@@ -834,8 +809,7 @@
     savedWaiting = true;
     state.listKinds = kinds;
     els.allBtn.disabled = true;
-    els.savedNote.textContent = 'Dava listesi UYAP sekmesinde alınıyor; her yargı türü için bir sorgu yapılır. Bu sırada o sekmede işlem yapılmamalıdır. Bitince burada gösterilir.';
-    show(els.savedNote, true);
+    ns.notify.result(els.savedNote, resp.queued ? `${resp.queued.text} Bitince burada gösterilir.` : 'Dava listesi UYAP sekmesinde alınıyor; her yargı türü için bir sorgu yapılır. Bu sırada o sekmede işlem yapılmamalıdır. Bitince burada gösterilir.', 'info', { away: true });
   }).then(() => { if (savedWaiting) els.allBtn.disabled = true; }));
   chrome.storage.onChanged.addListener((changes, area) => {
     if (!savedWaiting || area !== 'session' || !changes[ns.caseWatch.RUN_KEY] || changes[ns.caseWatch.RUN_KEY].newValue) return;
@@ -845,13 +819,7 @@
     listRead = true;
     showListRead();
   });
-  for (const btn of document.querySelectorAll('#caseListTable .sort')) {
-    btn.addEventListener('click', () => {
-      listSort.dir = listSort.key === btn.dataset.sort ? -listSort.dir : 1;
-      listSort.key = btn.dataset.sort;
-      sortRows();
-    });
-  }
+  sortByHeadings($('caseListTable'), listSort, sortRows);
   for (const el of [els.q, els.fCourt, els.fType, els.fRole, els.fStatus, els.fNever]) {
     el.addEventListener('input', applyFilter);
     el.addEventListener('change', applyFilter);
@@ -870,7 +838,9 @@
   els.watchBtn.addEventListener('click', () => run(els.watchBtn, watch).then(() => { if (state.list) syncPicked(); }));
 
   els.pauseBtn.addEventListener('click', () => run(els.pauseBtn, async () => {
-    const st = await sendToTab(MSG.PAUSE_BATCH).catch(() => null);
+    // (A queue that gave way is paused in its own record: its tab works at something else.)
+    await ns.workUi.refresh();
+    const st = ns.workUi.queueGaveWay() ? null : await sendToTab(MSG.PAUSE_BATCH).catch(() => null);
     // The page is being reloaded for the next case: the queue itself is paused.
     if (!st || st.runStatus !== RUN_STATUS.PAUSED) await queueAction({ type: 'pause', reason: PAUSE.USER, text: '' });
   }));
@@ -880,7 +850,12 @@
     await sendToTab(MSG.QUEUE_RESUME);
   }));
   els.stopBtn.addEventListener('click', () => run(els.stopBtn, async () => {
-    await sendToTab(MSG.STOP_BATCH).catch(() => null);
+    if (!(await ns.workUi.confirmStop(ns.workOrder.fromQueue(state.queue)))) return;
+    // The queue may have ended while the question was open
+    const now = await chrome.runtime.sendMessage({ type: MSG.GET_QUEUE }).catch(() => null);
+    if (now && now.ok && !cq.isActive(now.queue)) return;
+    await ns.workUi.refresh();
+    if (!ns.workUi.queueGaveWay()) await sendToTab(MSG.STOP_BATCH).catch(() => null);
     const resp = await chrome.runtime.sendMessage({ type: MSG.GET_QUEUE }).catch(() => null);
     if (resp && cq.isActive(resp.queue)) await queueAction({ type: 'stop' });
   }));
@@ -893,6 +868,9 @@
   els.deferBtn.addEventListener('click', () => run(els.deferBtn, () => sendToTab(MSG.QUEUE_LEAVE_CASE, { how: 'defer' })));
   els.retryBtn.addEventListener('click', () => run(els.retryBtn, () => retry(retryable(state.queue))));
   els.clearBtn.addEventListener('click', () => run(els.clearBtn, async () => {
+    // Cases still waiting would be let go: asked; a queue that is done is taken off at once
+    const job = ns.workOrder.fromQueue(state.queue);
+    if (job && job.state === ns.workOrder.STATE.STOPPED && !(await ns.workUi.confirm(ns.workOrder.closeQuestion(job)))) return;
     await queueAction({ type: 'clear' });
     state.reports.clear();
   }));

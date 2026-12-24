@@ -30,7 +30,7 @@
 }
 
 .panel-head .toolbar {
-  flex: none;
+  flex: 0 1 auto;
 }
 
 .table-wrap {
@@ -59,25 +59,35 @@
   color: var(--ink-3);
 }
 
-.search-row {
+.filters {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s3);
+  align-items: flex-end;
+  gap: var(--s3) var(--s4);
   border-bottom: 1px solid var(--line);
 }
 
-.search {
-  display: flex;
-  flex: 0 1 32rem;
-  align-items: center;
-  gap: var(--s2);
-  color: var(--ink-3);
+.filters .field {
+  display: grid;
+  gap: var(--s1);
 }
 
-.search input {
-  flex: 1;
-  min-width: 0;
+.filters .field-label {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.filters .field.grow {
+  flex: 1 1 240px;
+}
+
+.filters select {
+  max-width: 260px;
+}
+
+.filters .shown {
+  flex: 1 0 100%;
 }
 
 [hidden] {

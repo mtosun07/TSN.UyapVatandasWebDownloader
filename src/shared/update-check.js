@@ -8,7 +8,10 @@
  * a new version is told, with the links of its release page, its licence and its agreement.
  *
  * Preference (PREF_KEY): 'weekly' (the default), 'monthly' or 'off'. State (STATE_KEY):
- *   { checkedAt, latest: { version, url, name, publishedAt } | null, error, notified }
+ *   { checkedAt, latest: { version, url, name, publishedAt } | null, newIds, error, notified }
+ *   newIds: the versions whose release title carries ID_MARK (Chrome takes them for another extension:
+ *   the records do not come along by themselves); every version newer than the installed one counts,
+ *   as the user may pass over the one that brought the change
  *   notified: the version already told by a desktop notification (once per version).
  */
 (function initUpdateCheck(root) {
@@ -24,6 +27,7 @@
   const STATE_KEY = 'katip_guncelleme_durumu';
   const PREFS = Object.freeze({ weekly: 7, monthly: 30, off: 0 });
   const DEFAULT_PREF = 'weekly';
+  const ID_MARK = '[yeni kimlik]';
   const DAY_MS = 24 * 60 * 60 * 1000;
 
   const PREF_LABELS = Object.freeze({
@@ -89,6 +93,14 @@
     return best;
   }
 
+  /** The versions of GitHub's answer whose title says that the extension's identity changes with them. */
+  function newIdVersions(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((r) => r && !r.draft && !r.prerelease && String(r.name || '').toLocaleLowerCase('tr-TR').includes(ID_MARK))
+      .map((r) => versionText(r.tag_name))
+      .filter(Boolean);
+  }
+
   /** Whether the automatic look is due: never when off; again after 7 (30) days, or after a failure a day later. */
   function isDue(pref, state, now = Date.now()) {
     const days = PREFS[cleanPref(pref)];
@@ -99,16 +111,29 @@
     return now - at >= wait * DAY_MS;
   }
 
-  /** A newer full release than the installed version, or null. */
+  /** A newer full release than the installed version ({ …, newId: its records do not come along }), or null. */
   function newerThan(state, installed) {
     const latest = cleanLatest(state && state.latest);
-    return latest && compareVersions(latest.version, installed) > 0 ? latest : null;
+    if (!latest || compareVersions(latest.version, installed) <= 0) return null;
+    const ids = Array.isArray(state.newIds) ? state.newIds : [];
+    return { ...latest, newId: ids.some((v) => compareVersions(v, installed) > 0 && compareVersions(v, latest.version) <= 0) };
   }
 
   /** The licence and the agreement of a version, as published with its tag. */
   const fileAt = (version, file) => `${REPO_URL}/blob/v${versionText(version) || version}/${file}`;
 
+  /**
+   * Whether nothing in this profile tells of an earlier use: no consent, nothing downloaded. Loaded from
+   * another folder, Kâtip is another extension to Chrome and starts so, too.
+   * @param {object} stored the values of FIRST_KEYS found in chrome.storage.local
+   */
+  const FIRST_KEYS = Object.freeze(['katip_sozlesme_onayi', 'uyap_dl_completed_hashes_v1', 'uyap_dl_session_checkpoints_v1', 'katip_bilinen_evraklar_v1']);
+  // In the session memory after “Tüm verileri sıfırla”: the profile is empty because the user emptied it
+  const RESET_MARK = 'katip_sifirlandi';
+  const isFirstUse = (stored) => Boolean(stored && typeof stored === 'object') && !FIRST_KEYS.some((k) => stored[k] !== undefined);
+
   const exported = {
+    RESET_MARK,
     REPO_URL,
     RELEASES_URL,
     RELEASES_API,
@@ -120,7 +145,11 @@
     cleanPref,
     parseVersion,
     compareVersions,
+    ID_MARK,
+    FIRST_KEYS,
+    isFirstUse,
     latestRelease,
+    newIdVersions,
     cleanLatest,
     isDue,
     newerThan,

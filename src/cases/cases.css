@@ -106,23 +106,6 @@ td.row-actions,
   border-radius: 6px;
 }
 
-.sort {
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-
-.sort::after {
-  content: "";
-  margin-left: 4px;
-}
-
-th[aria-sort="ascending"] .sort::after { content: "▲"; }
-th[aria-sort="descending"] .sort::after { content: "▼"; }
-
 .empty-in-panel {
   margin: var(--s4);
 }

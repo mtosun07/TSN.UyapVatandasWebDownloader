@@ -24,6 +24,13 @@
   max-width: 340px;
 }
 
+.older {
+  margin: 0;
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+}
+
 .log {
   font-size: 13px;
   line-height: 1.5;

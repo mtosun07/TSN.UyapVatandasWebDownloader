@@ -89,8 +89,7 @@
   };
 
   function showError(text) {
-    els.globalError.textContent = text || '';
-    els.globalError.hidden = !text;
+    globalThis.UyapDownloader.notify.result(els.globalError, text, 'error', { away: true, kept: false });
   }
 
   function formatDate(iso) {
@@ -107,11 +106,18 @@
     }
   }
 
+  /* A reading waiting in the line was given up here (“İptal”). */
+  let givenUp = false;
+
   async function sendToTab(type, payload = {}) {
-    const resp = await chrome.tabs.sendMessage(state.tabId, { type, ...payload });
+    const ask = (ticket) => chrome.tabs.sendMessage(state.tabId, { type, ...payload, ...(ticket ? { ticket } : {}) });
+    // The list is read when its turn comes; meanwhile it is told what it waits for
+    const resp = type === MSG.BUILD_SELECTION_LIST
+      ? await globalThis.UyapDownloader.workTurn.run(ask, { onWait: (text) => { els.scanStatus.textContent = text; }, stopped: () => givenUp, onTurn: () => { els.scanStatus.textContent = 'UYAP sekmesindeki liste okunuyor…'; } })
+      : await ask();
     if (!resp) throw new Error('UYAP sekmesinden yanıt alınamadı. Sekme kapanmış veya yenilenmiş olabilir.');
     if (!resp.ok) throw new Error(resp.error || 'UYAP sekmesinde işlem başarısız oldu.');
-    return resp.state;
+    return resp.queued ? { ...resp.state, queuedText: resp.queued.text } : resp.state;
   }
 
   // ---------- The case (the Açık dava page) ----------
@@ -187,6 +193,7 @@
     els.cancelScanBtn.hidden = false;
     els.rescanBtn.hidden = true;
     els.scanStatus.textContent = 'UYAP sekmesindeki liste okunuyor…';
+    givenUp = false;
     scanPoll = setInterval(async () => {
       try {
         const resp = await chrome.tabs.sendMessage(state.tabId, { type: MSG.GET_STATE });
@@ -718,9 +725,11 @@
     const rec = await loadFolderRecord(FOLDER_KEYS.ROOT).catch(() => null);
     if (!rec || !rec.handle) return true;
     let permission = await folderPermission(rec.handle, false).catch(() => 'denied');
-    if (permission !== 'granted') permission = await folderPermission(rec.handle, true).catch(() => 'denied');
+    // Chrome's answer may open the other folders too: the background is told (shared/folder-places.js)
+    const asked = permission !== 'granted';
+    if (asked) permission = await folderPermission(rec.handle, true).catch(() => 'denied');
     if (permission === 'granted') {
-      await chrome.runtime.sendMessage({ type: MSG.ENSURE_WRITER }).catch(() => null);
+      await chrome.runtime.sendMessage({ type: asked ? MSG.FOLDERS_RENEWED : MSG.ENSURE_WRITER }).catch(() => null);
       return true;
     }
     return false;
@@ -744,8 +753,8 @@
       if (tab && typeof tab.windowId === 'number') {
         await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
       }
-      await sendToTab(MSG.START_BATCH, { selection });
-      els.startStatus.textContent = 'İndirme UYAP sekmesinde başladı; ilerleme eklenti penceresinde ve UYAP sayfasının sağ altında görünür.';
+      const st = await sendToTab(MSG.START_BATCH, { selection, caseHash: state.list.caseHash, query: state.list.query });
+      els.startStatus.textContent = st && st.queuedText ? st.queuedText : 'İndirme UYAP sekmesinde başladı; ilerleme eklenti penceresinde ve UYAP sayfasının sağ altında görünür.';
     } catch (err) {
       showError(`İndirme başlatılamadı: ${err.message}`);
     } finally {
@@ -782,7 +791,9 @@
   els.expandAll.addEventListener('click', () => state.groupViews.forEach((g) => { g.det.open = true; }));
   els.collapseAll.addEventListener('click', () => state.groupViews.forEach((g) => { g.det.open = false; }));
   els.cancelScanBtn.addEventListener('click', () => {
-    chrome.tabs.sendMessage(state.tabId, { type: MSG.CANCEL_SCAN }).catch(() => {});
+    givenUp = true;
+    // While it waits, what the UYAP tab reads belongs to another work
+    if (!globalThis.UyapDownloader.workTurn.isWaiting()) chrome.tabs.sendMessage(state.tabId, { type: MSG.CANCEL_SCAN }).catch(() => {});
   });
   els.rescanBtn.addEventListener('click', readList);
   els.readListBtn.addEventListener('click', readList);

@@ -166,9 +166,11 @@
                 <p class="field-hint">Seçilen klasöre aylık kayıt dosyaları, anahtarlık, internete bağlanmayan bir okuyucu sayfa (katip-etkinlik-okuyucu.html) ve dosya biçimini anlatan metin yazılır. Kâtip bu klasörden hiçbir dosya silmez. Chrome’un indirme klasörü bu iş için kullanılamaz.</p>
                 <div class="btn-row">
                   <button id="logFolderPick" class="btn btn-secondary" type="button"><i data-i="klasor"></i>Klasör seç…</button>
+                  <button id="logFolderKeep" class="btn btn-secondary" type="button">İndirme yerinin içinde tut</button>
                   <button id="logFolderPerm" class="btn btn-quiet" type="button" hidden>Klasör iznini yenile</button>
                   <button id="logFolderNow" class="btn btn-quiet" type="button" hidden>Şimdi yaz</button>
                 </div>
+                <p class="field-hint">İndirme yerinin içinde tutulursa (<code>_katip › etkinlik-kaydi</code>) ayrıca klasör izni gerekmez; kopya, evraklarla aynı diskte durur. <span id="logFolderKeepNote" hidden>Bunun için önce İndirme yeri sayfasında bir klasör seçilmelidir.</span></p>
                 <p class="field-hint">Klasöre başkaları da yazabiliyorsa (paylaşılan ya da eşitlenen klasör) kayıt, okuyucu sayfa yerine <strong>Kaydı oku…</strong> ile açılmalıdır: okuyucu sayfa Kâtip parolasını sorar ve klasöre yazabilen biri onu değiştirebilir.</p>
                 <p id="logFolderState" class="adv-state" role="status"></p>
                 <p id="logReaderChanged" class="notice" data-tone="warn" role="status" hidden></p>
@@ -254,10 +256,10 @@
         <ul class="adv-list">
           <li>ayarlar, görünüm ve portal seçimi; kullanıcı sözleşmesinin onayı</li>
           <li>notlar; hatırlatıcılar ve işlem kayıtları</li>
-          <li>indirme geçmişi ve İndirilen davalar; takip listesi ve dava listesinin kaydı</li>
-          <li>duruşma ve sayfa tercihleri; ad kısaltma kararları</li>
+          <li>indirme geçmişi ve İndirilen davalar; takip listesi; dava listesi ve kaydı</li>
+          <li>son okunan duruşmalar; duruşma ve sayfa tercihleri; ad kısaltma kararları</li>
           <li>seçilen klasörler ve izinleri; otomatik yedeğin seçimleri ve anahtarı</li>
-          <li>cihaz anahtarı; bu oturumun işlem kaydı; bekleyen hatırlatmalar ve zamanlayıcılar</li>
+          <li>cihaz anahtarı; işlem kaydı; bekleyen hatırlatmalar ve zamanlayıcılar</li>
           <li>verilmiş isteğe bağlı izinler (masaüstü bildirimi, arka planda çalışma)</li>
         </ul>
         <label class="check adv-keep"><input type="checkbox" id="resetLogBox" checked><span><strong>Etkinlik kaydını da sil</strong><span class="field-hint" id="resetLogHint"></span></span></label>
@@ -298,8 +300,13 @@
   <script src="../shared/naming.js"></script>
   <script src="../shared/case-queue.js"></script>
   <script src="../shared/folder-store.js"></script>
+  <script src="../shared/folder-places.js"></script>
   <script src="../ui/settings-form.js"></script>
   <script src="../ui/shell.js"></script>
+  <script src="../ui/hide-confirm.js"></script>
+  <script src="../shared/work-order.js"></script>
+  <script src="../ui/notify.js"></script>
+  <script src="../ui/work-ui.js"></script>
   <script src="settings.js"></script>
   <script src="../shared/katip-password.js"></script>
   <script src="advanced.js"></script>

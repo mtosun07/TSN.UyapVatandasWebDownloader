@@ -14,6 +14,7 @@
   const ns = globalThis.UyapDownloader;
   const { MSG } = ns;
   const lib = ns.backup;
+  const places = ns.folderPlaces;
   const { FOLDER_KEYS, saveFolderRecord, loadFolderRecord, folderPermission } = ns.folderStore;
   const $ = (id) => document.getElementById(id);
   const PANES = ['al', 'geri-yukle', 'otomatik'];
@@ -35,6 +36,11 @@
     el.textContent = text || '';
     if (tone) el.dataset.tone = tone;
     el.hidden = !text;
+  }
+
+  /** The result of a button: in its line and as a card at the top of the window (the line may move or be out of view). */
+  function tell(id, text, tone = 'info', options = {}) {
+    globalThis.UyapDownloader.notify.result($(id), text, tone, options);
   }
 
   function showHtml(el, parts) {
@@ -272,18 +278,18 @@
     const pw = $('makePw').value;
     const useKatip = katipChosen() && Boolean(state.summary && state.summary.password && state.summary.password.set);
     const bad = useKatip ? (pw ? '' : 'Kâtip parolası yazılmalıdır.') : lib.checkPassword(pw, $('makePw2').value);
-    show($('makeResult'), '');
+    tell('makeResult', '');
     if (bad) {
-      show($('makeResult'), bad, 'error');
+      tell('makeResult', bad, 'error', { away: true });
       return;
     }
     if (!$('makeActivityOk').hidden && !$('makeActivityBox').checked) {
-      show($('makeResult'), 'Etkinlik kaydının bu yedekte yedek parolasıyla okunabileceği onaylanmalı ya da “Etkinlik kaydını da yedekle” kutusu kaldırılmalıdır.', 'error');
+      tell('makeResult', 'Etkinlik kaydının bu yedekte yedek parolasıyla okunabileceği onaylanmalı ya da “Etkinlik kaydını da yedekle” kutusu kaldırılmalıdır.', 'error', { away: true });
       return;
     }
     const unread = !$('makeUnreadableOk').hidden;
     if (unread && !$('makeUnreadableBox').checked) {
-      show($('makeResult'), 'Okunamayan kayıtlar yedeğe giremez. Devam etmek için “Okunamayan kayıtlar olmadan yedek al” kutusu işaretlenmelidir.', 'error');
+      tell('makeResult', 'Okunamayan kayıtlar yedeğe giremez. Devam etmek için “Okunamayan kayıtlar olmadan yedek al” kutusu işaretlenmelidir.', 'error', { away: true });
       return;
     }
     state.working = true;
@@ -299,12 +305,13 @@
         ...(skipped ? [document.createTextNode(` Yedeğe girmeyen okunamayan kayıtlar: ${skipped}.`)] : [])
       ]);
       $('makeResult').dataset.tone = 'info';
+      globalThis.UyapDownloader.notify.card($('makeResult'), $('makeResult').textContent, skipped ? 'warn' : 'ok', { stay: true });
     } catch (err) {
-      if (err && err.name === 'AbortError') show($('makeResult'), 'Kayıt yeri seçilmediği için yedek alınmadı.', 'warn');
+      if (err && err.name === 'AbortError') tell('makeResult', 'Kayıt yeri seçilmediği için yedek alınmadı.', 'warn');
       else if (err && err.code === 'UNREADABLE') {
         await loadSummary();
-        show($('makeResult'), 'Okunamayan kayıtlar bulundu; yedek alınmadı. Uyarıyı okuyup kutuyu işaretledikten sonra yeniden deneyin.', 'error');
-      } else show($('makeResult'), `Yedek alınamadı: ${(err && err.message) || err}`, 'error');
+        tell('makeResult', 'Okunamayan kayıtlar bulundu; yedek alınmadı. Uyarıyı okuyup kutuyu işaretledikten sonra yeniden deneyin.', 'error');
+      } else tell('makeResult', `Yedek alınamadı: ${(err && err.message) || err}`, 'error');
     } finally {
       state.working = false;
       renderMakeButton();
@@ -324,12 +331,12 @@
     state.preview = null;
     $('previewPanel').hidden = true;
     $('unknownBox').checked = false;
-    show($('restoreResult'), '');
+    tell('restoreResult', '');
   });
 
   $('openBtn').addEventListener('click', async () => {
     const file = $('fileInput').files && $('fileInput').files[0];
-    show($('restoreResult'), '');
+    tell('restoreResult', '');
     show($('errorBox'), '');
     if (!file) {
       show($('errorBox'), 'Önce yedek dosyası seçilmelidir.');
@@ -492,15 +499,15 @@
   $('restoreBtn').addEventListener('click', async () => {
     if (!state.opened || !state.preview || state.working) return;
     const opened = state.opened;
-    show($('restoreResult'), '');
+    tell('restoreResult', '');
     const cats = chosenCategories();
     if (!cats.length) {
-      show($('restoreResult'), 'Geri yüklenecek en az bir bölüm seçilmelidir.', 'error');
+      tell('restoreResult', 'Geri yüklenecek en az bir bölüm seçilmelidir.', 'error', { away: true });
       return;
     }
     const unknown = state.preview.preview.unknown.length;
     if (unknown && !$('unknownBox').checked) {
-      show($('restoreResult'), 'Tanınmayan kayıtlar geri yüklenemez; devam etmek için kutu işaretlenmelidir.', 'error');
+      tell('restoreResult', 'Tanınmayan kayıtlar geri yüklenemez; devam etmek için kutu işaretlenmelidir.', 'error', { away: true });
       return;
     }
     const m = mode();
@@ -530,8 +537,8 @@
       try {
         safety = await pickAndSave(lib.KINDS.SAFETY, ok.password, ok.again, true, { useKatip: katipSet });
       } catch (err) {
-        if (err && err.name === 'AbortError') show($('restoreResult'), 'Güvenlik yedeğinin kayıt yeri seçilmediği için geri yükleme yapılmadı; hiçbir şey değiştirilmedi.', 'warn');
-        else show($('restoreResult'), `Güvenlik yedeği alınamadığı için geri yükleme yapılmadı; hiçbir şey değiştirilmedi. (${(err && err.message) || err})`, 'error');
+        if (err && err.name === 'AbortError') tell('restoreResult', 'Güvenlik yedeğinin kayıt yeri seçilmediği için geri yükleme yapılmadı; hiçbir şey değiştirilmedi.', 'warn');
+        else tell('restoreResult', `Güvenlik yedeği alınamadığı için geri yükleme yapılmadı; hiçbir şey değiştirilmedi. (${(err && err.message) || err})`, 'error');
         return;
       }
       const res = await ask(MSG.BACKUP_RESTORE, {
@@ -543,7 +550,7 @@
         safetySaved: true
       });
       if (!res.ok) {
-        show($('restoreResult'), `${res.error || 'Geri yükleme yapılamadı.'} Güvenlik yedeği: ${safety.name}.`, 'error');
+        tell('restoreResult', `${res.error || 'Geri yükleme yapılamadı.'} Güvenlik yedeği: ${safety.name}.`, 'error');
         return;
       }
       const lines = [
@@ -556,6 +563,8 @@
       if (blocked) lines.push(document.createTextNode(` Alınamayan: ${blockedText(blocked)}.`));
       showHtml($('restoreResult'), lines);
       $('restoreResult').dataset.tone = blocked ? 'warn' : 'info';
+      // What is to be done next stays on the page
+      globalThis.UyapDownloader.notify.card($('restoreResult'), blocked ? `Geri yükleme tamamlandı; alınamayan kayıtlar var. Ayrıntılar “Geri yükle” bölümünde.` : 'Geri yükleme tamamlandı. Yeniden yapılması gerekenler “Geri yükle” bölümünde.', blocked ? 'warn' : 'ok', { stay: true });
       state.opened = null;
       $('openPw').value = '';
       $('fileInput').value = '';
@@ -582,7 +591,7 @@
     const rec = await loadFolderRecord(FOLDER_KEYS.BACKUP).catch(() => null);
     if (!rec || !rec.handle) return null;
     const permission = await folderPermission(rec.handle, false).catch(() => 'denied');
-    return { name: rec.handle.name, permission, handle: rec.handle };
+    return { name: places.labelOf(rec), permission, handle: rec.handle };
   }
 
   let formTouched = false;
@@ -592,6 +601,7 @@
     if (!a) return;
     const on = a.prefs.on;
     const folder = await folderInfo();
+    await places.fitKeepButton($('keepBtn'), $('keepNote'));
     $('folderName').textContent = folder ? folder.name : 'Klasör seçilmedi';
     $('autoTabState').textContent = on ? 'açık' : '';
     $('autoOnPanel').hidden = !on;
@@ -665,6 +675,20 @@
     }
   });
 
+  $('keepBtn').addEventListener('click', async (e) => {
+    e.preventDefault();
+    try {
+      await places.keepInLocation(FOLDER_KEYS.BACKUP);
+      await places.announce();
+      setRadio('place', 'folder');
+      formTouched = true;
+      show($('autoSetError'), '');
+      await renderAuto();
+    } catch (err) {
+      show($('autoSetError'), (err && err.message) || String(err));
+    }
+  });
+
   /** The choices of the form, checked (the folder's permission is asked here, with the click). */
   async function formChoices() {
     const place = radioValue('place') === 'downloads' ? 'downloads' : 'folder';
@@ -681,7 +705,7 @@
 
   async function setAuto(extra, okText) {
     show($('autoSetError'), '');
-    show($('autoSetResult'), '');
+    tell('autoSetResult', '');
     let choices;
     try {
       choices = await formChoices();
@@ -701,7 +725,7 @@
       formTouched = false;
       const run = res.run;
       const tail = run && run.ok === false ? ` İlk yedek alınamadı: ${run.error || ''}` : (run && run.name ? ` İlk yedek alındı: ${run.name}.` : '');
-      show($('autoSetResult'), `${okText}${tail}`, run && run.ok === false ? 'warn' : 'info');
+      tell('autoSetResult', `${okText}${tail}`, run && run.ok === false ? 'warn' : 'ok');
       await loadSummary();
     } finally {
       state.working = false;
@@ -721,11 +745,11 @@
 
   $('autoNowBtn').addEventListener('click', async () => {
     $('autoNowBtn').disabled = true;
-    show($('autoSetResult'), '');
+    tell('autoSetResult', '');
     try {
       const res = await ask(MSG.BACKUP_AUTO_NOW);
-      if (res.ok && res.name) show($('autoSetResult'), `Yedek alındı: ${res.name}.`, 'info');
-      else if (!res.ok) show($('autoSetResult'), `Yedek alınamadı: ${res.error || ''}`, 'error');
+      if (res.ok && res.name) tell('autoSetResult', `Yedek alındı: ${res.name}.`, 'ok');
+      else if (!res.ok) tell('autoSetResult', `Yedek alınamadı: ${res.error || ''}`, 'error');
       await loadSummary();
     } finally {
       $('autoNowBtn').disabled = false;
@@ -738,8 +762,9 @@
     const permission = await folderPermission(folder.handle, true).catch(() => 'denied');
     if (permission === 'granted') {
       const res = await ask(MSG.BACKUP_AUTO_NOW);
-      show($('autoSetResult'), res.ok && res.name ? `İzin verildi; yedek alındı: ${res.name}.` : `İzin verildi. ${res.ok ? '' : `Yedek alınamadı: ${res.error || ''}`}`, res.ok ? 'info' : 'error');
-    } else show($('autoSetResult'), 'Klasöre yazma izni verilmedi.', 'error');
+      tell('autoSetResult', res.ok && res.name ? `İzin verildi; yedek alındı: ${res.name}.` : `İzin verildi. ${res.ok ? '' : `Yedek alınamadı: ${res.error || ''}`}`, res.ok ? 'ok' : 'error');
+      await places.announce();
+    } else tell('autoSetResult', 'Klasöre yazma izni verilmedi.', 'error');
     await loadSummary();
   });
 
@@ -754,14 +779,14 @@
     });
     if (!ok) return;
     const res = await ask(MSG.BACKUP_AUTO_SET, { on: false });
-    show($('autoSetResult'), res.ok ? 'Otomatik yedek kapatıldı. Alınmış yedekler yerlerinde kaldı.' : (res.error || ''), res.ok ? 'info' : 'error');
+    tell('autoSetResult', res.ok ? 'Otomatik yedek kapatıldı. Alınmış yedekler yerlerinde kaldı.' : (res.error || ''), res.ok ? 'ok' : 'error');
     await loadSummary();
   });
 
   /* ---------- start ---------- */
 
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && (msg.type === MSG.BACKUP_CHANGED || msg.type === MSG.NOTES_CHANGED || msg.type === MSG.REMINDERS_CHANGED) && !state.working) loadSummary().catch(() => {});
+    if (msg && (msg.type === MSG.BACKUP_CHANGED || msg.type === MSG.FOLDERS_CHANGED || msg.type === MSG.NOTES_CHANGED || msg.type === MSG.REMINDERS_CHANGED) && !state.working) loadSummary().catch(() => {});
   });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !state.working) loadSummary().catch(() => {}); });
   loadSummary().then(() => {

@@ -2,8 +2,9 @@
   'use strict';
 
   /*
-   * What a page keeps for itself before it is reloaded to keep the UYAP session alive, and how the
-   * reloaded page reads it back (see SESSION_REFRESH in constants.js and the service worker).
+   * What a page keeps for itself before it is reloaded, to keep the UYAP session alive or to give its
+   * page to a short work that waits (shared/work-order.js), and how the reloaded page reads it back (see
+   * SESSION_REFRESH in constants.js and the service worker).
    *
    * The record lives only in the browser's session memory (chrome.storage.session) for a few
    * minutes. It never holds the case title: entries keep their place in the tree, labels and evrak
@@ -56,12 +57,26 @@
     });
   }
 
-  /** Whether a kept record can be used by this page now. */
+  /** Whether a kept record can be used by this page now (a lean one holds nothing that is let go after a time). */
   function isRecordUsable(record, now, ttlMs) {
     return Boolean(
       record && record.v === RECORD_VERSION && typeof record.caseHash === 'string' && record.caseHash &&
-      Number(record.savedAt) > 0 && now - Number(record.savedAt) <= ttlMs && now >= Number(record.savedAt)
+      Number(record.savedAt) > 0 && (record.lean === true || (now - Number(record.savedAt) <= ttlMs && now >= Number(record.savedAt)))
     );
+  }
+
+  /**
+   * The record without its entries (UYAP's evrak ids, names, dates): of an entry settled before, only its
+   * digest, its outcome and the number its file is saved under are left. The page reads the case's list again.
+   */
+  function leanRecord(record) {
+    return { ...record, items: null, rescan: true, lean: true, outcomes: outcomesOf(record) };
+  }
+
+  /** What the kept entries came to: [[docHash, outcome, the global evrak no in the saved file's name]]. */
+  function outcomesOf(record) {
+    if (!record || !Array.isArray(record.items)) return (record && record.outcomes) || [];
+    return record.items.filter((it) => it && it.runOutcome && it.docHash).map((it) => [it.docHash, it.runOutcome, it.savedGlobalNo || '']);
   }
 
   /**
@@ -79,6 +94,8 @@
     serializeItemsForRefresh,
     restoreItemsFromRefresh,
     isRecordUsable,
+    leanRecord,
+    outcomesOf,
     refreshIntervalMs
   };
 

@@ -9,6 +9,7 @@
     isAgreementAccepted,
     readAgreementRecord,
     analyzeFolderAgainstManifest,
+    inKatipFolder,
     GENERATED_KIND_LABELS,
     typedCopyName,
     isAllowedGeneratedTarget
@@ -96,7 +97,7 @@
   };
 
   const ns = globalThis.UyapDownloader;
-  const { FOLDER_KEYS, saveFolderRecord, folderPermission } = globalThis.UyapDownloader.folderStore;
+  const { FOLDER_KEYS, saveFolderRecord, saveSyncFolder, folderPermission } = globalThis.UyapDownloader.folderStore;
 
   const LIST_LIMIT = 300;
   const nf = new Intl.NumberFormat('tr-TR');
@@ -127,8 +128,7 @@
   };
 
   function showError(text) {
-    els.globalError.textContent = text || '';
-    els.globalError.hidden = !text;
+    globalThis.UyapDownloader.notify.result(els.globalError, text, 'error', { away: true, kept: false });
   }
 
   /** What the sync did, in the activity log: the case by its full title, counts only. */
@@ -161,11 +161,20 @@
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  /* The case this page is for, when it was opened for one (“Eşitle” of the downloaded cases): { h, query }. */
+  let asked = null;
+  /* A reading waiting in the line was given up here (“İptal”). */
+  let givenUp = false;
+
   async function sendToTab(type, payload = {}) {
-    const resp = await chrome.tabs.sendMessage(state.tabId, { type, ...payload });
+    const ask = (ticket) => chrome.tabs.sendMessage(state.tabId, { type, ...payload, ...(ticket ? { ticket } : {}) });
+    // The list is read when its turn comes; meanwhile it is told what it waits for
+    const resp = type === MSG.BUILD_SYNC_MANIFEST
+      ? await globalThis.UyapDownloader.workTurn.run(ask, { onWait: (text) => { els.scanStatus.textContent = text; }, stopped: () => givenUp, onTurn: () => { els.scanStatus.textContent = 'UYAP sekmesindeki liste okunuyor…'; } })
+      : await ask();
     if (!resp) throw new Error('UYAP sekmesinden yanıt alınamadı. Sekme kapanmış veya yenilenmiş olabilir.');
     if (!resp.ok) throw new Error(resp.error || 'UYAP sekmesinde işlem başarısız oldu.');
-    return resp.state;
+    return resp.queued ? { ...resp.state, queuedText: resp.queued.text } : resp.state;
   }
 
   async function init() {
@@ -182,9 +191,15 @@
       return;
     }
     state.tabId = tabId;
+    const named = await globalThis.UyapDownloader.shell.caseOfAddress().catch(() => ({ h: '' }));
+    if (named.h) {
+      const got = await chrome.runtime.sendMessage({ type: MSG.CASE_RECORD_GET, caseHash: named.h }).catch(() => null);
+      const rec = got && got.ok ? got.record : null;
+      if (rec && rec.query) asked = { h: named.h, query: rec.query, title: rec.title || '' };
+    }
     try {
       const st = await sendToTab(MSG.GET_STATE);
-      els.caseTitle.textContent = (st && st.caseInfo && st.caseInfo.title) || 'Algılanamadı. UYAP sekmesinde dava dosyasını ve Evrak sekmesini açın.';
+      els.caseTitle.textContent = (asked && asked.title) || (st && st.caseInfo && st.caseInfo.title) || 'Algılanamadı. UYAP sekmesinde dava dosyasını ve Evrak sekmesini açın.';
     } catch (err) {
       showError(err.message);
     }
@@ -198,6 +213,7 @@
     els.scanBtn.disabled = true;
     els.cancelScanBtn.hidden = false;
     els.scanStatus.textContent = 'UYAP sekmesindeki liste okunuyor…';
+    givenUp = false;
     scanPoll = setInterval(async () => {
       try {
         const resp = await chrome.tabs.sendMessage(state.tabId, { type: MSG.GET_STATE });
@@ -210,7 +226,7 @@
     }, 1500);
 
     try {
-      const manifest = await sendToTab(MSG.BUILD_SYNC_MANIFEST);
+      const manifest = await sendToTab(MSG.BUILD_SYNC_MANIFEST, asked ? { caseHash: asked.h, query: asked.query } : {});
       if (!manifest || !Array.isArray(manifest.entries)) {
         throw new Error('Evrak listesi alınamadı.');
       }
@@ -239,6 +255,7 @@
   async function walkDirectory(dirHandle, prefix, out) {
     for await (const [name, handle] of dirHandle.entries()) {
       const rel = prefix ? `${prefix}/${name}` : name;
+      if (inKatipFolder(rel)) continue;
       if (handle.kind === 'directory') {
         await walkDirectory(handle, rel, out);
       } else {
@@ -312,12 +329,13 @@
   }
 
   els.dirInput.addEventListener('change', async () => {
-    const list = Array.from(els.dirInput.files || []);
-    if (list.length === 0) return;
+    const picked = Array.from(els.dirInput.files || []);
+    if (picked.length === 0) return;
+    const list = picked.filter((f) => !inKatipFolder(String(f.webkitRelativePath || '').split('/').slice(1).join('/')));
     state.dirHandle = null;
     state.fileHandles = new Map();
     state.fileObjects = new Map();
-    const firstRel = list[0].webkitRelativePath || list[0].name;
+    const firstRel = picked[0].webkitRelativePath || picked[0].name;
     state.pickedName = firstRel.split('/')[0];
     state.files = list.map((f) => {
       const path = (f.webkitRelativePath || f.name).split('/').slice(1).join('/');
@@ -808,16 +826,13 @@
       let folderKey = '';
       if (state.dirHandle) {
         try {
-          await saveFolderRecord(FOLDER_KEYS.SYNC, {
-            handle: state.dirHandle,
-            stripCaseFolder: !state.analysis || state.analysis.layout !== 'parent_folder'
-          });
-          folderKey = FOLDER_KEYS.SYNC;
+          folderKey = await keepSyncFolder();
         } catch {
           // The record then does not know the folder
         }
       }
-      await sendToTab(MSG.FOLDER_SYNC_APPLIED, { folderKey }).catch(() => null);
+      const m = state.manifest;
+      await sendToTab(MSG.FOLDER_SYNC_APPLIED, { folderKey, synced: { caseHash: m.caseHash, title: m.caseTitle, query: m.query, known: m.known } }).catch(() => null);
       state.applied = true;
 
       els.applyStatus.textContent = 'Dava dosyası dizini ve bütünlük raporu hazırlanıyor…';
@@ -969,6 +984,18 @@
     }
   }
 
+  /**
+   * The folder of this page's case, kept under a key of its own: a download into the folder of another
+   * case may be under way or waiting in the line, and goes on finding its own.
+   */
+  function keepSyncFolder() {
+    return saveSyncFolder({
+      handle: state.dirHandle,
+      // When the case folder itself was picked, the case folder name is not created again inside it.
+      stripCaseFolder: !state.analysis || state.analysis.layout !== 'parent_folder'
+    });
+  }
+
   async function startMissing() {
     if (!state.applied) return;
     els.startMissingBtn.disabled = true;
@@ -979,24 +1006,19 @@
         if (permission !== 'granted') {
           throw new Error(`“${state.pickedName}” klasörüne yazma izni verilmedi; eksik evraklar bu klasöre yazılamaz.`);
         }
-        await saveFolderRecord(FOLDER_KEYS.SYNC, {
-          handle: state.dirHandle,
-          // When the case folder itself was picked, the case folder name is not created again inside it.
-          stripCaseFolder: !state.analysis || state.analysis.layout !== 'parent_folder'
-        });
+        writeTarget = await keepSyncFolder();
         if (!els.rememberRootRow.hidden && els.rememberRootCheckbox.checked) {
           await saveFolderRecord(FOLDER_KEYS.ROOT, { handle: state.dirHandle });
         }
         await chrome.runtime.sendMessage({ type: MSG.ENSURE_WRITER }).catch(() => null);
-        writeTarget = 'sync';
       }
       await chrome.tabs.update(state.tabId, { active: true });
       const tab = await chrome.tabs.get(state.tabId);
       if (tab && typeof tab.windowId === 'number') {
         await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
       }
-      await sendToTab(MSG.START_BATCH, { settings: { skipCompleted: true }, writeTarget });
-      els.applyStatus.textContent = 'İndirme UYAP sekmesinde başladı. İlerleme, eklenti penceresinde ve UYAP sayfasının sağ altında görünür.';
+      const st = await sendToTab(MSG.START_BATCH, { settings: { skipCompleted: true }, writeTarget, caseHash: state.manifest.caseHash, query: state.manifest.query });
+      els.applyStatus.textContent = st && st.queuedText ? st.queuedText : 'İndirme UYAP sekmesinde başladı. İlerleme, eklenti penceresinde ve UYAP sayfasının sağ altında görünür.';
       els.startRow.hidden = true;
     } catch (err) {
       showError(`İndirme başlatılamadı: ${err.message}`);
@@ -1013,7 +1035,9 @@
 
   els.scanBtn.addEventListener('click', runScan);
   els.cancelScanBtn.addEventListener('click', () => {
-    chrome.tabs.sendMessage(state.tabId, { type: MSG.CANCEL_SCAN }).catch(() => {});
+    givenUp = true;
+    // While it waits, what the UYAP tab reads belongs to another work
+    if (!globalThis.UyapDownloader.workTurn.isWaiting()) chrome.tabs.sendMessage(state.tabId, { type: MSG.CANCEL_SCAN }).catch(() => {});
   });
   els.pickBtn.addEventListener('click', pickFolder);
   els.applyBtn.addEventListener('click', applySync);

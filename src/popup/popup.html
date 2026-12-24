@@ -32,6 +32,11 @@
         İndirme yeri seçilmedi. UYAP evrakları için bir klasör seçilmeden ya da Chrome indirme klasörü bilerek seçilmeden indirme başlatılmaz.
         <button id="chooseLocationBtn" class="link" type="button">İndirme yerini seç</button>
       </p>
+      <p id="foldersNotice" class="notice" data-tone="warn" hidden>
+        <span id="foldersNoticeText"></span>
+        <span data-izin="yeni">Chrome’un sorusunda “Her ziyarette izin ver” seçilirse bir daha sorulmaz.</span>
+        <button id="foldersNoticeBtn" class="link" type="button">Klasör izinlerini yenile</button>
+      </p>
       <p id="heldNotice" class="notice" data-tone="warn" hidden>
         <span id="heldText"></span>
         <button id="heldWriteBtn" class="link" type="button">Klasöre yaz</button>
@@ -228,18 +233,8 @@
         </div>
       </section>
 
-      <section id="queueStrip" class="strip" hidden aria-label="Dava kuyruğu">
-        <span class="strip-icon" data-tone="accent" aria-hidden="true"><i data-i="kuyruk"></i></span>
-        <div class="strip-body">
-          <p class="queue-line"><strong id="queueTitleText"></strong> <span id="queueStateText"></span></p>
-          <p id="queueReason" class="strip-text" hidden></p>
-          <div class="strip-links">
-            <button id="queueOpenBtn" class="link" type="button">Kuyruk sayfasını aç</button>
-            <button id="queueSkipBtn" class="link" type="button" hidden>Bu davayı atla</button>
-            <button id="queueDeferBtn" class="link" type="button" hidden>Bu davayı en sona bırak</button>
-          </div>
-        </div>
-      </section>
+      <!-- The works in the UYAP tabs (ui/work-ui.js) -->
+      <div id="workStrips" class="work-rows" hidden aria-label="İşler"></div>
 
       <section id="watchStrip" class="strip" hidden aria-label="Dava takibi">
         <span class="strip-icon" data-tone="warn" aria-hidden="true"><i data-i="takip"></i></span>
@@ -295,7 +290,7 @@
         <summary><span class="row-title">İşlem kaydı</span></summary>
         <ol id="logsList" class="log"></ol>
         <p id="logsEmpty" class="field-hint" hidden>Bu sayfada henüz işlem yok; önceki davaların kaydı tam kayıttadır.</p>
-        <p class="log-more"><a id="logsAllLink" href="#">Tüm işlem kaydını aç</a> (tarayıcı açıldığından beri bütün davalar)</p>
+        <p class="log-more"><a id="logsAllLink" href="#">Tüm işlem kaydını aç</a> (son 30 gün, bütün davalar)</p>
       </details>
 
       <!-- Only while a case is open and nothing runs -->
@@ -365,14 +360,18 @@
   <script src="../content/watch-notice.js"></script>
   <script src="../shared/naming.js"></script>
   <script src="../shared/folder-store.js"></script>
+  <script src="../shared/folder-places.js"></script>
   <script src="../shared/downloaded-cases.js"></script>
   <script src="../shared/held-originals.js"></script>
-  <script src="../shared/session-log.js"></script>
   <script src="../shared/case-watch.js"></script>
   <script src="../ui/settings-form.js"></script>
   <script src="../shared/update-check.js"></script>
   <script src="../ui/update-ui.js"></script>
   <script src="../ui/shell.js"></script>
+  <script src="../ui/hide-confirm.js"></script>
+  <script src="../shared/work-order.js"></script>
+  <script src="../ui/notify.js"></script>
+  <script src="../ui/work-ui.js"></script>
   <script src="../shared/reminders.js"></script>
   <script src="../ui/reminders-ui.js"></script>
   <script src="popup.js"></script>

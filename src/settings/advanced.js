@@ -8,6 +8,7 @@
 
   const ns = globalThis.UyapDownloader;
   const { MSG } = ns;
+  const places = ns.folderPlaces;
   const { FOLDER_KEYS, saveFolderRecord, loadFolderRecord, folderPermission } = ns.folderStore;
   const TEXTS = ns.katipPassword.TEXTS;
 
@@ -34,6 +35,11 @@
     el.textContent = text || '';
     el.dataset.tone = tone;
     el.hidden = !text;
+  }
+
+  /** The result of a button: in its line and as a card at the top of the window. */
+  function tell(el, text, tone = 'info', options = {}) {
+    globalThis.UyapDownloader.notify.result(el, text, tone, options);
   }
 
   /* ---------------------------------------------------------------- the Kâtip password */
@@ -170,7 +176,7 @@
   async function folderPermissionState() {
     const rec = await loadFolderRecord(FOLDER_KEYS.ACTIVITY).catch(() => null);
     if (!rec || !rec.handle) return { chosen: false, state: '' };
-    return { chosen: true, name: rec.handle.name, state: await folderPermission(rec.handle, false).catch(() => 'denied') };
+    return { chosen: true, name: places.labelOf(rec), state: await folderPermission(rec.handle, false).catch(() => 'denied') };
   }
 
   /** The password's state; the log is named only while it is written (on, and ML-KEM in this Chrome). */
@@ -213,6 +219,8 @@
     $('logVerifyBtn').disabled = !r.chains.length;
     // The folder copy
     const fp = await folderPermissionState();
+    await places.fitKeepButton($('logFolderKeep'), $('logFolderKeepNote'));
+    if (unsupported) $('logFolderKeep').disabled = true;
     $('logFolderBox').checked = r.folder.on;
     $('logFolderBox').disabled = unsupported;
     $('logFolderPerm').hidden = !(r.folder.on && fp.chosen && fp.state !== 'granted');
@@ -231,7 +239,7 @@
     radio.addEventListener('change', async () => {
       if (!radio.checked) return;
       const r = await send(MSG.ACTIVITY_SET, { on: radio.value === 'on' });
-      if (!r || r.ok === false) notice($('logVerifyResult'), (r && r.error) || 'Seçim kaydedilemedi.', 'error');
+      if (!r || r.ok === false) tell($('logVerifyResult'), (r && r.error) || 'Seçim kaydedilemedi.', 'error');
       refreshLog();
     });
   }
@@ -243,10 +251,10 @@
   $('logVerifyBtn').addEventListener('click', async () => {
     notice($('logVerifyResult'), 'Zincir denetleniyor…', 'info');
     const r = await send(MSG.ACTIVITY_VERIFY);
-    if (!r || !r.ok) return notice($('logVerifyResult'), (r && r.error) || 'Zincir denetlenemedi.', 'error');
+    if (!r || !r.ok) return tell($('logVerifyResult'), (r && r.error) || 'Zincir denetlenemedi.', 'error');
     const broken = r.chains.filter((c) => !c.ok);
     const total = r.chains.reduce((a, c) => a + c.count, 0);
-    notice($('logVerifyResult'), broken.length
+    tell($('logVerifyResult'), broken.length
       ? `Zincir kırık: ${broken.map((c) => `${c.brokenAt}. kayıtta (${c.reason})`).join('; ')}. Kayıt değiştirilmiş ya da bozulmuş olabilir; kırık yerden sonraki satırlar okunabilir, ancak doğrulukları kanıtlanamaz.`
       : `Zincir sağlam: ${total.toLocaleString('tr-TR')} kaydın özetleri tutuyor.`, broken.length ? 'error' : 'ok');
   });
@@ -256,9 +264,9 @@
     if (!current) return;
     try {
       await navigator.clipboard.writeText(current.last);
-      notice($('logVerifyResult'), 'Zincirin son özeti panoya kopyalandı. Bir yere not edilirse kaydın sonradan bu noktaya kadar değişmediği denetlenebilir.', 'info');
+      tell($('logVerifyResult'), 'Zincirin son özeti panoya kopyalandı. Bir yere not edilirse kaydın sonradan bu noktaya kadar değişmediği denetlenebilir.', 'ok');
     } catch {
-      notice($('logVerifyResult'), `Zincirin son özeti: ${current.last}`, 'info');
+      tell($('logVerifyResult'), `Zincirin son özeti: ${current.last}`, 'info', { stay: true, kept: false });
     }
   });
 
@@ -275,15 +283,23 @@
   async function folderAction(fn) {
     try {
       const r = await fn();
-      if (r && r.ok === false) notice($('logVerifyResult'), r.error, 'error');
-      else if (r && r.written && r.written.ok === false) notice($('logVerifyResult'), r.written.error, 'error');
+      if (r && r.ok === false) tell($('logVerifyResult'), r.error, 'error');
+      else if (r && r.written && r.written.ok === false) tell($('logVerifyResult'), r.written.error, 'error');
     } catch (err) {
-      if (!err || err.name !== 'AbortError') notice($('logVerifyResult'), (err && err.message) || String(err), 'error');
+      if (!err || err.name !== 'AbortError') tell($('logVerifyResult'), (err && err.message) || String(err), 'error');
     }
     refreshLog();
   }
 
   $('logFolderPick').addEventListener('click', () => folderAction(pickFolder));
+  $('logFolderKeep').addEventListener('click', () => folderAction(async () => {
+    const { same } = await places.keepInLocation(FOLDER_KEYS.ACTIVITY);
+    // Kept there already: the records written there are not written once more
+    const r = await send(MSG.ACTIVITY_FOLDER, { on: true, ...(same ? {} : { chosen: true }) });
+    // Told after the folder was set: what waits is written once, from the start of the new folder
+    await places.announce();
+    return r;
+  }));
   $('logFolderBox').addEventListener('change', () => folderAction(async () => {
     if (!$('logFolderBox').checked) return send(MSG.ACTIVITY_FOLDER, { on: false });
     const fp = await folderPermissionState();
@@ -297,7 +313,7 @@
   $('logFolderPerm').addEventListener('click', () => folderAction(async () => {
     const rec = await loadFolderRecord(FOLDER_KEYS.ACTIVITY);
     if (!rec || (await folderPermission(rec.handle, true)) !== 'granted') throw new Error('Seçilen klasöre yazma izni verilmedi.');
-    await chrome.runtime.sendMessage({ type: MSG.ENSURE_WRITER }).catch(() => null);
+    await places.announce();
     return send(MSG.ACTIVITY_FOLDER, {});
   }));
   $('logFolderNow').addEventListener('click', () => folderAction(() => send(MSG.ACTIVITY_FOLDER, {})));
@@ -312,7 +328,7 @@
     $('diagSeen').checked = false;
     $('diagSave').disabled = true;
     $('diagCopy').disabled = true;
-    notice($('diagDone'), '');
+    tell($('diagDone'), '');
     $('diagDialog').showModal();
     const r = await send(MSG.DIAGNOSTICS);
     if (!r || !r.ok) {
@@ -344,10 +360,10 @@
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 10000);
       }
-      notice($('diagDone'), 'Tanılama dosyası kaydedildi. Bildirim sayfasında dosyanın içeriği bildirime eklenebilir.', 'info');
+      tell($('diagDone'), 'Tanılama dosyası kaydedildi. Bildirim sayfasında dosyanın içeriği bildirime eklenebilir.', 'ok');
       send(MSG.ACTIVITY_EVENT, { entry: { k: 'guvenlik', o: 'tanilama-kaydedildi', m: 'Tanılama dosyası kaydedildi' } });
     } catch (err) {
-      if (!err || err.name !== 'AbortError') notice($('diagDone'), `Dosya kaydedilemedi: ${(err && err.message) || err}`, 'error');
+      if (!err || err.name !== 'AbortError') tell($('diagDone'), `Dosya kaydedilemedi: ${(err && err.message) || err}`, 'error');
     }
   });
 
@@ -355,10 +371,10 @@
     if (!diag) return;
     try {
       await navigator.clipboard.writeText(diag.text);
-      notice($('diagDone'), 'Tanılama metni panoya kopyalandı.', 'info');
+      tell($('diagDone'), 'Tanılama metni panoya kopyalandı.', 'ok');
       send(MSG.ACTIVITY_EVENT, { entry: { k: 'guvenlik', o: 'tanilama-kopyalandi', m: 'Tanılama metni panoya kopyalandı' } });
     } catch (err) {
-      notice($('diagDone'), `Kopyalanamadı: ${(err && err.message) || err}`, 'error');
+      tell($('diagDone'), `Kopyalanamadı: ${(err && err.message) || err}`, 'error');
     }
   });
 
@@ -450,7 +466,7 @@
   refreshResetState();
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg) return false;
-    if (msg.type === MSG.ACTIVITY_CHANGED) refreshLog();
+    if (msg.type === MSG.ACTIVITY_CHANGED || msg.type === MSG.FOLDERS_CHANGED) refreshLog();
     if (msg.type === MSG.BACKUP_CHANGED) refreshResetState();
     return false;
   });

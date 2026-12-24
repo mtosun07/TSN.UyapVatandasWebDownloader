@@ -17,6 +17,7 @@
   const lib = ns.reminders;
   const notesUi = ns.notesUi;
   const notesLib = ns.notes;
+  const places = ns.folderPlaces;
   const { FOLDER_KEYS, loadFolderRecord, folderPermission } = ns.folderStore;
   const $ = (id) => document.getElementById(id);
 
@@ -50,6 +51,8 @@
     prefError: $('prefError'),
     fileState: $('fileState'),
     fileChooseBtn: $('fileChooseBtn'),
+    fileKeepBtn: $('fileKeepBtn'),
+    fileKeepNote: $('fileKeepNote'),
     filePermBtn: $('filePermBtn'),
     fileOffBtn: $('fileOffBtn')
   };
@@ -75,8 +78,7 @@
   };
 
   function showError(text) {
-    els.errorBox.textContent = text || '';
-    els.errorBox.hidden = !text;
+    globalThis.UyapDownloader.notify.result(els.errorBox, text, 'error', { away: true });
   }
 
   const errorOf = (err) => showError((err && err.message) || String(err));
@@ -409,15 +411,16 @@
   });
 
   /** The folder of the separate log file: chosen here, its permission asked with the click. */
-  async function chooseLogFolder() {
+  async function chooseLogFolder(choose = ui.chooseLogFolder) {
     prefError('');
-    const chosen = await ui.chooseLogFolder();
+    const chosen = await choose();
     state.prefs = await ui.readPrefs();
     await renderFile();
     return chosen;
   }
 
   async function renderFile() {
+    await places.fitKeepButton(els.fileKeepBtn, els.fileKeepNote);
     const prefs = await ui.readPrefs();
     const rec = await loadFolderRecord(FOLDER_KEYS.REMINDER_LOG).catch(() => null);
     const permission = rec && rec.handle ? await folderPermission(rec.handle, false).catch(() => 'denied') : 'denied';
@@ -426,17 +429,21 @@
     els.fileOffBtn.hidden = !prefs.logFile;
     els.filePermBtn.hidden = !(prefs.logFile && rec && permission !== 'granted');
     if (!prefs.logFile) els.fileState.textContent = 'Ayrı kayıt dosyası kapalı: işlemler yalnızca tarayıcıdaki şifreli kayıtta tutulur.';
-    else if (permission !== 'granted') els.fileState.textContent = `Klasörün (${rec && rec.handle ? rec.handle.name : '?'}) yazma izni yok: ${st ? ui.fmt(st.waiting) : '?'} satır tarayıcıda bekliyor, izin verilince yazılır.`;
-    else els.fileState.textContent = `“${rec.handle.name}” klasöründeki ${lib.LOG_FILE_NAME} dosyasına yazılıyor${st && st.waiting ? `; ${ui.fmt(st.waiting)} satır bekliyor${st.error ? ` (${st.error})` : ''}` : ''}.`;
+    else if (permission !== 'granted') els.fileState.textContent = `Klasörün (${rec && rec.handle ? places.labelOf(rec) : '?'}) yazma izni yok: ${st ? ui.fmt(st.waiting) : '?'} satır tarayıcıda bekliyor, izin verilince yazılır.`;
+    else els.fileState.textContent = `“${places.labelOf(rec)}” klasöründeki ${lib.LOG_FILE_NAME} dosyasına yazılıyor${st && st.waiting ? `; ${ui.fmt(st.waiting)} satır bekliyor${st.error ? ` (${st.error})` : ''}` : ''}.`;
   }
 
   els.fileChooseBtn.addEventListener('click', () => chooseLogFolder().catch((e) => prefError(e.message)));
+  els.fileKeepBtn.addEventListener('click', () => chooseLogFolder(ui.keepLogInLocation).catch((e) => prefError(e.message)));
   els.filePermBtn.addEventListener('click', async () => {
     prefError('');
     const rec = await loadFolderRecord(FOLDER_KEYS.REMINDER_LOG).catch(() => null);
     const permission = rec && rec.handle ? await folderPermission(rec.handle, true).catch(() => 'denied') : 'denied';
     if (permission !== 'granted') prefError('Klasöre yazma izni verilmedi.');
-    else await ui.api.writeLogFile().catch((e) => prefError(e.message));
+    else {
+      await places.announce();
+      await ui.api.writeLogFile().catch((e) => prefError(e.message));
+    }
     await renderFile();
   });
   els.fileOffBtn.addEventListener('click', async () => {
@@ -449,6 +456,8 @@
     await savePref({ logFile: false });
     await renderFile();
   });
+
+  chrome.runtime.onMessage.addListener((msg) => { if (msg && msg.type === ns.MSG.FOLDERS_CHANGED) renderFile().catch(() => {}); });
 
   /* ---------------------------------------------------------------- start */
 

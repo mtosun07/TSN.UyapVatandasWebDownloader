@@ -2,9 +2,9 @@
  * Watch page: the watched cases (shared/case-watch.js), how often each is checked, what their
  * last check found and when they are due; the queries whose new cases are reported; the reminder
  * and desktop notification. The list is read from the background (MSG.GET_WATCH) and changed
- * through it (MSG.WATCH_ACTION); it holds no case name. Names are taken from the log of this browser
- * session (the lines a check writes carry the case's title), matched by the case's hash; a case not
- * in the log is shown by its esas no.
+ * through it (MSG.WATCH_ACTION); it holds no case name. Names are taken from the log (the lines a check
+ * writes carry the case's title), matched by the case's hash; a case not in the log is shown by its
+ * esas no. The rows of the list of cases can be saved as files (shared/case-list-files.js).
  */
 (function initKatipWatchPage() {
   'use strict';
@@ -24,14 +24,14 @@
     'listStatus', 'listSummary', 'listNote', 'listFetchBtn', 'listSeenBtn', 'listChanges', 'listOnChk', 'listEvery',
     'listTypes', 'listTypeList', 'listTypesNote', 'listRowsBox', 'listRowsTitle', 'listStatusSel', 'listKindSel', 'listSearch',
     'listShown', 'listTable', 'listAllChk', 'listRows', 'listWatchBtn', 'listUnwatchBtn', 'listKeepSel',
-    'hideStatus', 'removedBlock', 'removedList', 'removedSeenBtn', 'listHideBtn', 'hiddenPageBtn'
+    'listFormats', 'listSaveBtn', 'listWhere', 'listSaved', 'listForgetBtn', 'hideStatus', 'removedBlock', 'removedList', 'removedSeenBtn', 'listHideBtn', 'hiddenPageBtn'
   ]) els[id] = $(id);
 
   const state = {
     info: null,
     known: {}, // hash → when the case was last downloaded or synced
-    names: new Map(), // hash → title found in the session log
-    logFrom: 0,
+    names: new Map(), // hash → title found in the log
+    learnt: new Set(), // titles looked at already
     busy: false,
     signature: '',
     editing: false // a typed number of days is being entered: the list is not drawn again meanwhile
@@ -42,21 +42,20 @@
   const fmt = (n) => nf.format(Number(n) || 0);
 
   function showError(text) {
-    els.globalError.textContent = text || '';
-    show(els.globalError, Boolean(text));
+    ns.notify.result(els.globalError, text, 'error', { away: true });
   }
 
-  // At the top of the page, seen whether cases are watched or not; and as a card when this page is in
-  // view (one may be far down the page).
+  // At the top of the page, seen whether cases are watched or not; and as a card when the page is
+  // scrolled past it.
   let noticeOfPage = null;
   const pageNotice = () => (noticeOfPage = noticeOfPage || ns.createWatchNotice());
   function showNotice(text, card = true) {
-    els.resultNotice.textContent = text || '';
-    show(els.resultNotice, Boolean(text));
-    // A question open in the card is not answered by a message that comes meanwhile (it is on the page as well)
-    if (text && card && !pageNotice().open && document.visibilityState === 'visible') {
-      pageNotice().show({ title: 'Kâtip: dava takibi', text, buttons: [{ id: 'close', label: 'Tamam', primary: true }] }).catch(() => {});
+    if (!card) {
+      els.resultNotice.textContent = text || '';
+      show(els.resultNotice, Boolean(text));
+      return;
     }
+    ns.notify.result(els.resultNotice, text, 'info', { away: true });
   }
 
   /** Before taking cases in past MANY_CASES: the load and its responsibility are told, and asked. */
@@ -104,14 +103,14 @@
     }
   }
 
-  // ---------- Names from the session log ----------
+  // ---------- Names from the log ----------
 
   async function learnNames() {
-    const res = await ns.sessionLog.read(chrome.storage.session, state.logFrom).catch(() => null);
-    if (!res) return;
-    state.logFrom = res.from + res.lines.length;
-    const titles = new Set(res.lines.map((l) => l && l.c).filter(Boolean));
-    for (const title of titles) {
+    const res = await chrome.runtime.sendMessage({ type: MSG.LOG_READ, limit: 0, cases: true }).catch(() => null);
+    if (!res || !res.ok) return;
+    for (const { c: title } of res.cases || []) {
+      if (state.learnt.has(title)) continue;
+      state.learnt.add(title);
       const h = await sha256Hex(buildCaseSignature(title));
       state.names.set(h, title);
     }
@@ -119,7 +118,7 @@
 
   /**
    * The name of a watched case (rows, labels, notes): its title as the portal names it (kept with the
-   * watch, else learnt in this browser session), else what the watch keeps of it with the missing parts
+   * watch, else learnt from the log), else what the watch keeps of it with the missing parts
    * told (“Danıştay · daire adı henüz bilinmiyor · 2022/9999”); an esas no alone does not tell a case.
    */
   function nameOf(c) {
@@ -274,7 +273,7 @@
     els.manyNote.textContent = w.cases.length > cw.MANY_CASES ? cw.manyCasesText(w.cases.length) : '';
     show(els.manyNote, Boolean(els.manyNote.textContent));
     if (check) {
-      els.watchStatus.textContent = `Denetleniyor (${fmt(Math.min(check.done.length + 1, check.hs.length))} / ${fmt(check.hs.length)})`;
+      els.watchStatus.textContent = check.away ? `Ara verdi (${fmt(check.done.length)} / ${fmt(check.hs.length)})` : `Denetleniyor (${fmt(Math.min(check.done.length + 1, check.hs.length))} / ${fmt(check.hs.length)})`;
       els.watchStatus.dataset.tone = 'busy';
     } else if (sum.due) {
       els.watchStatus.textContent = `${fmt(sum.due)} davanın takip süresi doldu`;
@@ -290,12 +289,13 @@
     ].filter(Boolean).join(' · ');
 
     const portal = Boolean(info.portalTabId);
-    els.nowBtn.disabled = Boolean(check) || !portal;
+    // (Another work in the UYAP tab: the check waits in the line.)
+    els.nowBtn.disabled = Boolean(check && check.hs.length) || !portal;
     els.nowBtn.textContent = sum.due ? `Şimdi denetle (${fmt(sum.due)})` : 'Şimdi denetle (tümü)';
     show(els.newBtn, sum.newDocs > 0);
-    els.newBtn.disabled = Boolean(check) || !portal;
+    els.newBtn.disabled = !portal;
     show(els.stopBtn, Boolean(check));
-    els.nowNote.textContent = check
+    els.nowNote.textContent = check && check.away ? 'Denetim, bekleyen kısa bir iş için ara verdi; iş bitince kendiliğinden sürecek.' : check
       ? 'Denetim UYAP sekmesinde sürüyor; bu sırada o sekmede işlem yapılmamalıdır.'
       : portal ? '' : 'Denetim ve indirme için UYAP Vatandaş Portal’a giriş yapılmış bir sekme açık olmalıdır.';
     show(els.nowNote, Boolean(els.nowNote.textContent));
@@ -445,7 +445,7 @@
   /** A row's case as the portal titles it: “<no> - <court> - <type>”; Danıştay “<daire> <no>”. */
   const titleOf = (r) => (r.key === 'danistay' ? [r.court, r.no].filter(Boolean).join(' ') : [r.no, r.court, r.type].filter(Boolean).join(' - '));
 
-  /** The list of cases: what it holds, what changed, the choices, the rows of this session. */
+  /** The list of cases: what it holds, what changed, the choices, the rows as last read. */
   function renderList() {
     const info = state.info || {};
     const l = info.caseList || null;
@@ -473,19 +473,19 @@
         Object.entries(sum.byType).map(([k, t]) => `${typeName(k)}: ${counts(t.open, t.closed)} (${timeOf(t.at)})${t.more ? ' (1.000 kayıt sınırı)' : ''}`).join('; ')].filter(Boolean).join(' · ')
       : 'Dava listesi alındığında burada yargı türüne göre açık ve kapalı dava sayıları görünür.';
     els.listFetchBtn.textContent = l && l.at ? 'Listeyi yenile' : 'Tüm davaların listesini al';
-    els.listFetchBtn.disabled = Boolean(check) || !info.portalTabId;
+    els.listFetchBtn.disabled = Boolean(check && !check.hs.length) || !info.portalTabId;
     const note = sum.more.length ? `${sum.more.map(typeName).join(', ')}: ${ns.LIST_LIMIT_WARNING}` : '';
     els.listNote.textContent = note;
     els.listNote.dataset.tone = note ? 'warn' : 'info';
     show(els.listNote, Boolean(note));
 
-    // What changed since the user last looked (names known within this browser session, or kept with
-    // the watch for a watched case)
+    // What changed since the user last looked (names from the rows as last read, or kept with the
+    // watch for a watched case)
     const ch = (l && l.changes) || { fresh: [], closed: [], gone: [] };
     const name = (x) => {
       if (rows.titles && rows.titles[x.h]) return rows.titles[x.h];
       const c = cw.findCase(info.watch, x.h);
-      return cw.hasTitle(c) ? cw.cleanTitle(c.title) : 'adı bu tarayıcı oturumunda bilinmiyor (liste yenilenince görünür)';
+      return cw.hasTitle(c) ? cw.cleanTitle(c.title) : 'adı bilinmiyor (liste yenilenince görünür)';
     };
     const items = [
       ...ch.fresh.map((x) => [`Yeni dava${x.closed ? ' (kapalı)' : ''} (${typeName(x.key)})`, name(x)]),
@@ -556,18 +556,9 @@
   }
 
   const listPicked = new Set();
-  const listView = { sort: 'kind', dir: 1 };
+  const listView = { key: 'kind', dir: 1 };
 
-  // Sort values: dates as YYYYMMDD, esas no by year and number
-  const dateKey = (t) => {
-    const m = String(t || '').match(/(\d{1,2})[./](\d{1,2})[./](\d{4})/);
-    return m ? `${m[3]}${m[2].padStart(2, '0')}${m[1].padStart(2, '0')}` : '';
-  };
-  const noKey = (t) => {
-    const m = String(t || '').match(/(\d{4})\s*\/\s*(\d+)/);
-    return m ? `${m[1]}${m[2].padStart(9, '0')}` : String(t || '');
-  };
-  const collator = new Intl.Collator('tr-TR', { numeric: true, sensitivity: 'base' });
+  const { dateKey, noKey, sorted, sortByHeadings, linkFilters, wordsIn } = ns.tableTools;
 
   function sortValue(r, key) {
     switch (key) {
@@ -580,7 +571,7 @@
     }
   }
 
-  /** The rows read in this browser session, in a table to filter and sort; some taken into the watch. */
+  /** The rows as last read, in a table to filter and sort; some taken into the watch, those shown saved as files. */
   function renderListRows(rows) {
     const watched = new Set(state.info && state.info.watch ? state.info.watch.cases.map((c) => c.h) : []);
     const all = [];
@@ -593,34 +584,13 @@
     const open = all.filter((r) => !r.closed).length;
     els.listRowsTitle.textContent = `Listedeki davalar (${fmt(open)} açık, ${fmt(all.length - open)} kapalı)`;
 
-    // The yargı türleri of the rows, for the filter
-    const kinds = [...new Set(all.map((r) => r.key))];
-    if (els.listKindSel.dataset.kinds !== kinds.join(',')) {
-      const kindNow = els.listKindSel.value;
-      els.listKindSel.replaceChildren(new Option('Tümü', ''), ...kinds.map((k) => new Option(typeName(k), k)));
-      els.listKindSel.value = kinds.includes(kindNow) ? kindNow : '';
-      els.listKindSel.dataset.kinds = kinds.join(',');
-    }
-
-    const status = els.listStatusSel.value;
-    const kind = els.listKindSel.value;
-    const words = String(els.listSearch.value || '').toLocaleLowerCase('tr-TR').split(/\s+/).filter(Boolean);
-    const shown = all.filter((r) => {
-      if (status === 'open' && r.closed) return false;
-      if (status === 'closed' && !r.closed) return false;
-      if (kind && r.key !== kind) return false;
-      if (!words.length) return true;
-      const hay = [typeName(r.key), r.court, r.no, r.type, r.opened, r.status, r.role].join(' ').toLocaleLowerCase('tr-TR');
-      return words.every((w) => hay.includes(w));
-    });
-    shown.sort((x, y) => listView.dir * collator.compare(sortValue(x, listView.sort), sortValue(y, listView.sort)) ||
-      collator.compare(noKey(x.no), noKey(y.no)));
-    for (const th of els.listTable.querySelectorAll('thead th')) {
-      const btn = th.querySelector('.sort');
-      if (!btn) continue;
-      if (btn.dataset.sort === listView.sort) th.setAttribute('aria-sort', listView.dir > 0 ? 'ascending' : 'descending');
-      else th.removeAttribute('aria-sort');
-    }
+    // Durum follows the yargı türü chosen
+    const chosen = linkFilters([
+      { select: els.listKindSel, of: (r) => r.key, label: typeName },
+      { select: els.listStatusSel, of: (r) => (r.closed ? 'closed' : 'open'), label: (v) => (v === 'closed' ? 'Kapalı' : 'Açık'), under: [els.listKindSel] }
+    ], all, { keep: true });
+    const found = wordsIn(els.listSearch.value);
+    const shown = sorted(all.filter((r) => chosen(r) && found([typeName(r.key), r.court, r.no, r.type, r.opened, r.status, r.role])), listView, sortValue, (r) => r.no);
     els.listShown.textContent = shown.length === all.length ? `${fmt(all.length)} dava gösteriliyor.` : `${fmt(all.length)} davadan ${fmt(shown.length)} dava gösteriliyor.`;
 
     const cell = (text, cls) => {
@@ -652,6 +622,49 @@
     }));
     state.shownRows = shown;
     updatePicked();
+    renderListSave();
+  }
+
+  // ---------- The rows shown, saved as files ----------
+
+  const { LIST_FORMATS } = cw;
+  const listFormats = () => [...els.listFormats.querySelectorAll('input')].filter((b) => b.checked).map((b) => b.value).filter((f) => LIST_FORMATS.includes(f));
+
+  function renderListSave() {
+    const n = (state.shownRows || []).length;
+    els.listSaveBtn.disabled = n === 0 || listFormats().length === 0 || Boolean(state.savingList);
+    els.listSaveBtn.textContent = n ? `Gösterilenleri kaydet (${fmt(n)})` : 'Gösterilenleri kaydet';
+  }
+
+  async function saveList() {
+    const files = ns.caseListFiles;
+    const { byType } = (state.info && state.info.caseRows) || { byType: {} };
+    const rows = (state.shownRows || []).map((r) => ({ ...r, kind: typeName(r.key), last: state.known[r.h] || 0 }));
+    const formats = listFormats();
+    if (!rows.length || !formats.length) return;
+    const read = Object.entries(byType).filter(([, t]) => t && (t.rows || []).length);
+    const times = read.map(([, t]) => Number(t.at) || 0);
+    const about = { total: (state.listRows || []).length, times, cut: read.filter(([, t]) => t.more).map(([key]) => typeName(key)) };
+    state.savingList = true;
+    renderListSave();
+    ns.notify.result(els.listSaved, '', 'ok');
+    const saved = [];
+    try {
+      const dir = await ns.saveFiles.folderForSaving();
+      const base = files.fileBaseName(Math.max(...times));
+      for (const format of LIST_FORMATS.filter((f) => formats.includes(f))) {
+        const body = format === 'xlsx' ? await ns.xlsxWriter.buildXlsx(files.sheetOf(rows, about)) : format === 'csv' ? files.buildCsv(rows) : files.buildTxt(rows, about);
+        const blob = new Blob([body], { type: ns.saveFiles.MIME[format] });
+        const name = `${base}.${format}`;
+        saved.push(dir ? await ns.saveFiles.writeToFolder(dir, name, blob) : await ns.saveFiles.saveThroughDownloads(MSG.SAVE_CASE_LIST_FILE, name, blob));
+      }
+      ns.notify.result(els.listSaved, `${fmt(rows.length)} dava ${dir ? `“${dir.name}” klasörüne` : 'Chrome indirme klasörüne'} kaydedildi: ${saved.join(', ')}.`, 'ok', { kept: `Dava listesi (${fmt(rows.length)} dava) kaydedildi.` });
+    } catch (err) {
+      throw new Error(`Dava listesi kaydedilemedi: ${(err && err.message) || err}${saved.length ? ` Kaydedilen dosyalar: ${saved.join(', ')}.` : ''}`);
+    } finally {
+      state.savingList = false;
+      renderListSave();
+    }
   }
 
   function updatePicked() {
@@ -668,7 +681,7 @@
     els.listUnwatchBtn.disabled = toDrop === 0;
     els.listUnwatchBtn.textContent = toDrop ? `Seçilenleri takipten çıkar (${fmt(toDrop)})` : 'Seçilenleri takipten çıkar';
     const toHide = hideableRows().length;
-    const blocked = !state.info || !state.info.portalTabId || Boolean(state.info.run) || Boolean(state.hide && state.hide.job && state.hide.job.state === 'running');
+    const blocked = !state.info || !state.info.portalTabId;
     els.listHideBtn.disabled = toHide === 0 || blocked;
     els.listHideBtn.textContent = toHide ? `Seçilenleri gizle (${fmt(toHide)})…` : 'Seçilenleri gizle…';
   }
@@ -689,7 +702,7 @@
     const agreed = await ns.startHideWork('hide', items, rows.map((r) => `${titleOf(r)} (${typeName(r.key)})`));
     if (!agreed) return;
     for (const it of items) listPicked.delete(it.h);
-    showNotice(`${fmt(items.length)} dava dosyasının gizlenmesi UYAP sekmesinde sürüyor; sonuç bu sayfada gösterilir.`, false);
+    if (agreed !== 'queued') showNotice(`${fmt(items.length)} dava dosyasının gizlenmesi UYAP sekmesinde sürüyor; sonuç bu sayfada gösterilir.`, false);
   }
 
   /** The state of the last hiding work of this browser session. */
@@ -815,6 +828,8 @@
     els.desktopChk.checked = prefs.desktop && allowed;
     // (Kinds being chosen are left as they are when another choice is saved)
     if (kinds) renderNewCases(prefs.newCases);
+    for (const box of els.listFormats.querySelectorAll('input')) box.checked = prefs.listFiles.includes(box.value);
+    renderListSave();
   }
 
   /*
@@ -900,13 +915,13 @@
 
   els.nowBtn.addEventListener('click', () => run(els.nowBtn, async () => {
     if (!(await beforeLongRun())) return;
-    await send({ type: MSG.WATCH_CHECK_NOW }, 'Denetim başlatılamadı.');
-    showNotice('Denetim UYAP sekmesinde başladı. Sonuç bu sayfada ve işlem kaydında görülür.');
+    const resp = await send({ type: MSG.WATCH_CHECK_NOW }, 'Denetim başlatılamadı.');
+    showNotice(resp.queued ? resp.queued.text : 'Denetim UYAP sekmesinde başladı. Sonuç bu sayfada ve işlem kaydında görülür.');
   }));
   els.newBtn.addEventListener('click', () => run(els.newBtn, async () => {
     if (!(await beforeLongRun())) return;
     const resp = await send({ type: MSG.WATCH_DOWNLOAD_NEW }, 'Yeni evraklar indirilemedi.');
-    showNotice(`${fmt(resp.cases)} davanın yeni evrakları dava kuyruğuyla iniyor; ilerleme “Birden çok dava indir” sayfasında görülür.`);
+    showNotice(resp.queued ? resp.queued.text : resp.told || `${fmt(resp.cases)} davanın yeni evrakları dava kuyruğuyla iniyor; ilerleme “Birden çok dava indir” sayfasında görülür.`);
   }));
   els.remindBtn.addEventListener('click', () => run(els.remindBtn, async () => {
     const resp = await send({ type: MSG.WATCH_REMIND }, 'Takip süreleri denetlenemedi.');
@@ -915,11 +930,21 @@
       ? `${[resp.due ? `Takip süresi dolan ${fmt(resp.due)} dava` : '', resp.listDue ? 'yenileme süresi dolan dava listesi' : ''].filter(Boolean).join(' ve ')} var. Eklenti simgesinde ve eklenti penceresinde hatırlatıldı; denetim UYAP Vatandaş Portal’a kendiniz giriş yaptığınızda sorulur.${desk}`.replace(/^./, (x) => x.toLocaleUpperCase('tr-TR'))
       : 'Takip süresi dolan dava ve yenileme süresi dolan dava listesi yok.');
   }));
-  els.stopBtn.addEventListener('click', () => run(els.stopBtn, () => act({ type: 'stop' }, 'Denetim durdurulamadı.')));
+  els.stopBtn.addEventListener('click', () => run(els.stopBtn, async () => {
+    const run0 = state.info && state.info.run;
+    if (!(await ns.workUi.confirmStop(ns.workOrder.fromWatch(run0) || { kind: 'list', progress: {} }))) return;
+    // The check may have ended while the question was open: there is nothing to stop then
+    const now = await chrome.runtime.sendMessage({ type: MSG.GET_WATCH }).catch(() => null);
+    if (now && now.ok && !now.run) return;
+    // The one that was shown: a reading of the list may have begun meanwhile
+    const goOn = now && now.ok ? [now.run.id, now.run.before && now.run.before.id] : [];
+    if (run0 && goOn.length && !goOn.includes(run0.id)) return;
+    await act({ type: 'stop', ...(run0 ? { id: run0.id } : {}) }, 'Denetim durdurulamadı.');
+  }));
   els.listFetchBtn.addEventListener('click', () => run(els.listFetchBtn, async () => {
     if (!(await beforeLongRun())) return;
-    await send({ type: MSG.WATCH_CHECK_NOW, list: 'only' }, 'Dava listesi alınamadı.');
-    showNotice('Dava listesi UYAP sekmesinde alınıyor; her yargı türü için bir sorgu yapılır. Bu sırada o sekmede işlem yapılmamalıdır.');
+    const resp = await send({ type: MSG.WATCH_CHECK_NOW, list: 'only' }, 'Dava listesi alınamadı.');
+    showNotice(resp.queued ? resp.queued.text : 'Dava listesi UYAP sekmesinde alınıyor; her yargı türü için bir sorgu yapılır. Bu sırada o sekmede işlem yapılmamalıdır.');
   }));
   els.listSeenBtn.addEventListener('click', () => run(els.listSeenBtn, () => listAct({ type: 'seen' }, 'Kaydedilemedi.')));
   els.listOnChk.addEventListener('change', () => run(null, () => listAct({ type: 'choices', on: els.listOnChk.checked }, 'Kaydedilemedi.')));
@@ -935,16 +960,22 @@
     }
     redrawRows();
   });
-  for (const btn of els.listTable.querySelectorAll('.sort')) {
-    btn.addEventListener('click', () => {
-      listView.dir = listView.sort === btn.dataset.sort ? -listView.dir : 1;
-      listView.sort = btn.dataset.sort;
-      redrawRows();
-    });
-  }
+  sortByHeadings(els.listTable, listView, redrawRows);
   els.listWatchBtn.addEventListener('click', () => run(els.listWatchBtn, watchPicked));
   els.listUnwatchBtn.addEventListener('click', () => run(els.listUnwatchBtn, unwatchPicked));
   els.listHideBtn.addEventListener('click', () => run(els.listHideBtn, hidePicked));
+  els.listSaveBtn.addEventListener('click', () => run(els.listSaveBtn, saveList).then(renderListSave));
+  els.listFormats.addEventListener('change', () => {
+    renderListSave();
+    const chosen = listFormats();
+    if (chosen.length) newCasesChain = newCasesChain.then(() => savePrefs({ listFiles: chosen })).catch((err) => showError((err && err.message) || String(err)));
+  });
+  els.listForgetBtn.addEventListener('click', () => run(els.listForgetBtn, async () => {
+    await listAct({ type: 'forgetRows' }, 'Saklanan liste silinemedi.');
+    showNotice('Saklanan dava listesi silindi. Yeni ve kapanan davaların bildirilmesi için gereken özetler ve sayılar durur; liste yeniden alındığında satırlar yeniden görünür.');
+  }));
+  const tellWhere = () => ns.saveFiles.whereText().then((text) => { els.listWhere.textContent = text; }).catch(() => {});
+  tellWhere();
   // Dosya gizliliği is a page of the menu: it opens in this Kâtip tab.
   els.hiddenPageBtn.addEventListener('click', () => location.assign(chrome.runtime.getURL('src/hidden/hidden.html')));
   els.removedSeenBtn.addEventListener('click', () => run(els.removedSeenBtn, () => send({ type: MSG.WATCH_REMOVED_SEEN }, 'Kaydedilemedi.')));
@@ -961,6 +992,7 @@
   els.logBtn.addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('src/log/log.html') }));
 
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[STORAGE_KEYS.SETTINGS]) tellWhere();
     if ((area === 'local' && (changes[cw.LIST_KEY] || changes[cw.CASE_LIST_KEY])) || (area === 'session' && (changes[cw.RUN_KEY] || changes[cw.CASE_ROWS_KEY] || changes.katip_takipten_cikanlar || changes.katip_gizleme_isi))) refresh();
     // A check ended in the UYAP tab: what it found is told here too.
     const done = area === 'session' && changes[cw.RESULT_KEY] && changes[cw.RESULT_KEY].newValue;

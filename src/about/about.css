@@ -120,3 +120,13 @@ a.btn-secondary {
 [hidden] {
   display: none !important;
 }
+
+.newer-steps {
+  margin: var(--s2) 0 var(--s3);
+  padding-left: var(--s5);
+  line-height: 1.6;
+}
+
+.newer .notice {
+  background: var(--paper);
+}

@@ -26,6 +26,16 @@
 
     <p id="lockedNote" class="notice" data-tone="info" role="status" hidden>Açılmak istenen Kâtip sayfası sözleşme kabul edilmeden kullanılamaz. Sözleşme kabul edildikten sonra sayfa yeniden açılabilir.</p>
 
+    <!-- Nothing here tells of an earlier use: Chrome takes Kâtip in another folder for another extension -->
+    <div id="firstUse" class="notice first-use" data-tone="info" role="note" hidden>
+      <p><strong>Kâtip daha önce kullanıldıysa:</strong> bu kurulumda kayıt yok. Eklenti büyük olasılıkla başka bir klasörden yüklendi; Chrome onu ayrı bir eklenti sayar ve eski kayıtlar burada görünmez.</p>
+      <ul>
+        <li><strong>chrome://extensions</strong> sayfasında eski Kâtip kartı duruyorsa: bu yeni kart kaldırılır, yeni sürümün dosyaları eski klasöre çıkarılır ve eski karttaki yenile düğmesine basılır. Kayıtlar yerindedir.</li>
+        <li>Eski kart kaldırıldıysa ya da yeni sürümün açıklamasında kayıtların taşınmadığı yazıyorsa: sözleşme kabul edildikten sonra <strong>Yedekleme › Geri yükle</strong> ile yedek geri yüklenir ve indirme yeri yeniden seçilir.</li>
+      </ul>
+      <p>Kâtip ilk kez kullanılıyorsa bu bilgi dikkate alınmaz.</p>
+    </div>
+
     <p id="loadError" class="notice" data-tone="error" role="alert" hidden></p>
 
     <article id="agreementText" class="doc-sheet" aria-live="polite">

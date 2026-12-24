@@ -89,7 +89,8 @@
               <li>Klasör izinleri: geri yüklemeden sonra indirme yeri ve öteki klasörler yeniden seçilir.</li>
               <li>Bu Chrome profilinin şifreleme anahtarı: kayıtlar yedekte sizin parolanızla yeniden şifrelenir.</li>
               <li>Onaylar (kullanıcı sözleşmesi, sayfa yenileme, Chrome indirme klasörü): yeni bilgisayarda yeniden verilir. Sayfa yenileme yedekte açıksa kapalı gelir.</li>
-              <li>Tarayıcı oturumu boyunca tutulan geçici kayıtlar (işlem kaydı, dava listesinin satırları, süren işler).</li>
+              <li>İşlem kaydı, son okunan duruşmalar ve dava listesinin satırları: bu bilgisayarda şifreli saklanır; istenirse kendi sayfalarından dosyaya kaydedilir.</li>
+              <li>Süren işlerin tarayıcı oturumu boyunca tutulan geçici kayıtları.</li>
               <li>Chrome’un indirme kimlikleri başka bilgisayarda anlam taşımaz: indirme geçmişine “yedekten” işaretiyle girer.</li>
             </ul>
           </details>
@@ -201,8 +202,9 @@
               <input type="radio" name="place" value="folder" checked>
               <span>
                 <span class="choice-title">Seçtiğim klasör</span>
-                <span class="choice-text">Ör. başka bir diskte ya da bulutla eşitlenen bir klasör. Chrome yeniden açıldığında klasörün izni kalmamışsa yedek alınamaz; bu sayfada ve eklenti penceresinde uyarılır, izin yenilenince yedek alınır. İzin isteğinde “Her ziyarette izin ver” seçilirse izin kalıcı olur.</span>
-                <span class="place-folder"><span id="folderName" class="muted">Klasör seçilmedi</span> <button id="folderBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="klasor"></i>Klasör seç…</button></span>
+                <span class="choice-text">Ör. başka bir diskte ya da bulutla eşitlenen bir klasör. Chrome yeniden açıldığında klasörün izni kalmamışsa yedek alınamaz; bu sayfada ve eklenti penceresinde uyarılır, izin yenilenince yedek alınır. <span data-izin="yeni">İzin isteğinde “Her ziyarette izin ver” seçilirse izin bütün klasörler için kalıcı olur.</span><span data-izin="eski" hidden>Bu Chrome sürümünde izin, Chrome her açıldığında yeniden sorulur.</span></span>
+                <span class="place-folder"><span id="folderName" class="muted">Klasör seçilmedi</span> <button id="folderBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="klasor"></i>Klasör seç…</button> <button id="keepBtn" class="btn btn-secondary btn-sm" type="button">İndirme yerinin içinde tut</button></span>
+                <span class="choice-text">İndirme yerinin içinde tutulursa (<code>_katip › yedek</code>) ayrıca klasör izni gerekmez; ancak <strong>yedek, evraklarla aynı diskte durur: disk bozulursa ikisi birlikte kaybolur.</strong> <span id="keepNote" hidden>Bunun için önce İndirme yeri sayfasında bir klasör seçilmelidir.</span></span>
               </span>
             </label>
             <label class="choice">
@@ -253,8 +255,13 @@
   <script src="../portal/definitions.js"></script>
   <script src="../shared/constants.js"></script>
   <script src="../shared/folder-store.js"></script>
+  <script src="../shared/folder-places.js"></script>
   <script src="../shared/backup.js"></script>
   <script src="../ui/shell.js"></script>
+  <script src="../ui/hide-confirm.js"></script>
+  <script src="../shared/work-order.js"></script>
+  <script src="../ui/notify.js"></script>
+  <script src="../ui/work-ui.js"></script>
   <script src="backup.js"></script>
 </body>
 </html>

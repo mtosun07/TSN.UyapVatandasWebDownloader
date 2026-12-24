@@ -207,9 +207,10 @@
   z-index: 1;
 }
 
+/* break-word, not anywhere: a column is never narrower than its longest word */
 .hearing-table td {
   vertical-align: top;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .hearing-table tbody tr {
@@ -231,6 +232,17 @@
   color: var(--ink-3);
   font-family: var(--font-text);
   font-size: var(--fs-xs);
+}
+
+.hearing-table .fresh {
+  margin-top: 2px;
+}
+
+.again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
 }
 
 .empty-line {

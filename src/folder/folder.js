@@ -2,14 +2,18 @@
   'use strict';
 
   const { MSG, isAgreementAccepted, readAgreementRecord, AGREEMENT_REQUIRED_MESSAGE } = globalThis.UyapDownloader;
-  const { FOLDER_KEYS, saveFolderRecord, loadFolderRecord, clearFolderRecord, folderPermission } =
+  const { FOLDER_KEYS, LOCATION_PREFIX, idbEntries, saveFolderRecord, loadFolderRecord, clearFolderRecord, folderPermission } =
     globalThis.UyapDownloader.folderStore;
+
+  const places = globalThis.UyapDownloader.folderPlaces;
 
   const $ = (id) => document.getElementById(id);
   const els = {
     errorBox: $('errorBox'),
     currentText: $('currentText'),
     permissionNote: $('permissionNote'),
+    permissionText: $('permissionText'),
+    placeList: $('placeList'),
     pickBtn: $('pickBtn'),
     renewBtn: $('renewBtn'),
     resetBtn: $('resetBtn'),
@@ -54,7 +58,71 @@
     }
   }
 
+  const STATES = { none: ['Seçilmedi', ''], granted: ['İzin var', 'ok'], missing: ['İzin yenilenmeli', 'warn'], unused: ['Kullanılmıyor', ''] };
+
+  function textEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    el.textContent = text;
+    return el;
+  }
+
+  /** The folders of the cases downloaded into other places: how many, and how many without a permission. */
+  async function otherLocations(root) {
+    const recs = (await idbEntries(LOCATION_PREFIX).catch(() => [])).map((e) => e.value).filter((v) => v && v.handle);
+    const out = { count: 0, missing: 0 };
+    for (const rec of recs) {
+      if (root && await root.isSameEntry(rec.handle).catch(() => false)) continue;
+      out.count += 1;
+      if (await folderPermission(rec.handle, false).catch(() => 'denied') !== 'granted') out.missing += 1;
+    }
+    return out;
+  }
+
+  function placeRow(name, folder, [stateText, tone], page) {
+    const li = document.createElement('li');
+    const where = textEl('span', 'place-folder', folder);
+    if (page) {
+      const link = textEl('a', 'link', 'Sayfasını aç');
+      link.href = chrome.runtime.getURL(page);
+      link.target = '_blank';
+      link.setAttribute('aria-label', `${name}: sayfasını aç`);
+      where.append(' ', link);
+    }
+    const badge = textEl('span', 'badge', stateText);
+    if (tone) badge.dataset.tone = tone;
+    li.append(textEl('span', 'place-name', name), where, badge);
+    return li;
+  }
+
+  async function renderPlaces(list) {
+    const rows = list.map((p) => {
+      const state = p.state === 'none' ? 'none' : !p.used ? 'unused' : p.state === 'granted' ? 'granted' : 'missing';
+      return placeRow(p.name, p.label ? `${p.label}${p.moved ? ' (önceki indirme yerinin içinde)' : ''}` : '—', STATES[state], p.page);
+    });
+    const other = await otherLocations(list[0].handle);
+    if (other.count) rows.push(placeRow('Önceki yerler', `İndirilen davaların bulunduğu ${other.count} klasör`, other.missing ? [`${other.missing} klasörde izin yok`, 'warn'] : STATES.granted, 'src/cases/cases.html'));
+    els.placeList.replaceChildren(...rows);
+  }
+
+  let drawn = 0;
   async function render() {
+    drawn += 1;
+    const turn = drawn;
+    const list = await places.list();
+    const missing = places.missingOf(list);
+    if (turn !== drawn) return;
+    await renderPlaces(list);
+    if (turn !== drawn) return;
+    const rootMissing = missing.some((p) => p.key === FOLDER_KEYS.ROOT);
+    els.permissionNote.hidden = !missing.length;
+    els.permissionText.textContent = rootMissing
+      ? `Klasörlere yazma izni yenilenmelidir (${missing.map((p) => p.name).join(', ')}). İzin yenilenmeden indirme başlatılmaz.`
+      : `Klasörlere yazma izni yenilenmelidir (${missing.map((p) => p.name).join(', ')}).`;
+    els.renewBtn.hidden = !missing.length;
+    // The permission is what is missing: its button comes first, not the choice of another folder
+    els.renewBtn.className = 'btn btn-primary';
+    els.pickBtn.className = missing.length ? 'btn btn-secondary' : 'btn btn-primary';
     const rec = await loadFolderRecord(FOLDER_KEYS.ROOT).catch(() => null);
     if (!rec || !rec.handle) {
       const consent = await chromeConsent();
@@ -68,32 +136,19 @@
         els.currentText.textContent = 'Henüz seçilmedi';
       }
       els.whyCard.hidden = consent;
-      els.permissionNote.hidden = true;
-      els.renewBtn.hidden = true;
       els.resetBtn.hidden = consent;
       els.pickBtn.textContent = 'Klasör seç';
       return;
     }
     els.whyCard.hidden = true;
-    const permission = await folderPermission(rec.handle, false).catch(() => 'denied');
     els.currentText.textContent = `Seçilen klasör: ${rec.handle.name}`;
-    els.permissionNote.hidden = permission === 'granted';
-    els.renewBtn.hidden = permission === 'granted';
     // After the button is shown: a hidden one cannot take the focus
-    if (permission !== 'granted' && new URLSearchParams(location.search).get('renew') === '1') {
+    if (rootMissing && new URLSearchParams(location.search).get('renew') === '1') {
       els.statusText.textContent = '';
       els.renewBtn.focus();
     }
-    // The permission is what is missing: its button comes first, not the choice of another folder
-    els.renewBtn.className = 'btn btn-primary';
-    els.pickBtn.className = permission === 'granted' ? 'btn btn-primary' : 'btn btn-secondary';
     els.resetBtn.hidden = false;
     els.pickBtn.textContent = 'Başka klasör seç';
-  }
-
-  async function prepareWriter() {
-    // The writer document keeps the granted access in use while downloads run.
-    await chrome.runtime.sendMessage({ type: MSG.ENSURE_WRITER }).catch(() => null);
   }
 
   els.pickBtn.addEventListener('click', async () => {
@@ -113,22 +168,30 @@
       return;
     }
     await saveFolderRecord(FOLDER_KEYS.ROOT, { handle });
-    await prepareWriter();
-    els.statusText.textContent = `Evraklar bundan sonra “${handle.name}” klasörüne kaydedilecek.`;
+    // The writer document it opens keeps the granted access in use while downloads run
+    await places.announce();
+    els.statusText.textContent = `Evraklar bundan sonra “${handle.name}” klasörüne kaydedilecek. ${places.persistentOffered()
+      ? '“Her ziyarette izin ver” daha önce seçilmediyse Chrome yeniden açıldığında izin bir kez daha sorulur; o soruda seçilirse bir daha sorulmaz.'
+      : 'Bu Chrome sürümünde izin, Chrome her açıldığında yeniden sorulur; Chrome 122 ya da sonrasına güncellenirse kalıcı izin verilebilir.'}`;
     await render();
   });
 
   els.renewBtn.addEventListener('click', async () => {
     showError('');
-    const rec = await loadFolderRecord(FOLDER_KEYS.ROOT);
-    if (!rec || !rec.handle) return render();
-    const permission = await folderPermission(rec.handle, true).catch(() => 'denied');
-    if (permission !== 'granted') {
-      showError('İzin verilmedi. Evraklar bu klasöre yazılamaz; başka bir klasör seçilebilir veya Chrome indirme klasörüne dönülebilir.');
-    } else {
-      await prepareWriter();
-      els.statusText.textContent = 'İzin yenilendi. İndirme, başlatıldığı sayfadan yeniden başlatılabilir.';
+    els.statusText.textContent = '';
+    els.renewBtn.disabled = true;
+    let rootWas;
+    let res;
+    try {
+      rootWas = (await places.list())[0];
+      res = await places.renewAll();
+    } finally {
+      els.renewBtn.disabled = false;
     }
+    if (res.missing.some((p) => p.key === FOLDER_KEYS.ROOT)) {
+      showError('İzin verilmedi. Evraklar indirme yerine yazılamaz; başka bir klasör seçilebilir veya Chrome indirme klasörüne dönülebilir.');
+    } else if (res.missing.length && !res.given) showError(places.renewedText(res));
+    else els.statusText.textContent = `${places.renewedText(res)}${rootWas.handle && rootWas.state !== 'granted' ? ' İndirme, başlatıldığı sayfadan yeniden başlatılabilir.' : ''}`;
     await render();
   });
 
@@ -171,5 +234,8 @@
       els.pickBtn.disabled = true;
     }
     await render();
+    chrome.runtime.onMessage.addListener((msg) => { if (msg && msg.type === MSG.FOLDERS_CHANGED) render().catch(() => {}); });
+    // Another page may have chosen a folder or turned one off meanwhile
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') render().catch(() => {}); });
   })();
 })();

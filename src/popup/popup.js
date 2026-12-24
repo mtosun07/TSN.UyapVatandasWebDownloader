@@ -65,11 +65,7 @@
     onlyNewBtn: $('onlyNewBtn'),
     selectBtn: $('selectBtn'),
     multiBtn: $('multiBtn'),
-    queueStrip: $('queueStrip'),
-    queueTitleText: $('queueTitleText'),
-    queueStateText: $('queueStateText'),
-    queueReason: $('queueReason'),
-    queueOpenBtn: $('queueOpenBtn'),
+    workStrips: $('workStrips'),
     hearingsBtn: $('hearingsBtn'),
     watchStrip: $('watchStrip'),
     watchStateText: $('watchStateText'),
@@ -93,8 +89,6 @@
     watchResult: $('watchResult'),
     watchRemoved: $('watchRemoved'),
     watchBtn: $('watchBtn'),
-    queueSkipBtn: $('queueSkipBtn'),
-    queueDeferBtn: $('queueDeferBtn'),
 
     progressCard: $('progressCard'),
     progressMeter: $('progressMeter'),
@@ -373,7 +367,6 @@
   let tabReady = false;
   let activeTabUrl = '';
   let agreementPending = false;
-  const { sessionLog } = globalThis.UyapDownloader;
   // Download location is a folder chosen by the user: skipping then follows the folder.
   let locationIsFolder = false;
   let pollInterval = null;
@@ -470,6 +463,8 @@
       stopLoading();
       if (resp && resp.ok && resp.state) {
         renderState(resp.state);
+        // Another work goes on in a UYAP tab: this one waits in the line
+        if (resp.queued) ns.notify.show({ tone: 'info', key: 'sira', text: resp.queued.text });
       } else if (resp && !resp.ok && resp.error) {
         setNotice(els.errorBanner, resp.error);
       }
@@ -481,27 +476,46 @@
     }
   }
 
-  /** The queue of cases: shown while it has cases left (also when another UYAP tab runs it). */
+  /* The state of the UYAP tab in view, as told last. */
+  let tabState = null;
+  const myQueue = () => {
+    const q = tabState && tabState.queue;
+    // One that gave way is led by its own strip: the window's buttons are for what the tab does now
+    if (ns.workUi.queueGaveWay()) return null;
+    return q && q.mine && ['running', 'paused'].includes(q.state) ? q : null;
+  };
+
+  /**
+   * The works in the UYAP tabs, in any of them. The download of the tab in view is shown by the window
+   * itself; the queue this tab runs is led with the window's own buttons.
+   */
+  function drawWorks() {
+    ns.workUi.popupStrip(els.workStrips, {
+      shown: (job) => !(job.source === `tab:${activeTabId}` && ['download', 'scan'].includes(job.kind)),
+      led: (job) => job.kind === 'queue' && Boolean(myQueue()),
+      extra: (job) => {
+        const q = job.kind === 'queue' ? myQueue() : null;
+        const onCase = q && q.current && q.phase !== 'merge' && [RUN_STATUS.RUNNING, RUN_STATUS.PAUSED, RUN_STATUS.AWAITING_DECISION].includes(tabState.runStatus);
+        if (!onCase) return [];
+        const link = (text, act, how) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'link';
+          b.dataset.act = act;
+          b.textContent = text;
+          b.addEventListener('click', () => sendToTab(MSG.QUEUE_LEAVE_CASE, { how }));
+          return b;
+        };
+        return [link('Bu davayı atla', 'skip', 'skip'), ...(q.waiting > 1 ? [link('Bu davayı en sona bırak', 'defer', 'defer')] : [])];
+      }
+    });
+  }
+
+  /** The buttons and the strip of the queue follow the tab's state. */
   function renderQueue(state) {
-    const q = state && state.queue;
-    const left = Boolean(q) && (q.state === 'running' || q.state === 'paused' || (q.state === 'stopped' && q.waiting > 0));
-    show(els.queueStrip, left);
-    const mine = left && q.mine && q.state !== 'stopped';
-    els.stopBtn.textContent = mine ? 'Kuyruğu durdur' : 'Durdur';
-    if (!left) return;
-    els.queueTitleText.textContent = `Dava kuyruğu: ${fmt(q.state === 'stopped' ? q.finished : q.index)} / ${fmt(q.total)}`;
-    const trouble = q.failed + q.partial + (q.hidden || 0);
-    els.queueStateText.textContent = [
-      q.state === 'paused' ? 'duraklatıldı' : q.state === 'stopped' ? `durduruldu, ${fmt(q.waiting)} dava bekliyor` : q.phase === 'merge' ? 'birleşik PDF bekleniyor' : 'sürüyor',
-      trouble ? `${fmt(trouble)} davada eksik var` : ''
-    ].filter(Boolean).join(' · ');
-    const reason = q.state === 'paused' && !state.warningBanner ? q.pauseText : '';
-    els.queueReason.textContent = reason;
-    show(els.queueReason, Boolean(reason));
-    const onCase = mine && q.current && q.phase !== 'merge' &&
-      [RUN_STATUS.RUNNING, RUN_STATUS.PAUSED, RUN_STATUS.AWAITING_DECISION].includes(state.runStatus);
-    show(els.queueSkipBtn, Boolean(onCase));
-    show(els.queueDeferBtn, Boolean(onCase) && q.waiting > 1);
+    tabState = state || null;
+    els.stopBtn.textContent = myQueue() ? 'Kuyruğu durdur' : 'Durdur';
+    drawWorks();
   }
 
   function renderNotReady(portalStatus, message, canActivateTab = false, historyState = null) {
@@ -784,7 +798,7 @@
       const ls = cw.caseListSummary(caseList);
       els.watchStateText.textContent = [
         `${fmt(sum.total)} dava takip ediliyor`,
-        run ? (run.list && !run.list.ended ? 'dava listesi alınıyor' : `denetleniyor (${fmt(Math.min(run.done.length + 1, run.hs.length))} / ${fmt(run.hs.length)})`) : '',
+        run ? (run.list && !run.list.ended ? 'dava listesi alınıyor' : run.away ? `denetim ara verdi (${fmt(run.done.length)} / ${fmt(run.hs.length)})` : `denetleniyor (${fmt(Math.min(run.done.length + 1, run.hs.length))} / ${fmt(run.hs.length)})`) : '',
         !run && sum.due ? `${fmt(sum.due)} davanın takip süresi doldu` : '',
         !run && listDue ? 'dava listesinin yenileme süresi doldu' : '',
         sum.newDocs ? `${fmt(sum.newDocs)} yeni evrak` : '',
@@ -1076,7 +1090,7 @@
       els.startBtn.textContent = resumeLike ? 'Kalanları indir' : 'Tümünü indir';
       show(els.onlyNewBtn, canStart && newDocsCount > 0);
       els.onlyNewBtn.disabled = !canStart;
-      els.onlyNewBtn.textContent = `Yalnızca yenileri indir (${fmt(newDocsCount)}${state.newInfo && !state.newInfo.exact ? '+' : ''})`;
+      els.onlyNewBtn.textContent = `Yalnızca yenileri indir (${state.newInfo && (!state.newInfo.exact || state.newInfo.announced) ? 'yaklaşık ' : ''}${fmt(newDocsCount)})`;
       show(els.selectBtn, canStart);
 
       show(els.retryFailedBtn, failedCount > 0);
@@ -1143,8 +1157,8 @@
   }
 
   async function countSessionLog() {
-    const meta = await sessionLog.readMeta(chrome.storage.session).catch(() => null);
-    sessionLines = meta ? meta.total : 0;
+    const meta = await chrome.runtime.sendMessage({ type: MSG.LOG_READ, limit: 0 }).catch(() => null);
+    sessionLines = meta && meta.ok ? meta.total - meta.first : 0;
     show(els.logsSection, !agreementPending && (pageLines > 0 || sessionLines > 0));
   }
 
@@ -1249,11 +1263,12 @@
     window.close();
   });
   document.getElementById('backupNoticeBtn').addEventListener('click', openBackup);
-  chrome.storage.local.get(['katip_otomatik_yedek_v1', 'katip_otomatik_yedek_durumu']).then((got) => {
+  const showBackupNotice = () => chrome.storage.local.get(['katip_otomatik_yedek_v1', 'katip_otomatik_yedek_durumu']).then((got) => {
     const prefs = got && got.katip_otomatik_yedek_v1;
     const st = got && got.katip_otomatik_yedek_durumu;
     const failed = Boolean(prefs && prefs.on === true && st && st.error);
     document.getElementById('backupNotice').hidden = !failed;
+    document.getElementById('backupNotice').dataset.why = failed ? String(st.errorCode || '') : '';
     if (failed) {
       document.getElementById('backupNoticeText').textContent = st.errorCode === 'FOLDER_PERMISSION'
         ? 'Otomatik yedek alınamadı: yedek klasörünün izni yenilenmeli.'
@@ -1265,17 +1280,41 @@
     await ns.shell.openPage('settings', { query: '#gelismis' });
     window.close();
   });
-  chrome.storage.local.get(['katip_etkinlik_v1', 'katip_etkinlik_klasor_v1']).then((got) => {
+  const showActivityNotice = () => chrome.storage.local.get(['katip_etkinlik_v1', 'katip_etkinlik_klasor_v1']).then((got) => {
     const log = got && got.katip_etkinlik_v1;
     const folder = got && got.katip_etkinlik_klasor_v1;
     document.getElementById('activityNotice').hidden = !(log && log.on === true && folder && folder.on === true && folder.error);
   }).catch(() => {});
+  // Every folder whose permission is gone, in one line with one button; the lines above that tell the same
+  // of a single folder are left out then.
+  const { folderPlaces } = ns;
+  async function showFolderNotices() {
+    await Promise.all([showBackupNotice(), showActivityNotice()]);
+    const missing = agreementPending ? [] : folderPlaces.missingOf(await folderPlaces.list());
+    document.getElementById('foldersNotice').hidden = !missing.length;
+    if (!missing.length) return;
+    document.getElementById('foldersNoticeText').textContent = `Klasöre yazma izni yenilenmeli: ${missing.map((p) => p.name).join(', ')}.`;
+    const gone = new Set(missing.map((p) => p.key));
+    if (gone.has('yedek') && document.getElementById('backupNotice').dataset.why === 'FOLDER_PERMISSION') document.getElementById('backupNotice').hidden = true;
+    if (gone.has('etkinlik-kaydi')) document.getElementById('activityNotice').hidden = true;
+  }
+  document.getElementById('foldersNoticeBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('foldersNoticeBtn');
+    btn.disabled = true;
+    const res = await folderPlaces.renewAll().finally(() => { btn.disabled = false; });
+    // Not given: the page tells what can be done
+    if (res.missing.length && !res.given) openFolderPage(true);
+    settingsForm.refreshLocation();
+    await showFolderNotices();
+  });
+  showBackupNotice();
+  showActivityNotice();
   document.getElementById('aboutBtn').addEventListener('click', openAbout);
   document.getElementById('updateNoticeBtn').addEventListener('click', openAbout);
   const showNewer = (st) => {
     const newer = st && st.ok ? st.newer : null;
     document.getElementById('updateNotice').hidden = !newer;
-    if (newer) document.getElementById('updateNoticeText').textContent = `Kâtip ${newer.version} yayımlandı; yeni sürümün lisansı ve kurulumu Hakkında sayfasında.`;
+    if (newer) document.getElementById('updateNoticeText').textContent = `Kâtip ${newer.version} yayımlandı; yeni sürümün lisansı ve kurulumu Hakkında sayfasında.${newer.newId ? ' Bu sürümde kayıtlar kendiliğinden taşınmaz: güncellemeden önce yedek alınmalıdır.' : ''}`;
   };
   const updateUi = ns.bindUpdateControls({ button: document.getElementById('updateCheckBtn'), text: document.getElementById('updateText') }, showNewer);
 
@@ -1429,6 +1468,7 @@
       agreementPending = false;
       show(els.agreementCard, false);
       show(els.settingsBtn, true);
+      showFolderNotices().catch(() => {});
       // Once after installing or updating: what the page refresh setting means, both ways.
       ns.pageRefreshUi.showInfoOnce(popupNotice()).catch(() => {});
       settingsForm.refreshLocation();
@@ -1574,8 +1614,8 @@
   });
   watchClick(els.watchNowBtn, async () => {
     if (!(await beforeLongRun())) return;
-    await watchSend({ type: MSG.WATCH_CHECK_NOW }, 'Denetim başlatılamadı.');
-    watchNote('Denetim UYAP sekmesinde başladı; sonucu takip sayfasında ve işlem kaydında görülebilir.');
+    const resp = await watchSend({ type: MSG.WATCH_CHECK_NOW }, 'Denetim başlatılamadı.');
+    watchNote(resp.queued ? resp.queued.text : 'Denetim UYAP sekmesinde başladı; sonucu takip sayfasında ve işlem kaydında görülebilir.');
   });
   watchClick(els.watchNewBtn, async () => {
     if (!(await beforeLongRun())) return;
@@ -1598,7 +1638,7 @@
         setNotice(els.errorBanner, (resp && resp.error) || 'Dava takibe alınamadı.');
         return;
       }
-      watchNote('Dava takibe alındı; evrak listesi okunuyor.');
+      watchNote(resp.queued ? resp.queued.text : 'Dava takibe alındı; evrak listesi okunuyor.');
       await readWatch();
     } finally {
       els.watchCaseBtn.disabled = false;
@@ -1606,9 +1646,10 @@
   });
   els.multiBtn.addEventListener('click', () => openQueuePage(true));
   els.queuePageBtn.addEventListener('click', () => openQueuePage(false));
-  els.queueOpenBtn.addEventListener('click', () => openQueuePage(false));
-  els.queueSkipBtn.addEventListener('click', () => sendToTab(MSG.QUEUE_LEAVE_CASE, { how: 'skip' }));
-  els.queueDeferBtn.addEventListener('click', () => sendToTab(MSG.QUEUE_LEAVE_CASE, { how: 'defer' }));
+  ns.workUi.onDraw(() => {
+    els.stopBtn.textContent = myQueue() ? 'Kuyruğu durdur' : 'Durdur';
+    drawWorks();
+  });
 
   els.pauseBtn.addEventListener('click', () => sendToTab(MSG.PAUSE_BATCH));
   els.resumeBtn.addEventListener('click', async () => {
@@ -1619,7 +1660,17 @@
     if (!(await ensureLocationAccess())) return;
     sendToTab(MSG.RESUME_BATCH, { skipFailing: true });
   });
-  els.stopBtn.addEventListener('click', () => sendToTab(MSG.STOP_BATCH));
+  els.stopBtn.addEventListener('click', async () => {
+    const q = myQueue();
+    const p = (tabState && tabState.progress) || {};
+    const scanning = tabState && tabState.runStatus === RUN_STATUS.SCANNING;
+    const asked = { state: tabState && tabState.runStatus === RUN_STATUS.RUNNING ? 'running' : 'paused' };
+    const watching = Boolean(tabState && tabState.work && tabState.work.kept === 'watch');
+    const job = watching ? ns.workUi.jobOf('watch', 'list') || { kind: 'list', progress: {} } : q
+      ? { ...asked, kind: 'queue', progress: { done: q.finished, total: q.total } }
+      : { ...asked, kind: scanning ? 'scan' : 'download', progress: { done: (p.completed || 0) + (p.skipped || 0) + (p.failed || 0), total: p.total || 0 } };
+    if (await ns.workUi.confirmStop(job)) sendToTab(MSG.STOP_BATCH);
+  });
   els.retryFailedBtn.addEventListener('click', async () => {
     if (!(await ensureLocationAccess())) return;
     sendToTab(MSG.RETRY_FAILED);
@@ -1680,7 +1731,7 @@
     try {
       const resp = await sendToTab(MSG.CLEAR_CASE_HISTORY, { caseHash: historyShownFor });
       closeHistoryConfirm();
-      if (resp && resp.ok) setNotice(els.historyDone, `${no} davasının indirme geçmişi sıfırlandı. İndirilmiş dosyalar yerinde duruyor.`);
+      if (resp && resp.ok) ns.notify.result(els.historyDone, `${no} davasının indirme geçmişi sıfırlandı. İndirilmiş dosyalar yerinde duruyor.`, 'ok', { kept: 'Bir davanın indirme geçmişi sıfırlandı.' });
     } finally {
       els.historyYesBtn.disabled = false;
     }
@@ -1693,7 +1744,7 @@
   });
 
   // Download location (folder chosen on the "İndirme yeri" page)
-  const { FOLDER_KEYS, loadFolderRecord, folderPermission } = globalThis.UyapDownloader.folderStore;
+  const { FOLDER_KEYS, loadFolderRecord, heldFolderRecord, folderPermission } = globalThis.UyapDownloader.folderStore;
   const CONSENT_KEY = globalThis.UyapDownloader.STORAGE_KEYS.CHROME_FOLDER_CONSENT;
   /** Chrome's download folder was chosen knowingly on the "İndirme yeri" page. */
   async function chromeFolderConsented() {
@@ -1736,11 +1787,13 @@
       return false;
     }
     let permission = await folderPermission(rec.handle, false).catch(() => 'denied');
-    if (permission !== 'granted') {
+    const asked = permission !== 'granted';
+    if (asked) {
       permission = await folderPermission(rec.handle, true).catch(() => 'denied');
     }
     if (permission === 'granted') {
-      await chrome.runtime.sendMessage({ type: MSG.ENSURE_WRITER }).catch(() => null);
+      // The answer may have opened the other folders too
+      await chrome.runtime.sendMessage({ type: asked ? MSG.FOLDERS_RENEWED : MSG.ENSURE_WRITER }).catch(() => null);
       settingsForm.refreshLocation();
       return true;
     }
@@ -1783,7 +1836,7 @@
       // The folder's permission is asked here (a click is needed for it).
       const ids = [];
       for (const key of new Set(orphanHeld.map((m) => m.key))) {
-        const rec = await loadFolderRecord(key).catch(() => null);
+        const rec = await heldFolderRecord(key).catch(() => null);
         if (!rec || !rec.handle) continue;
         const permission = await folderPermission(rec.handle, true).catch(() => 'denied');
         if (permission === 'granted') ids.push(...orphanHeld.filter((m) => m.key === key).map((m) => m.id));
@@ -1821,6 +1874,10 @@
   els.openAgreementBtn.addEventListener('click', openAgreementPage);
 
   chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (msg && msg.type === MSG.FOLDERS_CHANGED) {
+      showFolderNotices().catch(() => {});
+      settingsForm.refreshLocation();
+    }
     if (msg && msg.type === MSG.STATE_PUSH && msg.state) {
       if (!sender.tab || sender.tab.id === activeTabId) {
         renderState(msg.state);

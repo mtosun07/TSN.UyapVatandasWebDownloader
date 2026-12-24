@@ -666,7 +666,15 @@ footer{margin:0 24px 24px;color:var(--muted);font-size:12px}
   var heads=Array.prototype.slice.call(document.querySelectorAll('th[data-key]'));
   var sortKey='order',sortDir=1;
   function fold(s){return String(s||'').toLocaleLowerCase('tr');}
+  // The kinds offered are those of the esas chosen; one it does not have goes back to “Tümü”.
+  function kinds(){
+    var es=esas.value,has=Object.create(null);
+    rows.forEach(function(r){if(!es||r.dataset.esas===es)has[r.dataset.type]=1;});
+    Array.prototype.forEach.call(type.options,function(o){o.disabled=o.hidden=Boolean(o.value)&&!has[o.value];});
+    if(type.value&&!has[type.value])type.value='';
+  }
   function apply(){
+    kinds();
     var t=fold(q.value).trim(),ty=type.value,es=esas.value,f=from.value,tt=to.value,n=0;
     rows.forEach(function(r){
       var d=r.dataset,ok=true;
@@ -852,8 +860,8 @@ ${renderCaseDetailsSection(model.details)}
 ${renderPartiesSection(model.parties)}
 <form class="filters" onsubmit="return false" role="search" aria-label="Süzgeç">
 <label>Ara<input type="search" id="q" placeholder="Evrak adı, tür, no, dosya…"></label>
-<label>Tür<select id="type"><option value="">Tümü</option>${optionList(rows.map((r) => r.type))}</select></label>
 <label>Esas<select id="esas"><option value="">Tümü</option>${optionList(rows.map((r) => r.esas))}</select></label>
+<label>Tür<select id="type"><option value="">Tümü</option>${optionList(rows.map((r) => r.type))}</select></label>
 <label>Başlangıç tarihi<input type="date" id="from"></label>
 <label>Bitiş tarihi<input type="date" id="to"></label>
 <label class="check"><input type="checkbox" id="mainOnly">Yalnızca ana evraklar</label>

@@ -130,9 +130,8 @@
         Dosya Sorgulama’da seçilen her yargı türü için bütün mahkemeler, Danıştay Dosya Sorgulama’da davası bulunan
         her daire sorgulanır (Anayasa Mahkemesi başvuruları kapsam dışıdır). Portal açık ve kapalı davaları birlikte
         listeler; kapalı görünen davalara da evrak eklenebileceği için hiçbir dava kapalı göründüğü için takipten
-        çıkmaz. Liste satırları (dava adları) yalnızca Chrome kapanana kadar tutulur; kalıcı olarak yalnızca geri
-        çözülemeyen özetler, sayılar ve son alınış zamanı saklanır. Chrome yeniden açıldıktan sonra listeyi görmek
-        için liste yeniden alınmalıdır.
+        çıkmaz. Son alınan liste bu bilgisayarda şifreli saklanır ve sayfa açıldığında gösterilir; liste yenilenince
+        yerini yenisi alır. Saklanan liste, tablonun altından silinebilir.
       </p>
       <p id="listSummary" class="summary-line"></p>
       <p id="listNote" class="notice" data-tone="info" role="status" hidden></p>
@@ -180,16 +179,14 @@
         <h3 id="listRowsTitle" class="sub-title">Listedeki davalar</h3>
         <div class="filters">
           <label class="filter">
-            <span class="field-label">Durum</span>
-            <select id="listStatusSel" class="control">
-              <option value="all">Tümü</option>
-              <option value="open">Açık</option>
-              <option value="closed">Kapalı</option>
+            <span class="field-label">Yargı türü</span>
+            <select id="listKindSel" class="control">
+              <option value="">Tümü</option>
             </select>
           </label>
           <label class="filter">
-            <span class="field-label">Yargı türü</span>
-            <select id="listKindSel" class="control">
+            <span class="field-label">Durum</span>
+            <select id="listStatusSel" class="control">
               <option value="">Tümü</option>
             </select>
           </label>
@@ -229,6 +226,23 @@
           onay sorusu burada gösterilir ve onaylarsanız Kâtip soruyu sizin adınıza “Onayla” ile yanıtlar. Danıştay dava dosyaları
           gizlenemez. Portal üzerinden gizlenmiş dava dosyaları ve gizliliğin kaldırılması (gizleme de yapılabilir):
           <button id="hiddenPageBtn" class="link" type="button">Dosya gizliliği</button>.
+        </p>
+        <fieldset id="listFormats" class="types">
+          <legend class="field-label">Listeyi dosyaya kaydet</legend>
+          <div class="types-list">
+            <label class="check"><input type="checkbox" value="xlsx"><span>E-tablo (.xlsx)</span></label>
+            <label class="check"><input type="checkbox" value="csv"><span>CSV</span></label>
+            <label class="check"><input type="checkbox" value="txt"><span>Metin (.txt)</span></label>
+          </div>
+          <p class="text muted small">Tabloda gösterilen davalar, gösterildiği sırayla kaydedilir. <span id="listWhere"></span></p>
+          <div class="button-row">
+            <button id="listSaveBtn" class="btn btn-secondary" type="button" disabled>Gösterilenleri kaydet</button>
+          </div>
+          <p id="listSaved" class="notice" data-tone="info" role="status" hidden></p>
+        </fieldset>
+        <p class="text muted small">
+          Liste, yeniden alınana ya da silinene kadar bu bilgisayarda şifreli saklanır.
+          <button id="listForgetBtn" class="link" type="button">Saklanan listeyi sil</button>
         </p>
       </section>
     </section>
@@ -300,10 +314,20 @@
   <script src="../content/watch-notice.js"></script>
   <script src="../ui/hide-confirm.js"></script>
   <script src="../shared/signature.js"></script>
-  <script src="../shared/session-log.js"></script>
+  <script src="../shared/naming.js"></script>
+  <script src="../shared/zip-writer.js"></script>
+  <script src="../shared/xlsx-writer.js"></script>
+  <script src="../shared/hearings.js"></script>
+  <script src="../shared/case-list-files.js"></script>
   <script src="../shared/case-watch.js"></script>
   <script src="../shared/notes.js"></script>
   <script src="../ui/shell.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/work-order.js"></script>
+  <script src="../ui/notify.js"></script>
+  <script src="../ui/save-files.js"></script>
+  <script src="../ui/work-ui.js"></script>
+  <script src="../ui/table-tools.js"></script>
   <script src="../ui/notes-ui.js"></script>
   <script src="watch.js"></script>
 </body>

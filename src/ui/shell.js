@@ -27,6 +27,7 @@
   /* The pages of the menu, in the order shown; `group` opens a heading, `foot` goes to the bottom. */
   const PAGES = Object.freeze({
     case: Object.freeze({ path: 'src/select/select.html', label: 'Açık dava', icon: 'dosya' }),
+    jobs: Object.freeze({ path: 'src/jobs/jobs.html', label: 'İşler', icon: 'isler' }),
     queue: Object.freeze({ path: 'src/queue/queue.html', label: 'Birden çok dava', icon: 'kuyruk', group: 'İndirme' }),
     cases: Object.freeze({ path: 'src/cases/cases.html', label: 'İndirilen davalar', icon: 'arsiv', group: 'İndirme' }),
     watch: Object.freeze({ path: 'src/watch/watch.html', label: 'Dava takibi', icon: 'takip', group: 'Takip' }),
@@ -53,6 +54,7 @@
     ayar: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
     bilgi: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
     kuyruk: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+    isler: '<path d="M4 6h16M4 12h8M4 18h8"/><path d="m16 11 5 3.5-5 3.5z"/>',
     sec: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>',
     ok: '<path d="m9 6 6 6-6 6"/>',
     menu: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
@@ -253,7 +255,9 @@
     parts.push('</nav><span class="side-spacer"></span><nav class="side-nav" aria-label="Kâtip">');
     for (const [key, def] of Object.entries(PAGES)) if (def.foot) parts.push(link(key, def));
     parts.push('</nav>');
-    parts.push('<p class="side-portal" id="katipPortalState" role="status" data-state="unknown"><span class="dot" aria-hidden="true"></span><span class="side-portal-text">UYAP durumu okunuyor</span></p>');
+    // The works in the UYAP tabs (ui/work-ui.js) and the portal's state stay in view under a long menu
+    parts.push('<div class="side-foot"><button id="katipWorkStrip" class="work-strip" type="button" aria-expanded="false" hidden></button>');
+    parts.push('<p class="side-portal" id="katipPortalState" role="status" data-state="unknown"><span class="dot" aria-hidden="true"></span><span class="side-portal-text">UYAP durumu okunuyor</span></p></div>');
     return parts.join('');
   }
 
@@ -336,8 +340,9 @@
   /*
    * The activity log: a page of Kâtip that loads this file tells the background that it was opened
    * and what was clicked or chosen on it — the element's id and its fixed label, the value of a choice
-   * when it is a code; never what was typed (a text field only "changed"). The background writes it
-   * only when the log is on.
+   * when it is a code; never what was typed (a text field only "changed"), nor what was chosen in a part
+   * marked data-personal (filters whose choices are of the cases). The background writes it only when the
+   * log is on.
    */
   const ACTIVITY_EVENT = 'ACTIVITY_EVENT';
   const CLICKABLE = 'button, a[href], [role="tab"], [role="button"], summary';
@@ -394,10 +399,10 @@
       if (!el || !el.tagName) return;
       const a = activityTarget(el);
       if (el.type === 'checkbox') a.secili = el.checked;
-      else if (el.type === 'radio' || el.tagName === 'SELECT') {
+      else if ((el.type === 'radio' || el.tagName === 'SELECT') && !el.closest('[data-personal]')) {
         if (/^[\w.-]{0,30}$/.test(String(el.value || ''))) a.deger = el.value;
       } else {
-        // Typed text (notes, passwords, search, names) is never written: only that the field changed
+        // Typed text (notes, passwords, search, names) and a mahkeme or role chosen are never written: only that the field changed
         a.alan = 'degisti';
       }
       send({ o: 'secim', m: 'Seçim ya da alan değiştirildi', a });

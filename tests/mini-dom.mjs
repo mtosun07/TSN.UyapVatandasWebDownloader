@@ -179,6 +179,15 @@ class MiniElement {
     return null;
   }
 
+  // data-… attributes by their names in a script (data-sort → dataset.sort)
+  get dataset() {
+    const nameOf = (k) => `data-${String(k).replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
+    return new Proxy({}, {
+      get: (_, k) => (typeof k === 'string' ? this.getAttribute(nameOf(k)) ?? undefined : undefined),
+      set: (_, k, v) => { this.setAttribute(nameOf(k), v); return true; },
+      deleteProperty: (_, k) => { this.removeAttribute(nameOf(k)); return true; }
+    });
+  }
   get options() { return this.querySelectorAll('option'); }
   get checked() { return this._checked ?? this.hasAttribute('checked'); }
   set checked(v) { this._checked = v; }

@@ -119,6 +119,11 @@
       return b;
     };
     const css = (slot) => slot;
+    /** about: how many come down may differ (a page read only in part, attachments counted as announced). */
+    const onlyNewLabel = (b, n, about) => {
+      b.textContent = `Yalnızca yenileri indir${n ? about ? ` (yaklaşık ${fmt(n)})` : ` (+${fmt(n)})` : ''}`;
+      b.title = n && about ? 'Sayı, okunan sayfaya ve portalın bildirdiği ek sayılarına göredir; inen evrak sayısı farklı olabilir.' : '';
+    };
     const build = {};
     const views = new Set();
     // The views of rows the portal took away (a page of the list or of the tree left behind) are let go
@@ -214,7 +219,7 @@
         const busy = Boolean(c && c.busy);
         for (const b of Object.values(buttons)) b.disabled = !on || busy;
         buttons.onlyNew.hidden = !(c && c.newCount > 0);
-        if (c && c.newCount > 0) buttons.onlyNew.textContent = `Yalnızca yenileri indir (+${fmt(c.newCount)})`;
+        if (c && c.newCount > 0) onlyNewLabel(buttons.onlyNew, c.newCount, c.newAbout);
         buttons.watch.hidden = Boolean(c && c.watched);
         buttons.index.hidden = !(c && c.canIndex);
         state.replaceChildren();
@@ -379,7 +384,8 @@
         if (c && c.reminders > 0) states.appendChild(badge(doc, `${fmt(c.reminders)} hatırlatıcı`));
         const downloaded = Boolean(c && c.downloadedAt);
         items.onlyNew.hidden = !downloaded;
-        items.onlyNew.textContent = c && c.newCount > 0 ? `Yalnızca yenileri indir (+${fmt(c.newCount)})` : 'Yalnızca yenileri indir';
+        // (A check of the watch counts the attachments as the portal announces them.)
+        onlyNewLabel(items.onlyNew, c && c.newCount > 0 ? c.newCount : 0, true);
         items.watch.hidden = Boolean(c && c.watched);
         items.unwatch.hidden = !(c && c.watched);
         items.index.hidden = !downloaded;

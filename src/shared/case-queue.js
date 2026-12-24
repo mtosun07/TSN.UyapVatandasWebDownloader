@@ -48,7 +48,11 @@
     FOLDER: 'FOLDER',
     STREAK: 'STREAK',
     TAB: 'TAB_CLOSED',
+    // The UYAP tab went to another site (the login of e-Devlet among them)
+    LEFT: 'TAB_LEFT',
     RELOAD: 'RELOAD_FAILED',
+    // Chrome asks whether the portal may download several files
+    CHROME: 'MULTI_DOWNLOAD',
     RUN: 'RUN'
   });
 
@@ -168,6 +172,12 @@
     return q;
   }
 
+  /** Cases were taken out of a paused queue and none is left: there is nothing to be gone on with either. */
+  function closeEmpty(q) {
+    if (q.state === QUEUE_STATE.PAUSED && !q.phase && !nextCase(q)) Object.assign(q, { state: QUEUE_STATE.DONE, pauseReason: '', pauseText: '' });
+    return q;
+  }
+
   function releaseCurrent(q) {
     q.current = '';
     q.phase = '';
@@ -177,15 +187,21 @@
   /**
    * The record after an action, or null when the action does not apply (the caller reports it).
    *   start      { id, tabId, cases, queries, settings, writeTarget } — only when no queue is active
+   *   add        { cases, queries, onlyNew } more cases for a queue under way or paused: put at its end; one
+   *                                        already waiting stays where it is, a finished one goes in again
    *   begin      { h }                     the case is being opened and downloaded
    *   end        { h, outcome, counts, error, partial, merge }  outcome: a CASE_STATUS; merge: the
    *                                        case merge page was opened and the queue waits for it
    *   mergeOpened{ h, tabId } / mergeEnded { h, ok, error }
    *   skip       { h } / defer { h }       a case that is not under way
+   *   drop       { hs }                    cases taken out before they are hidden on the portal, the one under
+   *                                        way too (when it is not in the memory of its page)
+   *   hidden     { h }                     the case was hidden on the portal: it is not looked for any more
    *   pause      { reason, text } / resume { tabId } / stop
    *   retry      { hs }                    finished or given up cases go into the queue again
    *   retab      { from, to }              Chrome replaced a tab (discarded it): its new id
    *   tabClosed  { tabId }
+   *   tabLeft    { tabId }                 the queue's tab is no longer on the portal
    *   clear                                (gives undefined: the record is removed)
    */
   function applyAction(queue, action, now) {
@@ -203,6 +219,24 @@
     const c = a.h ? findCase(q, a.h) : null;
 
     switch (a.type) {
+      case 'add': {
+        if (!isActive(q)) return null;
+        const made = createQueue({ ...a, now });
+        const base = q.queries.length;
+        let n = 0;
+        for (const x of made.cases) {
+          const old = findCase(q, x.h);
+          if (old && !isFinal(old.status)) continue;
+          // What the queue was started for (every document, or the new ones) stays with its own cases
+          moveToEnd(q, { ...x, q: base + x.q, ...(a.onlyNew === true !== q.onlyNew ? { onlyNew: a.onlyNew === true } : {}) });
+          if (old) q.cases = q.cases.filter((c1) => c1 !== old);
+          n += 1;
+        }
+        if (!n) return null;
+        q.queries = [...q.queries, ...made.queries];
+        return q;
+      }
+
       case 'begin':
         if (!c || isFinal(c.status) || q.state !== QUEUE_STATE.RUNNING) return null;
         c.status = CASE_STATUS.RUNNING;
@@ -252,7 +286,7 @@
         } else if ([CASE_STATUS.DONE, CASE_STATUS.PARTIAL, CASE_STATUS.EMPTY, CASE_STATUS.HIDDEN].includes(a.outcome)) {
           q.streak = 0;
         }
-        return settle(q);
+        return settle(a.outcome === CASE_STATUS.SKIPPED ? closeEmpty(q) : q);
       }
 
       case 'mergeOpened':
@@ -265,6 +299,7 @@
         if (!c) return null;
         c.merge = { ok: Boolean(a.ok), error: a.ok ? '' : String(a.error || 'Birleşik PDF oluşturulamadı.').slice(0, 600) };
         if (q.phase === 'merge' && q.current === c.h) releaseCurrent(q);
+        // (A paused queue stays so: its page waits, paused, for this merge.)
         return settle(q);
 
       // A new order of the cases (the whole list, each case once); where the case under way and
@@ -283,6 +318,26 @@
         if (a.type === 'skip') c.status = CASE_STATUS.SKIPPED;
         else moveToEnd(q, c);
         return settle(q);
+
+      case 'drop':
+      case 'hidden': {
+        const hs = a.type === 'drop' && Array.isArray(a.hs) ? a.hs : [a.h];
+        let n = 0;
+        for (const x of q.cases.filter((x1) => hs.includes(x1.h))) {
+          // A case that was downloaded stays so; one left out before is told as hidden
+          if (isFinal(x.status) && !(a.type === 'hidden' && x.status === CASE_STATUS.SKIPPED && !x.hiddenByUser)) continue;
+          if (!isFinal(x.status)) {
+            if (x.status === CASE_STATUS.RUNNING) x.partial = true;
+            if (q.current === x.h) releaseCurrent(q);
+          }
+          x.status = CASE_STATUS.SKIPPED;
+          x.error = '';
+          if (a.type === 'hidden') x.hiddenByUser = true;
+          n += 1;
+        }
+        if (!n) return null;
+        return settle(closeEmpty(q));
+      }
 
       case 'pause':
         if (q.state !== QUEUE_STATE.RUNNING && q.state !== QUEUE_STATE.PAUSED) return null;
@@ -324,6 +379,7 @@
           x.tries = 0;
           x.retried = 0;
           x.merge = null;
+          x.hiddenByUser = false;
           n += 1;
         }
         if (!n) return null;
@@ -340,6 +396,11 @@
         if (q.mergeTabId === a.from) { q.mergeTabId = a.to; changed = true; }
         return changed ? q : null;
       }
+
+      case 'tabLeft':
+        if (!Number.isInteger(a.tabId) || q.tabId !== a.tabId || q.state !== QUEUE_STATE.RUNNING) return null;
+        pauseWith(q, PAUSE.LEFT, 'UYAP sekmesi portaldan ayrıldığı için kuyruk duraklatıldı.');
+        return q;
 
       case 'tabClosed': {
         let changed = false;

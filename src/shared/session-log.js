@@ -1,117 +1,259 @@
 /**
- * The log of every download since the browser was opened: all cases of a queue and every
- * UYAP tab, one after another. A UYAP page keeps its own log only until it is reloaded, and a queue
- * reloads it before every case; the lines are therefore handed to the background, which keeps them
- * in the browser's session memory (chrome.storage.session: never written to disk, gone when the
- * browser is closed). The log page shows them and saves them as a text file.
+ * The log of the works: all cases of a queue and every UYAP tab, one after another. A UYAP page keeps
+ * its own log only until it is reloaded, and a queue reloads it before every case; the lines are
+ * therefore handed to the background, which keeps them in the extension's own database, sealed with
+ * the device key (shared/secure-store.js): for KEEP_DAYS days, MAX_BYTES at most, the oldest lines
+ * going first. The log page asks the background for them and saves them as a text file.
  *
- * Lines are kept in chunks of a fixed size, so that adding one does not write the whole log again:
- * chunk n holds the lines n * CHUNK … (n + 1) * CHUNK - 1, counted from the first line ever. The
- * background is the only writer.
+ * Every line has a number, counted from the first line ever. Lines are kept in chunks, one record each
+ * (PREFIX + the number of its first line): adding a line writes only the last chunk again. A chunk
+ * holds lines told within an hour of its first, so that none outlives the kept days by more than that. Beside the
+ * sealed lines a chunk tells how many they are, their size and the time of the last; META holds the
+ * numbers. Both are written in one step. The background is the only writer.
  */
 (function initKatipSessionLog(root) {
   'use strict';
 
   const ns = (root.UyapDownloader = root.UyapDownloader || {});
 
+  // chrome.storage.session: the number of lines so far, for the open pages to notice new ones
   const LOG_KEY = 'katip_islem_kaydi';
-  const CHUNK = 250;
-  const MAX_CHUNKS = 120;
+  // The records in the store of personal records (shared/folder-store.js); not in a backup
+  const PREFIX = 'isl:';
+  const META = 'islem-kaydi';
+  const CHUNK = 100;
   const MAX_TEXT = 4000;
-  // The session memory (10 MB in Chrome) also holds the queue and what a reloaded page goes on with:
-  // the log gives up its oldest lines long before they could run out of room.
-  const MAX_BYTES = 5 * 1024 * 1024;
+  const KEEP_DAYS = 30;
+  const MAX_BYTES = 20 * 1024 * 1024;
+  const HOUR = 3600000;
+  const DAY = 24 * HOUR;
+  // Chunks opened at a time while the log is read
+  const AT_ONCE = 40;
 
-  const chunkKey = (n) => `${LOG_KEY}_${n}`;
+  const chunkKey = (first) => `${PREFIX}${String(first).padStart(12, '0')}`;
+  const firstOf = (key) => Number(String(key).slice(PREFIX.length));
+  const whole = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
+  /** What a sealed value takes in the database (its texts; the names beside them are a few bytes). */
+  const sizeOf = (sealed) => String(sealed.iv || '').length + String(sealed.ct || '').length;
 
+  /** { first, total, tail, bytes, oldest, roomAt } — tail: the last chunk's first line, -1 when none. */
   function cleanMeta(raw) {
     const m = raw && typeof raw === 'object' ? raw : {};
-    const total = Number.isInteger(m.total) && m.total > 0 ? m.total : 0;
-    const first = Number.isInteger(m.first) && m.first > 0 ? Math.min(m.first, Math.floor(total / CHUNK)) : 0;
-    return { first, total };
+    const total = whole(m.total);
+    const tail = Number.isInteger(m.tail) && m.tail >= 0 && m.tail < total ? m.tail : -1;
+    return { first: tail < 0 ? total : Math.min(whole(m.first), tail), total, tail, bytes: tail < 0 ? 0 : whole(m.bytes), oldest: Number(m.oldest) || 0, roomAt: Number(m.roomAt) || 0 };
   }
 
+  // The identity UYAP gives a document in this session is never kept: were it ever in a message, it goes.
+  const DOCUMENT_ID = /(evrak_?id\s*["']?\s*[=:]\s*["']?)[^\s"'&;,)]+/gi;
+
   /** { ts, level, text, c, tab } — c: the title of the case the line belongs to, '' between cases */
-  function cleanEntry(e) {
+  function cleanEntry(e, now) {
     return {
-      ts: Number(e && e.ts) || 0,
+      ts: Number(e && e.ts) || now,
       level: String((e && e.level) || ''),
-      text: String((e && e.text) || '').slice(0, MAX_TEXT),
+      text: String((e && e.text) || '').slice(0, MAX_TEXT).replace(DOCUMENT_ID, '$1…'),
       c: String((e && e.c) || '').slice(0, 300),
       tab: e && Number.isInteger(e.tab) ? e.tab : null
     };
   }
 
-  async function readMeta(area) {
-    const got = await area.get(LOG_KEY);
-    return cleanMeta(got && got[LOG_KEY]);
-  }
-
-  /** Adds lines at the end; the oldest chunks go when there are too many or the memory is full. */
-  async function append(area, entries) {
-    const list = (Array.isArray(entries) ? entries : []).map(cleanEntry).filter((e) => e.text);
-    if (!list.length) return readMeta(area);
-    const meta = await readMeta(area);
-    let n = Math.floor(meta.total / CHUNK);
-    const got = await area.get(chunkKey(n));
-    let chunk = Array.isArray(got && got[chunkKey(n)]) ? got[chunkKey(n)].slice(0, meta.total % CHUNK) : [];
-    const change = {};
-    for (const e of list) {
-      if (chunk.length >= CHUNK) {
-        n += 1;
-        chunk = [];
-      }
-      chunk.push(e);
-      change[chunkKey(n)] = chunk;
-    }
-    const next = { first: meta.first, total: meta.total + list.length };
-    const drop = async (to) => {
-      const keys = [];
-      for (let i = next.first; i < to; i += 1) keys.push(chunkKey(i));
-      next.first = to;
-      if (keys.length) await area.remove(keys);
-    };
-    if (n - next.first + 1 > MAX_CHUNKS) await drop(n - MAX_CHUNKS + 1);
-    for (;;) {
-      try {
-        await area.set({ ...change, [LOG_KEY]: next });
-        while (next.first < Math.floor(meta.total / CHUNK) && typeof area.getBytesInUse === 'function'
-          && await area.getBytesInUse(null) > MAX_BYTES) {
-          await drop(next.first + 1);
-          await area.set({ [LOG_KEY]: next });
-        }
-        return next;
-      } catch (err) {
-        // The session memory is full: the oldest lines make room.
-        if (next.first >= Math.floor(meta.total / CHUNK)) throw err;
-        await drop(Math.min(Math.floor(meta.total / CHUNK), next.first + 5));
-      }
-    }
-  }
-
   /**
-   * Lines from number `from` on (0: the first line ever).
-   * @returns {{ lines: object[], from: number, total: number, dropped: number }} from: the number of
-   *   the first line given; dropped: lines that had to go for room
+   * The log over a store and a seal.
+   * @param {{ get(key), keys(prefix), between(from, to), apply(puts, dels) }} store values by key;
+   *   between: [{ key, value }] of the keys from–to, in order; apply: all of it or nothing
+   * @param {{ seal(value), open(sealed) }} secure
    */
-  async function read(area, from = 0) {
-    const meta = await readMeta(area);
-    const start = Math.max(meta.first * CHUNK, Number.isInteger(from) && from > 0 ? from : 0);
-    const dropped = meta.first * CHUNK;
-    if (start >= meta.total) return { lines: [], from: meta.total, total: meta.total, dropped };
-    const keys = [];
-    for (let i = Math.floor(start / CHUNK); i * CHUNK < meta.total; i += 1) keys.push(chunkKey(i));
-    const got = await area.get(keys);
-    const lines = [];
-    keys.forEach((k) => {
-      const i = Number(k.slice(LOG_KEY.length + 1));
-      const chunk = Array.isArray(got[k]) ? got[k] : [];
-      chunk.forEach((e, j) => {
-        const no = i * CHUNK + j;
-        if (no >= start && no < meta.total) lines.push(e);
-      });
-    });
-    return { lines, from: start, total: meta.total, dropped };
+  function createLog({ store, secure, now = Date.now, chunk = CHUNK, maxBytes = MAX_BYTES, keepMs = KEEP_DAYS * DAY }) {
+    // How many lines each case has, by chunk: what is full does not change
+    const counted = new Map();
+
+    const readMeta = async () => cleanMeta(await store.get(META));
+
+    /** The lines of a chunk; null when this profile's key cannot open it (passed over, never written over). */
+    async function linesOf(value) {
+      if (!value || !value.e) return null;
+      try {
+        const lines = await secure.open(value.e);
+        return Array.isArray(lines) ? lines : null;
+      } catch (err) {
+        if (err && err.code === 'UNREADABLE') return null;
+        throw err;
+      }
+    }
+
+    /**
+     * What is too old or too much goes, the oldest first; meta is changed, the keys to remove are given.
+     * The last chunk goes only for its age.
+     */
+    async function trim(meta, fresh = new Map()) {
+      const dels = [];
+      const cutoff = now() - keepMs;
+      while (meta.tail >= 0 && (meta.oldest < cutoff || meta.bytes > maxBytes)) {
+        const last = meta.first === meta.tail;
+        if (last && meta.oldest >= cutoff) break;
+        const c = fresh.get(chunkKey(meta.first)) || await store.get(chunkKey(meta.first));
+        if (meta.oldest >= cutoff) meta.roomAt = Math.max(meta.roomAt, meta.oldest);
+        dels.push(chunkKey(meta.first));
+        counted.delete(meta.first);
+        if (last) {
+          Object.assign(meta, { first: meta.total, tail: -1, bytes: 0, oldest: 0 });
+          break;
+        }
+        const next = c && c.n > 0 ? meta.first + c.n : (await store.keys(PREFIX)).map(firstOf).find((x) => x > meta.first);
+        meta.bytes = Math.max(0, meta.bytes - ((c && c.b) || 0));
+        meta.first = Math.min(next === undefined ? meta.tail : next, meta.tail);
+        const oldest = fresh.get(chunkKey(meta.first)) || await store.get(chunkKey(meta.first));
+        meta.oldest = (oldest && Number(oldest.t)) || 0;
+      }
+      return dels;
+    }
+
+    /** Adds lines at the end; what is too old or too much goes in the same step. */
+    async function append(entries) {
+      const at = now();
+      const list = (Array.isArray(entries) ? entries : []).map((e) => cleanEntry(e, at)).filter((e) => e.text);
+      const meta = await readMeta();
+      if (!list.length) return meta;
+      let cur = null;
+      if (meta.tail >= 0) {
+        const kept = await store.get(chunkKey(meta.tail));
+        const lines = await linesOf(kept);
+        if (lines) cur = { first: meta.tail, lines: lines.slice(), b: kept.b || 0 };
+      }
+      const touched = new Map();
+      for (const e of list) {
+        if (!cur || cur.lines.length >= chunk || Math.abs(e.ts - cur.lines[0].ts) > HOUR) cur = { first: meta.total, lines: [], b: 0 };
+        cur.lines.push(e);
+        meta.total += 1;
+        touched.set(cur.first, cur);
+      }
+      const fresh = new Map();
+      for (const c of touched.values()) {
+        const sealed = await secure.seal(c.lines);
+        const value = { n: c.lines.length, t: Math.max(...c.lines.map((e) => e.ts)), b: sizeOf(sealed), e: sealed };
+        meta.bytes += value.b - c.b;
+        if (meta.tail < 0) meta.first = c.first;
+        if (c.first === meta.first) meta.oldest = value.t;
+        meta.tail = c.first;
+        fresh.set(chunkKey(c.first), value);
+        counted.delete(c.first);
+      }
+      const dels = await trim(meta, fresh);
+      for (const key of dels) fresh.delete(key);
+      await store.apply([...[...fresh].map(([key, value]) => ({ key, value })), { key: META, value: meta }], dels);
+      return meta;
+    }
+
+    /** What has grown too old goes (also when no line is added). */
+    async function expire() {
+      const meta = await readMeta();
+      const dels = await trim(meta);
+      if (dels.length) await store.apply([{ key: META, value: meta }], dels);
+      return meta;
+    }
+
+    /** The chunks of the given first lines, opened, in their order: [{ first, t, lines }]. */
+    async function openChunks(firsts) {
+      if (!firsts.length) return [];
+      const want = new Set(firsts);
+      const got = (await store.between(chunkKey(firsts[0]), chunkKey(firsts[firsts.length - 1]))).filter((x) => want.has(firstOf(x.key)));
+      return Promise.all(got.map(async ({ key, value }) => ({ first: firstOf(key), t: Number(value && value.t) || 0, lines: (await linesOf(value)) || [] })));
+    }
+
+    const firstsOf = async () => (await store.keys(PREFIX)).map(firstOf).sort((a, b) => a - b);
+    const numbered = (c) => c.lines.map((e, i) => ({ ...e, no: c.first + i }));
+    const facts = (meta) => ({ total: meta.total, first: meta.first, roomAt: meta.roomAt > now() - keepMs ? meta.roomAt : 0 });
+
+    /**
+     * Lines from number `from` on (0: the oldest kept), `limit` at most, of the case `c` when given.
+     * @returns {{ lines: object[], from: number, next: number, total: number, first: number, roomAt: number }}
+     *   a line has its number (no); next: where the next reading goes on; first: the oldest line kept;
+     *   roomAt: time of the last line that had to go for room within the kept days, else 0
+     */
+    async function read(from = 0, { limit = Infinity, c = '' } = {}) {
+      const meta = await readMeta();
+      const start = Math.max(meta.first, whole(from));
+      if (start >= meta.total) return { lines: [], from: meta.total, next: meta.total, ...facts(meta) };
+      const all = await firstsOf();
+      let i = 0;
+      while (i + 1 < all.length && all[i + 1] <= start) i += 1;
+      const lines = [];
+      for (; i < all.length && lines.length < limit; i += AT_ONCE) {
+        for (const part of await openChunks(all.slice(i, i + AT_ONCE))) {
+          for (const e of numbered(part)) if (e.no >= start && e.no < meta.total && (!c || e.c === c)) lines.push(e);
+        }
+      }
+      const more = lines.length > limit;
+      if (more) lines.length = limit;
+      return { lines, from: start, next: more || (lines.length === limit && i < all.length) ? lines[lines.length - 1].no + 1 : meta.total, ...facts(meta) };
+    }
+
+    /**
+     * The last `limit` lines before number `before` (of the case `c` when given), oldest first.
+     * @returns {{ lines: object[], more: boolean, total: number, first: number, roomAt: number }} more:
+     *   there are older ones
+     */
+    async function readBack({ before = Infinity, limit = 1000, c = '' } = {}) {
+      const meta = await readMeta();
+      const all = (await firstsOf()).filter((x) => x < before);
+      let lines = [];
+      let end = all.length;
+      while (end > 0 && lines.length <= limit) {
+        const part = [];
+        for (const x of await openChunks(all.slice(Math.max(0, end - AT_ONCE), end))) {
+          for (const e of numbered(x)) if (e.no < before && e.no < meta.total && (!c || e.c === c)) part.push(e);
+        }
+        lines = part.concat(lines);
+        end = Math.max(0, end - AT_ONCE);
+      }
+      const more = lines.length > limit;
+      return { lines: more ? lines.slice(lines.length - limit) : lines, more, ...facts(meta) };
+    }
+
+    /** The cases in the log with the number of their lines, in the order they first appear; total: every line. */
+    async function cases() {
+      const all = await firstsOf();
+      const meta = await readMeta();
+      for (const x of [...counted.keys()]) if (x < meta.first) counted.delete(x);
+      const missing = all.filter((x) => !counted.has(x));
+      for (let i = 0; i < missing.length; i += AT_ONCE) {
+        for (const part of await openChunks(missing.slice(i, i + AT_ONCE))) {
+          const by = new Map();
+          for (const e of part.lines) by.set(e.c, (by.get(e.c) || 0) + 1);
+          counted.set(part.first, by);
+        }
+      }
+      const out = new Map();
+      let total = 0;
+      for (const x of all) {
+        for (const [c, n] of counted.get(x) || []) {
+          total += n;
+          if (c) out.set(c, (out.get(c) || 0) + n);
+        }
+      }
+      // The last chunk still grows
+      counted.delete(meta.tail);
+      return { cases: [...out].map(([c, n]) => ({ c, n })), total };
+    }
+
+    /** The number of the first line of a case told at `since` or later; -1 when there is none. */
+    async function firstSince(c, since) {
+      const all = await firstsOf();
+      let found = -1;
+      for (let end = all.length; end > 0; end -= AT_ONCE) {
+        const parts = await openChunks(all.slice(Math.max(0, end - AT_ONCE), end));
+        for (const part of parts.slice().reverse()) {
+          const e = numbered(part).find((x) => x.c === c && x.ts >= since);
+          if (e) found = e.no;
+          // Lines of two tabs may come a little out of order
+          if (part.t < since - HOUR) return found;
+        }
+      }
+      return found;
+    }
+
+    return { readMeta, append, expire, read, readBack, cases, firstSince };
   }
 
   const LEVEL_TEXT = { error: 'HATA', warn: 'UYARI' };
@@ -184,11 +326,13 @@
 
   /**
    * Writes the new lines of a case into the log file of its folder.
+   * @param {object} log the log (createLog)
+   * @param {object} area where the files under way are remembered (chrome.storage.session)
    * @param {{ title: string, caseFolderName?: string, key?: string, downloads?: boolean,
    *   rootFolderName?: string, since?: number, until?: number, resumed?: boolean, later?: boolean, tab?: number,
    *   stop?: boolean }} target
    *   with a folder (the start of a run): the case's log goes there from now on, beginning with the
-   *   lines after `since`, or after the last line written in this browser session. key: the chosen
+   *   lines after `since` (not given: after `floor`), or after the last line written before. key: the chosen
    *   folder; downloads: Chrome's download folder; resumed: the same run after a reload (its file
    *   goes on); later: nothing is written yet; until: lines told after this time are left for the
    *   next writing (they may belong to the next run already). Without a folder: only a case already known.
@@ -197,7 +341,7 @@
    *   job: { title, text, caseFolderName } with { key, newRun } (add the text to log.txt; written:
    *   false while the folder does not exist) or { downloads, rootFolderName, name } (the whole file)
    */
-  async function saveCase(area, target, write) {
+  async function saveCase(log, area, target, write) {
     const t = target || {};
     let files = await readFiles(area);
     let f = files.find((x) => x.title === t.title);
@@ -213,9 +357,8 @@
     }
     const keep = () => area.set({ [FILES_KEY]: files });
     if (f.next < 0) {
-      const all = await read(area, 0);
-      const first = all.lines.findIndex((e) => e.c === f.title && e.ts >= (Number(t.since) || 0));
-      f.next = first < 0 ? all.total : all.from + first;
+      const first = await log.firstSince(f.title, Number(t.since) || Number(t.floor) || 0);
+      f.next = first < 0 ? (await log.readMeta()).total : first;
     }
     if (newRun) {
       const sameFile = Boolean(t.downloads && t.resumed && f.name);
@@ -231,16 +374,16 @@
       await keep();
       return { ok: true, written: false };
     }
-    let all = await read(area, f.downloads ? f.start : f.next);
+    let all = await log.read(f.downloads ? f.start : f.next);
     if (all.from > f.next) f.lost += all.from - f.next;
     if (f.downloads && all.from > f.start) {
       // The run's first lines had to go for room: its file stays as it is, a new one goes on.
       f.name = runLogName(Date.now());
       f.start = Math.max(f.next, all.from);
-      all = await read(area, f.start);
+      all = await log.read(f.start);
     }
     f.next = Math.max(f.next, all.from);
-    let mine = all.lines.map((e, i) => ({ e, no: all.from + i })).filter((x) => x.e.c === f.title);
+    let mine = all.lines.map((e) => ({ e, no: e.no })).filter((x) => x.e.c === f.title);
     const after = t.until ? mine.find((x) => x.no >= f.next && x.e.ts > t.until) : null;
     const end = after ? after.no : all.total;
     mine = mine.filter((x) => x.no < end);
@@ -251,7 +394,7 @@
     }
     // Lines that had to go before they were written are told, never left out silently.
     const lines = [
-      ...(f.lost ? [`(İşlem kaydının ${f.lost} satırı, tarayıcıda ayrılan bellek dolduğu için buraya yazılamadan atıldı.)`] : []),
+      ...(f.lost ? [`(İşlem kaydının ${f.lost} satırı, 30 günü ya da kayda ayrılan yer dolduğu için buraya yazılamadan silindi.)`] : []),
       ...mine.map((x) => lineText(x.e))
     ];
     const job = { title: f.title, caseFolderName: f.caseFolderName, text: `${lines.join('\r\n')}\r\n` };
@@ -271,7 +414,7 @@
     return (await readFiles(area)).filter((f) => f.tab === tab).map((f) => f.title);
   }
 
-  const exported = { recordHead, logOwner, pickLogFile, timeText, levelText, lineText, saveCase, casesOfTab, LOG_KEY, CHUNK, MAX_CHUNKS, MAX_BYTES, append, read, readMeta };
+  const exported = { recordHead, logOwner, pickLogFile, timeText, levelText, lineText, saveCase, casesOfTab, createLog, LOG_KEY, PREFIX, META, CHUNK, KEEP_DAYS, MAX_BYTES };
   ns.sessionLog = exported;
 
   if (typeof module === 'object' && module.exports) {

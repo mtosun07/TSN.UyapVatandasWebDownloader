@@ -181,6 +181,8 @@
         async function walk(dir, prefix) {
           for await (const [name, entry] of dir.entries()) {
             const rel = prefix ? `${prefix}/${name}` : name;
+            // Kâtip's own records inside the download location (shared/folder-places.js)
+            if (!prefix && name.toLowerCase() === '_katip') continue;
             if (entry.kind === 'directory') await walk(entry, rel);
             else {
               // Gone since the folder was listed (what Chrome writes beside a file until it is saved,

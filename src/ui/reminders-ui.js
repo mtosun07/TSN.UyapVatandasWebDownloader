@@ -1044,7 +1044,13 @@
       prefs = await savePrefs({ logAsked: true });
       if (!yes) {
         try {
-          await (chooseFolder || chooseLogFolder)();
+          const keep = ns.folderPlaces && await ns.folderPlaces.hasLocation() && await ask({
+            title: 'Kayıt dosyası nerede dursun?',
+            text: 'Dosya indirme yerinin içindeki _katip klasöründe tutulabilir; bunun için ayrıca klasör izni gerekmez, dosya evraklarla aynı diskte durur. İstenirse başka bir klasör seçilir.',
+            ok: 'İndirme yerinin içinde tut',
+            cancel: 'Başka klasör seç'
+          });
+          await (keep ? keepLogInLocation : chooseFolder || chooseLogFolder)();
         } catch (e) {
           await ask({ title: 'Ayrı kayıt dosyası açılmadı', text: `${e.message} Hatırlatıcılar › Ayarlar’dan sonra da açılabilir.`, ok: 'Tamam', cancel: 'Kapat' });
         }
@@ -1075,6 +1081,15 @@
     return true;
   }
 
+  /** The separate log file kept inside the download location (shared/folder-places.js), with the click. */
+  async function keepLogInLocation() {
+    await ns.folderPlaces.keepInLocation(ns.folderStore.FOLDER_KEYS.REMINDER_LOG);
+    await savePrefs({ logFile: true, logAsked: true });
+    await ns.folderPlaces.announce();
+    await api.writeLogFile().catch(() => null);
+    return true;
+  }
+
   /** The links a reminder made from a note gets: the note, its case and its document. */
   function presetOfNote(note) {
     const line = ns.notes ? ns.notes.firstLine(note.text, 80) : '';
@@ -1087,6 +1102,7 @@
   const exported = {
     api,
     chooseLogFolder,
+    keepLogInLocation,
     presetOfNote,
     readPrefs,
     savePrefs,

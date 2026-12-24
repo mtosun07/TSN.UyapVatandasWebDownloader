@@ -99,7 +99,7 @@
       </div>
       <p id="runHint" class="muted small" hidden>
         Sorgular sürerken UYAP sekmesinde işlem yapılmamalıdır. Sorguyu bu sayfa yürütür: sayfa
-        kapatılırsa sorgu durur, o ana kadar bulunanlar da kaybolur.
+        kapatılırsa sorgu durur, o ana kadar bulunanlar da kaybolur; önceki okuma saklanmayı sürdürür.
       </p>
       </div>
     </section>
@@ -111,6 +111,11 @@
         <p id="resultSummary" class="summary-line" role="status"></p>
       </div>
       <div class="panel-body result-tools">
+      <div class="again" hidden>
+        <button id="againBtn" class="btn btn-primary" type="button"><i data-i="yenile"></i>Yeni duruşma var mı, denetle</button>
+        <span id="againText" class="muted small"></span>
+      </div>
+      <p class="muted small"><span id="keptText"></span> <button id="forgetBtn" class="link" type="button" hidden>Saklanan sonucu sil</button></p>
 
       <form class="filters" id="filters" role="search" aria-label="Süzgeç">
         <label class="field grow">
@@ -214,6 +219,12 @@
   <script src="../shared/xlsx-writer.js"></script>
   <script src="../shared/hearings.js"></script>
   <script src="../ui/shell.js"></script>
+  <script src="../ui/hide-confirm.js"></script>
+  <script src="../shared/work-order.js"></script>
+  <script src="../ui/work-turn.js"></script>
+  <script src="../ui/notify.js"></script>
+  <script src="../ui/save-files.js"></script>
+  <script src="../ui/work-ui.js"></script>
   <script src="hearings.js"></script>
 </body>
 </html>

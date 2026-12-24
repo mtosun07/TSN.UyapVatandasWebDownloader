@@ -21,10 +21,10 @@
       <div>
         <h1>İşlem kaydı</h1>
         <p class="lead">
-          Tarayıcı açıldığından beri bütün davalarda yapılan işlemler, eskiden yeniye. İndirme ya da kuyruk
-          bittiğinde, UYAP sekmesi yenilendiğinde ya da kapatıldığında kayıt silinmez. Yalnızca tarayıcının
-          belleğinde tutulur; tarayıcı tamamen kapatılınca silinir. Ayarlarda “İşlem kaydını
-          dava klasörüne de yaz” işaretliyse her davanın kaydı kendi klasöründe de saklanır.
+          Son 30 günde bütün davalarda yapılan işlemler, eskiden yeniye. Kayıt bu bilgisayarda şifreli tutulur; 30 günü
+          dolan satırlar silinir, kayıt 20 MB’a ulaşırsa en eski satırlar daha erken silinir. Süresiz saklamak için
+          “Metin dosyası olarak kaydet” kullanılabilir. Ayarlarda “İşlem kaydını dava klasörüne de yaz” işaretliyse her
+          davanın kaydı kendi klasöründe de saklanır.
         </p>
       </div>
     </header>
@@ -40,10 +40,13 @@
             <span>Dava</span>
             <select id="caseSelect"><option value="">Bütün davalar</option></select>
           </label>
-          <button id="copyBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="kayit"></i>Tümünü kopyala</button>
+          <button id="copyBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="kayit"></i><span id="copyLabel">Tümünü kopyala</span></button>
           <button id="saveBtn" class="btn btn-secondary btn-sm" type="button"><i data-i="indir"></i>Metin dosyası olarak kaydet</button>
         </div>
       </div>
+      <p id="olderRow" class="older" hidden>
+        <button id="olderBtn" class="btn btn-secondary btn-sm" type="button">Daha eski satırları göster</button>
+      </p>
       <div class="table-wrap">
         <table class="data-table log">
           <thead>

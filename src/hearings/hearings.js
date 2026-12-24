@@ -3,8 +3,9 @@
  * page has the UYAP tab query Duruşma Sorgulama for it, one step at a time (MSG.HEARINGS_STEP: open
  * the page, then one query per piece), finding the tab again whenever the portal loads its page
  * anew. The hearings found are shown, filtered and chosen here and saved as the files the user
- * picks. They live in this page's memory only; the page's choices (period ahead, file kinds,
- * reminder) are stored, no hearing is.
+ * picks. A finished reading is handed to the background, which keeps it sealed (MSG.HEARINGS_KEPT) in the
+ * place of the one before: the page opens with it, and the next one tells what is new. A reading cut short
+ * is shown, not kept. The page itself stores its choices only (period ahead, file kinds, reminder).
  */
 (function initKatipHearingsPage() {
   'use strict';
@@ -13,6 +14,7 @@
   const { MSG, STORAGE_KEYS, sanitizeSettings, formatRootFolderName } = ns;
   const hl = ns.hearings;
   const { FOLDER_KEYS, loadFolderRecord, folderPermission } = ns.folderStore;
+  const { MIME, writeToFolder, folderForSaving } = ns.saveFiles;
   // The portal's address and the days one query of Duruşma Sorgulama may cover
   const { ADDRESS, HEARING_LIMITS } = ns.portal.definitions;
   const PORTAL = ADDRESS;
@@ -23,7 +25,7 @@
   for (const id of [
     'globalError', 'aheadAmount', 'aheadUnit', 'aheadText', 'aheadBtn', 'fromDay', 'toDay', 'rangeText', 'rangeBtn', 'limitsText',
     'runBlock', 'runStatus', 'runMeter', 'runFill', 'runNow', 'runNotes', 'stopBtn', 'runHint',
-    'resultBlock', 'resultSummary', 'q', 'fUpcoming', 'fResults', 'shownText', 'selectShown', 'unselectShown', 'hearingRows', 'emptyText',
+    'resultBlock', 'resultSummary', 'againBtn', 'againText', 'forgetBtn', 'keptText', 'q', 'fUpcoming', 'fResults', 'shownText', 'selectShown', 'unselectShown', 'hearingRows', 'emptyText',
     'saveBlock', 'reminder', 'whereText', 'savedText', 'bar', 'selectedText', 'saveBtn',
     'confirmDialog', 'confirmText', 'cancelBtn', 'confirmBtn', 'portalHearing', 'portalHearingText', 'portalHearingBtn'
   ]) els[id] = $(id);
@@ -38,6 +40,9 @@
     tabId: Number.parseInt(params.get('tabId') || '', 10) || null,
     prefs: hl.sanitizePrefs(null),
     run: null, // the run under way or the last one
+    kept: null, // the last finished reading, as the background keeps it
+    view: null, // what the rows shown are of: { from, to, at, kept, notes }
+    fresh: new Set(), // keys of hearings the reading before did not have
     rows: [],
     off: new Set(), // keys of hearings taken out of the files by hand
     results: new Map(), // result → shown
@@ -77,6 +82,11 @@
     const resp = await Promise.race([chrome.tabs.sendMessage(tab.id, { type, ...payload }), late]).finally(() => clearTimeout(timer));
     if (!resp) throw new Error('UYAP sekmesinden yanıt alınamadı.');
     if (!resp.ok) throw new Error(resp.error || 'UYAP sekmesinde işlem başarısız oldu.');
+    if (resp.queued) {
+      const err = new Error(resp.queued.text);
+      err.queued = resp.queued;
+      throw err;
+    }
     return resp.state;
   }
 
@@ -125,6 +135,9 @@
       text.dataset.tone = plan.ok ? '' : 'error';
       btn.disabled = !plan.ok || running || state.busy;
     }
+    const plan = planText(aheadPeriod());
+    els.againText.textContent = plan.ok ? `Gelecek duruşmalar, ${plan.text}` : plan.text;
+    els.againBtn.disabled = !plan.ok || running || state.busy;
   }
 
   function setupPeriodFields() {
@@ -201,7 +214,7 @@
 
   /** One step in the UYAP tab; its failure is thrown with the tab's code. */
   async function tabStep(payload, ms) {
-    const res = await sendToTab(MSG.HEARINGS_STEP, payload, ms);
+    const res = await sendToTab(MSG.HEARINGS_STEP, { ...payload, ticket: state.ticket }, ms);
     if (!res) throw stepError('UYAP sekmesinden yanıt alınamadı.');
     if (res.failed) throw stepError(res.message || 'UYAP sekmesinde işlem başarısız oldu.', res.code || '', true);
     return res;
@@ -220,7 +233,7 @@
 
   /** Leads the UYAP tab to Duruşma Sorgulama; while it loads again, it is waited for. */
   async function openHearingPage(first) {
-    const deadline = Date.now() + OPEN_REPLY_MS;
+    let deadline = Date.now() + OPEN_REPLY_MS;
     for (;;) {
       if (state.stopRequested) throw stepError('İşlem durduruldu.', 'ABORTED');
       const tab = await portalTab();
@@ -231,6 +244,17 @@
           await tabStep({ action: 'open', first }, OPEN_REPLY_MS);
           return;
         } catch (err) {
+          // Another work goes on in a UYAP tab: the query waits for its turn, as long as it takes
+          if (err.queued) {
+            const step = state.run.step;
+            const wait = (text) => { state.run.step = text; renderRun(); };
+            wait(err.queued.text);
+            await ns.workTurn.ready(state.ticket, { onWait: wait, stopped: () => state.stopRequested })
+              .catch((e) => { throw stepError(e.message, 'ABORTED'); });
+            wait(step);
+            deadline = Date.now() + OPEN_REPLY_MS;
+            continue;
+          }
           // An answer of the tab is final; a lost one means the page was loaded again (or is loading).
           if (err.fromTab || Date.now() > deadline) throw err;
           await pause(1000);
@@ -238,6 +262,32 @@
       }
       if (Date.now() > deadline) throw stepError('UYAP’ta “Duruşma Sorgulama” sayfası açılamadı.', 'HEARING_PAGE');
     }
+  }
+
+  /** Rows put on view with the choices made by hand cleared. */
+  function showRows(rows, view, fresh = new Set()) {
+    state.view = view;
+    state.rows = rows;
+    state.fresh = fresh;
+    state.off.clear();
+    state.results.clear();
+    state.upcomingOnly = false;
+    els.fUpcoming.checked = false;
+  }
+
+  const showKept = () => showRows(state.kept.rows, { from: state.kept.from, to: state.kept.to, at: state.kept.at, notes: state.kept.notes, kept: true }, new Set(state.kept.rows.filter((r) => r.fresh).map((r) => r.key)));
+
+  /** A finished reading takes the place of the one kept; what the one before did not have is marked. */
+  async function keep(run) {
+    const { fresh, outside, shared } = hl.newSince(state.kept, run.rows, run);
+    const kept = { at: Date.now(), from: run.from, to: run.to, queries: run.total, notes: run.notes, rows: run.rows.map((r) => (fresh.has(r.key) ? { ...r, fresh: true } : r)) };
+    run.news = state.kept ? { fresh: fresh.size, outside, shared, since: state.kept.at } : null;
+    const resp = await chrome.runtime.sendMessage({ type: MSG.HEARINGS_KEPT, op: 'save', kept }).catch((err) => ({ ok: false, error: (err && err.message) || String(err) }));
+    const ok = Boolean(resp && resp.ok);
+    if (!ok) run.notes.push(`Sonuç bu bilgisayarda saklanamadı (${(resp && resp.error) || 'yanıt alınamadı'}); sayfa kapatılınca kaybolur.`);
+    state.view = { from: run.from, to: run.to, at: kept.at, notes: run.notes, kept: ok };
+    state.fresh = fresh;
+    if (ok) state.kept = hl.cleanKept(kept);
   }
 
   async function runPeriod(period) {
@@ -257,13 +307,12 @@
       error: ''
     };
     state.run = run;
+    // The mark of this run in the line of the works: every step carries it
+    state.ticket = ns.workTurn.newTicket();
     state.stopRequested = false;
     // A new run starts with the choices made by hand cleared.
-    state.rows = [];
-    state.off.clear();
-    state.results.clear();
-    state.upcomingOnly = false;
-    els.fUpcoming.checked = false;
+    show(els.savedText, false);
+    showRows([], { from: run.from, to: run.to });
     const update = () => { renderRun(); renderPlans(); };
     update();
     renderResults();
@@ -334,6 +383,10 @@
         });
       }
       state.rows = run.rows;
+      if (run.status === 'done') await keep(run);
+      // Nothing was found out: the reading before stays on view
+      else if (run.done === 0 && state.kept) showKept();
+      else state.view = { from: run.from, to: run.to, at: Date.now(), notes: run.notes, kept: false };
       update();
       renderResults();
     }
@@ -348,6 +401,8 @@
     // The step under way in the UYAP tab is stopped too.
     await sendToTab(MSG.HEARINGS_STOP, {}, 5000).catch(() => {});
   }
+
+  const momentOf = (ms) => new Date(ms).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
   function renderRun() {
     const run = state.run;
@@ -368,11 +423,15 @@
     if (run.status === 'running') {
       els.runNow.textContent = `${span} · ${counts}${run.step ? ` · ${run.step}` : ''}`;
     } else if (run.status === 'done') {
-      els.runNow.textContent = `${span} · ${counts}.`;
+      const n = run.news;
+      els.runNow.textContent = `${span} · ${counts}.` + (n
+        ? !n.shared ? ` ${momentOf(n.since)} tarihli okuma bu dönemi kapsamadığı için yeni duruşmalar ayırt edilemedi.`
+          : ` ${momentOf(n.since)} tarihli okumaya göre ${n.fresh ? `${fmt(n.fresh)} yeni duruşma var` : 'iki okumanın ortak döneminde yeni duruşma yok'}${n.outside ? `; ${fmt(n.outside)} duruşma önceki okumanın dönemi dışında olduğu için karşılaştırılamadı` : ''}.`
+        : '');
     } else {
       const left = run.total - run.done;
       els.runNow.textContent = `${span} · ${counts}. ${run.status === 'error' ? `Hata: ${run.error} ` : ''}` +
-        `${left > 0 ? `${fmt(left)} sorgu yapılmadı; bulunanlar aşağıdadır, eksik dönem yeniden sorgulanabilir.` : ''}`;
+        `${left > 0 ? `${fmt(left)} sorgu yapılmadı; ${run.done ? 'bulunanlar aşağıdadır, eksik dönem yeniden sorgulanabilir. ' : ''}Yarıda kalan sorgunun sonucu saklanmaz${state.kept ? `; ${momentOf(state.kept.at)} tarihli okuma duruyor` : ''}.` : ''}`;
     }
     const notes = (run.notes || []).join(' ');
     els.runNotes.textContent = notes;
@@ -458,6 +517,13 @@
       weekday.className = 'weekday';
       weekday.textContent = hl.weekdayOf(row.day);
       date.append(weekday);
+      if (state.fresh.has(row.key)) {
+        const tag = document.createElement('span');
+        tag.className = 'badge fresh';
+        tag.dataset.tone = 'accent';
+        tag.textContent = 'Yeni';
+        date.append(tag);
+      }
       tr.append(first, date, cell(row.time, 'nowrap'), cell(row.unit), cell(row.no, 'nowrap'), cell(row.type), cell(row.action), cell(row.result || '—'));
       tr.addEventListener('click', (e) => {
         if (e.target === box) return;
@@ -486,12 +552,17 @@
   }
 
   function renderResults() {
-    const has = Boolean(state.run);
+    const has = Boolean(state.view);
     show(els.resultBlock, has);
     show(els.saveBlock, has);
     show(els.bar, has);
     if (!has) return;
-    const run = state.run;
+    const run = state.view;
+    show(els.againBtn.parentElement, Boolean(run.at) && !isRunning());
+    show(els.forgetBtn, run.kept === true);
+    els.keptText.textContent = !run.at || isRunning() ? ''
+      : `Okuma tarihi: ${momentOf(run.at)}. ${run.kept ? 'Bu bilgisayarda şifreli saklanır; yeni okuma yerini alır.' : 'Bu sonuç saklanmaz; sayfa kapatılınca kaybolur.'}` +
+        `${run.kept && !state.run && (run.notes || []).length ? ` ${run.notes.join(' ')}` : ''}`;
     const upcoming = state.rows.filter((r) => hl.isUpcoming(r)).length;
     els.resultSummary.textContent = `${hl.trDate(run.from)} – ${hl.trDate(run.to)}: ${fmt(state.rows.length)} duruşma` +
       `${state.rows.length ? ` (${fmt(upcoming)} tanesi gelecek tarihli)` : ''}${isRunning() ? '; sorgu sürüyor' : ''}.`;
@@ -541,77 +612,21 @@
     });
   }
 
-  async function rootFolderName() {
-    const got = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS).catch(() => ({}));
-    return formatRootFolderName(sanitizeSettings(got && got[STORAGE_KEYS.SETTINGS]).rootFolderName);
-  }
-
-  async function renderWhere() {
-    const rec = await loadFolderRecord(FOLDER_KEYS.ROOT).catch(() => null);
-    els.whereText.textContent = rec && rec.handle
-      ? `Dosyalar, seçilen indirme klasörüne (“${rec.handle.name}”) kaydedilir; aynı adlı dosya varsa yenisi numaralanır.`
-      : `İndirme klasörü seçilmediği için dosyalar Chrome indirme klasöründeki “${await rootFolderName()}” klasörüne kaydedilir; aynı adlı dosya varsa yenisi numaralanır.`;
-  }
-
-  const MIME = {
-    ics: 'text/calendar;charset=utf-8',
-    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    csv: 'text/csv;charset=utf-8',
-    txt: 'text/plain;charset=utf-8'
-  };
+  const renderWhere = () => ns.saveFiles.whereText().then((text) => { els.whereText.textContent = text; }).catch(() => {});
 
   async function buildFile(format, rows, run) {
-    const opts = { from: run.from, to: run.to, reminder: els.reminder.checked };
+    const opts = { from: run.from, to: run.to, reminder: els.reminder.checked, readAt: run.at };
     if (format === 'ics') return new Blob([hl.buildIcs(rows, opts)], { type: MIME.ics });
     if (format === 'xlsx') return new Blob([await ns.xlsxWriter.buildXlsx(hl.sheetOf(rows, opts))], { type: MIME.xlsx });
     if (format === 'csv') return new Blob([hl.buildCsv(rows)], { type: MIME.csv });
     return new Blob([hl.buildTxt(rows, opts)], { type: MIME.txt });
   }
 
-  async function exists(dir, name) {
-    try {
-      await dir.getFileHandle(name);
-      return true;
-    } catch (err) {
-      return Boolean(err && err.name === 'TypeMismatchError');
-    }
-  }
-
-  /** Into the chosen folder, never over an existing file: "ad (1).ics" … */
-  async function writeToFolder(dir, name, blob) {
-    const dot = name.lastIndexOf('.');
-    for (let n = 0; n < 1000; n += 1) {
-      const candidate = n ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : name;
-      if (await exists(dir, candidate)) continue;
-      const handle = await dir.getFileHandle(candidate, { create: true });
-      const w = await handle.createWritable();
-      try {
-        await w.write(blob);
-        await w.close();
-      } catch (err) {
-        await w.abort().catch(() => {});
-        await dir.removeEntry(candidate).catch(() => {});
-        throw err;
-      }
-      return candidate;
-    }
-    throw new Error('Klasörde aynı adlı çok fazla dosya bulunuyor.');
-  }
-
-  async function saveThroughDownloads(name, blob) {
-    const url = URL.createObjectURL(blob);
-    try {
-      const resp = await chrome.runtime.sendMessage({ type: MSG.SAVE_HEARINGS_FILE, url, name });
-      if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'Dosya kaydedilemedi.');
-      return String(resp.path || name).split(/[\\/]/).pop();
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-    }
-  }
+  const saveThroughDownloads = (name, blob) => ns.saveFiles.saveThroughDownloads(MSG.SAVE_HEARINGS_FILE, name, blob);
 
   async function save() {
     if (state.busy || isRunning()) return;
-    const run = state.run;
+    const run = state.view;
     const rows = chosenRows();
     const formats = chosenFormats();
     if (!run || !rows.length || !formats.length) return;
@@ -622,14 +637,7 @@
     const saved = [];
     try {
       // The chosen folder needs its permission (the click is the gesture it asks for).
-      const rec = await loadFolderRecord(FOLDER_KEYS.ROOT).catch(() => null);
-      let dir = null;
-      if (rec && rec.handle) {
-        let permission = await folderPermission(rec.handle, false).catch(() => 'denied');
-        if (permission !== 'granted') permission = await folderPermission(rec.handle, true).catch(() => 'denied');
-        if (permission !== 'granted') throw new Error('Seçilen indirme klasörüne yazma izni verilmedi; dosyalar kaydedilmedi.');
-        dir = rec.handle;
-      }
+      const dir = await folderForSaving();
       const base = hl.fileBaseName(run.from, run.to);
       for (const format of hl.FORMATS.filter((f) => formats.includes(f))) {
         const blob = await buildFile(format, rows, run);
@@ -637,8 +645,7 @@
         saved.push(dir ? await writeToFolder(dir, name, blob) : await saveThroughDownloads(name, blob));
       }
       const where = dir ? `“${dir.name}” klasörüne` : 'Chrome indirme klasörüne';
-      els.savedText.textContent = `${fmt(rows.length)} duruşma ${where} kaydedildi: ${saved.join(', ')}.`;
-      show(els.savedText, true);
+      ns.notify.result(els.savedText, `${fmt(rows.length)} duruşma ${where} kaydedildi: ${saved.join(', ')}.`, 'ok', { kept: `${fmt(rows.length)} duruşma kaydedildi.` });
     } catch (err) {
       const done = saved.length ? ` Kaydedilen dosyalar: ${saved.join(', ')}.` : '';
       showError(`Dosyalar kaydedilemedi: ${(err && err.message) || err}.${done}`);
@@ -665,7 +672,10 @@
     let dir = null;
     if (rec && rec.handle) {
       let permission = await folderPermission(rec.handle, false).catch(() => 'denied');
-      if (permission !== 'granted' && gesture) permission = await folderPermission(rec.handle, true).catch(() => 'denied');
+      if (permission !== 'granted' && gesture) {
+        permission = await folderPermission(rec.handle, true).catch(() => 'denied');
+        if (permission === 'granted') ns.saveFiles.permissionGiven();
+      }
       if (permission !== 'granted') {
         els.portalHearingText.textContent = `Portaldaki duruşma: ${what}. Takvim dosyası seçilen indirme klasörüne (“${rec.handle.name}”) yazılacak; Chrome’un izin sorusu için düğmeye basılmalıdır.`;
         els.portalHearingBtn.hidden = false;
@@ -685,6 +695,34 @@
 
   // ---------- Start ----------
 
+  /** The reading kept from before is on view until the next one. */
+  async function openKept() {
+    const resp = await chrome.runtime.sendMessage({ type: MSG.HEARINGS_KEPT, op: 'get' }).catch(() => null);
+    if (!resp || !resp.ok) return showError('Saklanan duruşma sonucu okunamadı. Sayfa yenilenebilir ya da duruşmalar yeniden sorgulanabilir.');
+    state.kept = hl.cleanKept(resp.kept);
+    if (state.kept && !state.run) {
+      showKept();
+      renderResults();
+    }
+    return undefined;
+  }
+
+  async function forgetKept() {
+    if (state.busy || isRunning()) return;
+    const resp = await chrome.runtime.sendMessage({ type: MSG.HEARINGS_KEPT, op: 'forget' }).catch(() => null);
+    if (!resp || !resp.ok) {
+      showError((resp && resp.error) || 'Saklanan duruşma sonucu silinemedi.');
+      return;
+    }
+    state.kept = null;
+    state.view = null;
+    state.rows = [];
+    if (state.run) show(els.runBlock, false);
+    state.run = null;
+    renderResults();
+    ns.notify.show({ tone: 'ok', text: 'Saklanan duruşma sonucu silindi.' });
+  }
+
   async function init() {
     await loadPrefs();
     setupPeriodFields();
@@ -694,13 +732,29 @@
     renderWhere();
     els.aheadBtn.addEventListener('click', () => askApproval(aheadPeriod()));
     els.rangeBtn.addEventListener('click', () => askApproval(rangePeriod()));
+    // The period and the number of queries are written beside the button: the press is the approval
+    els.againBtn.addEventListener('click', () => {
+      const period = aheadPeriod();
+      if (isRunning() || !planText(period).ok) return;
+      showError('');
+      runPeriod(period);
+    });
+    els.forgetBtn.addEventListener('click', forgetKept);
     els.cancelBtn.addEventListener('click', () => {
       state.pending = null;
       els.confirmDialog.close();
     });
     els.confirmDialog.addEventListener('cancel', () => { state.pending = null; });
     els.confirmBtn.addEventListener('click', startRun);
-    els.stopBtn.addEventListener('click', stopRun);
+    els.stopBtn.addEventListener('click', async () => {
+      if (await ns.workUi.confirmStop({ kind: ns.workOrder.KIND.HEARINGS })) await stopRun();
+    });
+    // Stopped from the list of works: agreed to there (on this page, or on another)
+    document.addEventListener('katip-stop-hearings', stopRun);
+    chrome.runtime.onMessage.addListener((msg, sender) => {
+      if (msg && msg.type === MSG.WORK_STOP_HEARINGS && sender && sender.id === chrome.runtime.id && String(sender.url || '').startsWith(chrome.runtime.getURL(''))) stopRun();
+      return false;
+    });
     // Closing the page ends the run: the step under way in the UYAP tab is stopped.
     window.addEventListener('pagehide', () => {
       if (isRunning()) sendToTab(MSG.HEARINGS_STOP, { end: true }, 2000).catch(() => {});
@@ -710,6 +764,7 @@
       if (area === 'local' && changes[STORAGE_KEYS.SETTINGS]) renderWhere();
     });
     renderPlans();
+    await openKept();
     if (ns.shell && ns.shell.takePortalDraft) {
       ns.shell.takePortalDraft('hearings', (d) => savePortalHearing(d.hearing, false).catch((err) => showError(`Takvim dosyası kaydedilemedi: ${err.message}`)));
     }

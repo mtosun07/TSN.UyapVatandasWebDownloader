@@ -21,8 +21,9 @@
         <p class="lead">
           UYAP Vatandaş Portal’daki dava dosyası gizleme işlemleri (portalda UYAP İşlemlerim › Dosya Gizleme ve Dosya Gizliliği
           Kaldırma). İşlemler giriş yapılmış UYAP sekmesinde, portalın kendi sayfalarında yapılır; Kâtip portalı kendisi açmaz.
-          Listeler yalnızca bu tarayıcı oturumunun belleğinde tutulur ve Chrome kapatılınca silinir; portalın gizli dava dosyaları
-          listesiyle gönderdiği ad soyad bilgisi okunmaz.
+          Gizli dava dosyaları listesi yalnızca bu tarayıcı oturumunun belleğinde tutulur ve Chrome kapatılınca silinir; portalın
+          bu listeyle gönderdiği ad soyad bilgisi okunmaz. Kâtip ile yapılan gizlemenin satırı, dava adıyla birlikte, bu
+          bilgisayardaki şifreli işlem kaydında 30 gün kalır.
         </p>
       </div>
     </header>
@@ -38,20 +39,30 @@
         </div>
         <div class="toolbar">
           <span id="readText" class="small muted"></span>
+          <button id="tableToggle" class="btn btn-quiet btn-sm" type="button" aria-expanded="false" aria-controls="tableBox" hidden>Listeyi göster</button>
           <button id="readBtn" class="btn btn-secondary btn-sm" type="button" disabled><i data-i="yenile"></i>Listeyi portaldan oku</button>
         </div>
       </div>
 
       <div id="tableBox" hidden>
+        <form class="panel-body filters" id="hiddenFilters" role="search" aria-label="Gizlenmiş dava dosyalarını süz" data-personal>
+          <label class="field grow">
+            <span class="field-label">Ara</span>
+            <input id="hiddenSearch" type="search" placeholder="Birim, dosya no, dosya türü…" autocomplete="off">
+          </label>
+          <label class="field"><span class="field-label">Birim</span><select id="hiddenUnit"></select></label>
+          <label class="field"><span class="field-label">Dosya türü</span><select id="hiddenType"></select></label>
+          <span id="hiddenShown" class="small muted shown" role="status"></span>
+        </form>
         <div class="table-wrap">
-          <table class="data-table rows-table">
+          <table class="data-table rows-table" id="hiddenTable">
             <thead>
               <tr>
                 <th class="col-check pick"><input id="allChk" type="checkbox" aria-label="Görünen dava dosyalarının tümünü seç"></th>
-                <th>Birim</th>
-                <th>Dosya no</th>
-                <th>Dosya türü</th>
-                <th>Açılış tarihi</th>
+                <th><button class="sort" type="button" data-sort="unit">Birim</button></th>
+                <th><button class="sort" type="button" data-sort="no">Dosya no</button></th>
+                <th><button class="sort" type="button" data-sort="type">Dosya türü</button></th>
+                <th><button class="sort" type="button" data-sort="opened">Açılış tarihi</button></th>
               </tr>
             </thead>
             <tbody id="rows"></tbody>
@@ -73,7 +84,7 @@
         <div>
           <h2 id="hideTitle">Dava dosyası gizleme</h2>
           <p class="head-note">
-            Gizlenecek dava dosyaları dava listesinden seçilir. Liste, bu tarayıcı oturumunda alınan dava listesidir (takip sayfasındaki
+            Gizlenecek dava dosyaları dava listesinden seçilir. Liste, son alınan dava listesidir (takip sayfasındaki
             liste ile aynı); alınmadıysa ya da eskidiyse buradan alınabilir. Danıştay dava dosyaları portal üzerinden gizlenemediği için listede yer almaz.
           </p>
         </div>
@@ -83,23 +94,27 @@
         </div>
       </div>
       <div id="hideBox" hidden>
-        <div class="panel-body search-row">
-          <label class="search">
-            <i data-i="ara"></i>
-            <input id="hideSearch" type="search" placeholder="Mahkeme, esas no, dosya türü ya da durumla ara" aria-label="Dava listesinde ara">
+        <form class="panel-body filters" id="hideFilters" role="search" aria-label="Dava listesini süz" data-personal>
+          <label class="field grow">
+            <span class="field-label">Ara</span>
+            <input id="hideSearch" type="search" placeholder="Mahkeme, esas no, dosya türü, durum…" autocomplete="off">
           </label>
-          <span id="hideShown" class="small muted"></span>
-        </div>
+          <label class="field"><span class="field-label">Yargı türü</span><select id="hideKind"></select></label>
+          <label class="field"><span class="field-label">Mahkeme</span><select id="hideCourt"></select></label>
+          <label class="field"><span class="field-label">Dosya türü</span><select id="hideType"></select></label>
+          <label class="field"><span class="field-label">Durum</span><select id="hideStatus"></select></label>
+          <span id="hideShown" class="small muted shown" role="status"></span>
+        </form>
         <div class="table-wrap">
-          <table class="data-table rows-table">
+          <table class="data-table rows-table" id="hideTable">
             <thead>
               <tr>
                 <th class="col-check pick"><input id="hideAllChk" type="checkbox" aria-label="Görünen davaların tümünü seç"></th>
-                <th>Yargı türü</th>
-                <th>Mahkeme</th>
-                <th>Esas no</th>
-                <th>Dosya türü</th>
-                <th>Durum</th>
+                <th><button class="sort" type="button" data-sort="kind">Yargı türü</button></th>
+                <th><button class="sort" type="button" data-sort="court">Mahkeme</button></th>
+                <th><button class="sort" type="button" data-sort="no">Esas no</button></th>
+                <th><button class="sort" type="button" data-sort="type">Dosya türü</button></th>
+                <th><button class="sort" type="button" data-sort="status">Durum</button></th>
               </tr>
             </thead>
             <tbody id="hideRows"></tbody>
@@ -124,6 +139,11 @@
   <script src="../content/watch-notice.js"></script>
   <script src="../ui/hide-confirm.js"></script>
   <script src="../ui/shell.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../shared/work-order.js"></script>
+  <script src="../ui/notify.js"></script>
+  <script src="../ui/work-ui.js"></script>
+  <script src="../ui/table-tools.js"></script>
   <script src="hidden.js"></script>
 </body>
 </html>

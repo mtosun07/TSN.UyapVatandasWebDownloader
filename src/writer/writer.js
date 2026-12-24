@@ -10,7 +10,7 @@
 (function initKatipWriter() {
   'use strict';
 
-  const { WRITER_TARGET, FOLDER_KEYS, loadFolderRecord, folderPermission } = globalThis.UyapDownloader.folderStore;
+  const { WRITER_TARGET, FOLDER_KEYS, loadFolderRecord, heldFolderRecord, folderPermission } = globalThis.UyapDownloader.folderStore;
   const { MSG } = globalThis.UyapDownloader;
   const { writeNewFile, replaceFile } = globalThis.UyapDownloader.safeWrite;
 
@@ -101,7 +101,8 @@
       if (convert && convert.skipRepeatingArchives) names.push(globalThis.UyapDownloader.repeatNoteName(fileName));
       for (const name of names) {
         const existing = await fileIn(dir, name);
-        if (existing) return { ok: true, existing: true, path: [...dirParts, name].join('/'), size: existing.size, folder: rec.handle.name };
+        // (An empty one is a writing that was cut off: the document is written)
+        if (existing && existing.size > 0) return { ok: true, existing: true, path: [...dirParts, name].join('/'), size: existing.size, folder: rec.handle.name };
       }
     }
 
@@ -286,8 +287,8 @@
   }
 
   /** Folder of a folder record, only when writing is allowed (no prompt can be shown here). */
-  async function folderHandleFor(key) {
-    const rec = await loadFolderRecord(key);
+  async function folderHandleFor(key, load = loadFolderRecord) {
+    const rec = await load(key);
     if (!rec || !rec.handle) return null;
     const permission = await folderPermission(rec.handle, false).catch(() => 'denied');
     if (permission !== 'granted') return null;
@@ -321,7 +322,7 @@
     if (!Object.keys(sel).length) throw fail('Hangi dosyaların yazılacağı belirtilmedi.', 'INVALID_JOB');
     if (Array.isArray(f.exceptQueueCases)) sel.exceptQueueCases = f.exceptQueueCases.map(String);
     const metas = await held.list(sel);
-    const r = await held.flush(metas, { folderHandleFor, writeNewFile });
+    const r = await held.flush(metas, { folderHandleFor: (key) => folderHandleFor(key, heldFolderRecord), writeNewFile });
     forgetHeld(metas.filter((m) => !r.failed.some((x) => x.path === m.relPath)));
     return { ok: true, count: metas.length, written: r.written.length, same: r.same.length, failed: r.failed };
   }
@@ -623,6 +624,23 @@
    */
   const AUTO_BACKUP_NAME = /^katip-otomatik-yedek-\d{14}( \(\d+\))?\.tsnkatip\.backup$/;
 
+  /**
+   * A folder kept inside the download location (folder-places.js) that was deleted there is made again,
+   * at its own place; one chosen by the user is left as it is, and so is all when the location is gone.
+   */
+  async function remakeInLocation(handle) {
+    try {
+      await handle.keys().next();
+    } catch (err) {
+      if (!err || err.name !== 'NotFoundError') return;
+      const root = await loadFolderRecord(FOLDER_KEYS.ROOT).catch(() => null);
+      const path = root && root.handle ? await root.handle.resolve(handle).catch(() => null) : null;
+      if (!path || path[0] !== '_katip') return;
+      let dir = root.handle;
+      for (const part of path) dir = await dir.getDirectoryHandle(part, { create: true });
+    }
+  }
+
   async function saveBackup(key, name, base64) {
     if (key !== FOLDER_KEYS.BACKUP || !AUTO_BACKUP_NAME.test(String(name || '')) || typeof base64 !== 'string') throw fail('İşlem bilgisi eksik.', 'INVALID_JOB');
     const at = await folderHandleFor(key);
@@ -630,6 +648,7 @@
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    await remakeInLocation(at.handle);
     const res = await writeNewFile(at.handle, name, new Blob([bytes], { type: 'application/octet-stream' }), { dirKey: 'katip-yedek' });
     return { ok: true, name: res.name, folder: at.handle.name, size: bytes.length };
   }

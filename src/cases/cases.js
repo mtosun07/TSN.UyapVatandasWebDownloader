@@ -50,8 +50,7 @@
   const page = { cases: [], states: new Map(), picked: new Set(), sortKey: 'at', sortDir: -1, noteCounts: {} };
 
   function notice(el, text) {
-    el.textContent = text || '';
-    el.hidden = !text;
+    globalThis.UyapDownloader.notify.result(el, text, el === els.errorBox ? 'error' : 'info', { away: true, kept: false });
   }
 
   const when = (at) => (at ? new Date(at).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' }) : '');
@@ -236,10 +235,14 @@
     chrome.runtime.sendMessage({ type: MSG.OPEN_INDEX_PAGE, caseHash: c.h, active: true }).catch(() => {});
   }
 
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === MSG.FOLDERS_CHANGED && [...page.states.values()].includes('permission')) checkAll().catch(() => {});
+  });
+
   async function grant(c) {
     const loc = await loadLocation(c.loc.id).catch(() => null);
     if (!loc) return;
-    await folderPermission(loc.handle, true).catch(() => 'denied');
+    if (await folderPermission(loc.handle, true).catch(() => 'denied') === 'granted') await ns.folderPlaces.announce();
     await checkAll();
   }
 
@@ -259,14 +262,23 @@
     notice(els.errorBox, '');
     notice(els.infoBox, `${c.title || c.folder}: dava UYAP sekmesinde açılıyor; açılınca klasör eşitleme sayfası gelir…`);
     if (btn) btn.disabled = true;
+    // Followed before it is asked for: how it ended may be written before the answer comes
+    const before = page.syncing;
+    page.syncing = c;
     const resp = await chrome.runtime.sendMessage({ type: MSG.CASE_OPEN_FOR_SYNC, caseHash: c.h }).catch((err) => ({ ok: false, error: (err && err.message) || String(err) }));
     if (btn) btn.disabled = false;
     if (!resp || !resp.ok) {
+      if (page.syncing === c) page.syncing = before && before !== c ? before : null;
       notice(els.infoBox, '');
       notice(els.errorBox, (resp && resp.error) || 'Dava açılamadı.');
       return;
     }
-    page.syncing = c;
+    // It has ended already: what the listener below wrote stays
+    if (page.syncing !== c) return;
+    if (resp.queued) {
+      notice(els.infoBox, `${c.title || c.folder}: ${resp.queued.text} Dava açılınca klasör eşitleme sayfası yeni sekmede gelir.`);
+      return;
+    }
     notice(els.infoBox, `${c.title || c.folder}: dava UYAP sekmesinde açılıyor (portal sayfayı yenileyebilir); açılınca klasör eşitleme sayfası yeni sekmede gelir.`);
   }
 

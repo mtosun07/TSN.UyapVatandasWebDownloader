@@ -584,8 +584,22 @@ body {
   background: var(--paper-2);
 }
 
-:root:not([data-mode="dark"]):not([data-design="defter"]) #queueStrip {
+:root:not([data-mode="dark"]):not([data-design="defter"]) .work-row {
   background: var(--info-bg);
+}
+
+:root:not([data-mode="dark"]):not([data-design="defter"]) .work-row[data-tone="warn"] {
+  background: var(--warn-bg);
+}
+
+.work-rows {
+  display: grid;
+  gap: var(--s2);
+}
+
+.work-row .meter,
+.work-row .job-acts {
+  margin-top: 6px;
 }
 
 :root:not([data-mode="dark"]):not([data-design="defter"]) #watchStrip {

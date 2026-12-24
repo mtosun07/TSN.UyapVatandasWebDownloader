@@ -20,8 +20,7 @@
   const CATEGORIES = ['indirme', 'klasor', 'donusturme', 'takip', 'hatirlatici', 'gorunum', 'portal', 'yedekleme', 'gelismis'];
 
   function showError(text) {
-    $('globalError').textContent = text || '';
-    $('globalError').hidden = !text;
+    globalThis.UyapDownloader.notify.result($('globalError'), text, 'error', { away: true });
   }
 
   /* ---------- categories ---------- */
@@ -59,10 +58,11 @@
     let permission = await folderPermission(rec.handle, false).catch(() => 'denied');
     if (permission !== 'granted') permission = await folderPermission(rec.handle, true).catch(() => 'denied');
     if (permission !== 'granted') throw new Error('Seçilen indirme klasörüne yazma izni verilmedi.');
-    await chrome.runtime.sendMessage({ type: MSG.ENSURE_WRITER }).catch(() => null);
+    await ns.folderPlaces.announce();
     return true;
   }
 
+  chrome.runtime.onMessage.addListener((msg) => { if (msg && msg.type === MSG.FOLDERS_CHANGED) settingsForm.refreshLocation().catch(() => {}); });
   const settingsForm = ns.settingsForm.createSettingsForm($('settingsForm'), {
     layout: 'settings',
     openFolderPage: (renew) => chrome.tabs.create({ url: chrome.runtime.getURL(`src/folder/folder.html${renew ? '?renew=1' : ''}`) }),
@@ -126,6 +126,8 @@
     return locking;
   };
   settingsForm.ready.then(refreshLock);
+  // Shown at once, not only when the page is come back to
+  settingsForm.refreshLocation();
   chrome.storage.session.onChanged.addListener((changes) => { if (changes[cq.QUEUE_KEY]) refreshLock(); });
   setInterval(() => { if (document.visibilityState === 'visible') refreshLock(); }, 4000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshLock(); settingsForm.refreshLocation(); } });

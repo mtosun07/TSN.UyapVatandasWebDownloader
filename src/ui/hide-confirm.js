@@ -36,8 +36,8 @@
   }
 
   /**
-   * kind: 'hide' | 'unhide'; labels: the names of the cases; question(): resolves with { text } (the
-   * portal's question) or { error } (no question will come). ended(isOver), when given, is followed
+   * kind: 'hide' | 'unhide'; labels: the names of the cases; question(): resolves with { text, ms } (the
+   * portal's question, how long the answer is awaited) or { error } (no question will come). ended(isOver), when given, is followed
    * once the question is shown: it resolves with { text } when the work no longer waits for the answer
    * here (the time ran out, the work ended), and the window then tells why and keeps only “Kapat”.
    * Resolves true when the user agreed, false when they did not (or closed the window, or no question came).
@@ -64,7 +64,7 @@
       li.append(el('strong', '', label));
       list.append(li);
     }
-    const step = el('p', '', hide ? T.HIDE_STEP : T.UNHIDE_STEP);
+    const step = el('p', '', ns.hidingText(hide ? 'HIDE_STEP' : 'UNHIDE_STEP'));
     const qBox = el('div', 'question');
     qBox.setAttribute('role', 'status');
     qBox.append(el('p', 'muted', T.QUESTION_WAIT));
@@ -102,6 +102,7 @@
         .then((got) => {
           if (over) return;
           if (got && got.text) {
+            if (got.ms) step.textContent = ns.hidingText(hide ? 'HIDE_STEP' : 'UNHIDE_STEP', got.ms);
             qBox.replaceChildren(el('p', 'q-label', many ? T.QUESTION_FIRST : T.QUESTION_ONE), el('blockquote', '', `“${got.text}”`));
             if (many) qBox.append(el('p', 'multi', hide ? T.HIDE_MULTI_NOTE : T.UNHIDE_MULTI_NOTE));
             yes.disabled = false;
@@ -127,15 +128,84 @@
   }
 
   /**
+   * The cases to hide that wait in the queue or are being downloaded ([{ label, now, queue, part }]): once hidden,
+   * they may not be found on the portal any more. Resolves 'after' (hidden when their download is over),
+   * 'drop' (they are not downloaded) or '' (nothing is done).
+   */
+  function askInDownload(cases, doc = document) {
+    ensureStyle(doc);
+    const el = (tag, cls, text) => {
+      const e = doc.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    };
+    const how = (c) => (c.now ? 'şu anda indiriliyor' : c.queue ? 'dava kuyruğunda bekliyor' : c.part ? 'indirilmeye başlandı, indirme tamamlanmadı' : 'indirilmeyi bekliyor');
+    const many = cases.length > 1;
+    const dlg = el('dialog', 'katip-hide in-download');
+    dlg.setAttribute('aria-labelledby', 'katipHideClash');
+    const h = el('h2', '', many ? `Gizlenecek ${cases.length} davanın indirilmesi bitmedi` : 'Gizlenecek davanın indirilmesi bitmedi');
+    h.id = 'katipHideClash';
+    dlg.append(h);
+    if (many) {
+      const list = el('ul');
+      for (const c of cases) {
+        const li = el('li');
+        li.append(el('strong', '', c.label), el('span', 'muted', `${how(c)[0].toLocaleUpperCase('tr-TR')}${how(c).slice(1)}.`));
+        list.append(li);
+      }
+      dlg.append(list, el('p', '', 'Gizlenen dava portal sorgularında listelenmeyebileceği için sonradan indirilemeyebilir.'));
+    } else dlg.append(el('p', '', `${cases[0].label} ${how(cases[0])}. Gizlenen dava portal sorgularında listelenmeyebileceği için sonradan indirilemeyebilir.`));
+    const actions = el('div', 'actions');
+    // One downloaded by itself is in no queue
+    const inQueue = cases.some((c) => c.queue);
+    const buttons = [['', 'Vazgeç', 'btn btn-quiet'], ['drop', inQueue ? 'Kuyruktan çıkar ve gizle' : 'İndirmeden vazgeç ve gizle', 'btn btn-secondary'], ['after', 'Önce indir, sonra gizle', 'btn btn-primary']];
+    return new Promise((resolve) => {
+      const done = (choice) => {
+        dlg.close();
+        dlg.remove();
+        resolve(choice);
+      };
+      for (const [choice, label, cls] of buttons) {
+        const b = el('button', cls, label);
+        b.type = 'button';
+        b.dataset.answer = choice || 'no';
+        b.addEventListener('click', () => done(choice));
+        actions.append(b);
+      }
+      dlg.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        done('');
+      });
+      dlg.append(actions);
+      doc.body.append(dlg);
+      dlg.showModal();
+      actions.firstChild.focus();
+    });
+  }
+
+  /**
    * The work in the UYAP tab (MSG.HIDE_JOB_START) and the user's answer here: the window waits for the
    * portal's first question, and the answer goes to the background (MSG.HIDE_JOB_CONSENT). True when
-   * the user agreed. Throws when the work could not start or the answer could not be passed on.
+   * the user agreed; 'queued' when the work waits for another one to end. Throws when the work could not start or the answer could not be passed on.
    */
   async function startHideWork(kind, items, labels) {
     const MSG = ns.MSG;
     const send = (message) => chrome.runtime.sendMessage(message).catch(() => null);
-    const started = await send({ type: MSG.HIDE_JOB_START, kind, items });
+    let started = await send({ type: MSG.HIDE_JOB_START, kind, items });
+    // Cases that wait in the queue or are being downloaded: nothing is begun before the user has chosen
+    if (started && started.ok && started.clash) {
+      const choice = await askInDownload(started.clash.map((c) => ({ ...c, label: labels[items.findIndex((x) => x.h === c.h)] || '' })));
+      if (!choice) return false;
+      started = await send({ type: MSG.HIDE_JOB_START, kind, items, clash: choice, askedAbout: started.clash.map((c) => c.h), askedAt: started.askedAt });
+    }
     if (!started || !started.ok) throw new Error((started && started.error) || 'İşlem başlatılamadı.');
+    // Another work goes on: it waits in the line. The portal's question is told on every page of Kâtip when
+    // it comes (ui/work-ui.js), with the same warnings and the same answers as this window has.
+    if (started.queued) {
+      ns.notify.show({ tone: 'info', key: 'sira', text: `${started.queued.text} Portalın sorusu gelince Kâtip sayfalarında bildirilir; orada onaylanmadan hiçbir dava dosyasında işlem yapılmaz.` });
+      return 'queued';
+    }
     // Another work may begin on another page while this window is open: it is not this one's
     const mine = (job) => (job && started.jobAt && job.at !== started.jobAt ? null : job);
     const question = async () => {
@@ -143,7 +213,7 @@
       while (Date.now() < end) {
         const r = await send({ type: MSG.HIDE_JOB_GET });
         const job = r && r.ok ? mine(r.job) : null;
-        if (job && job.question) return { text: job.question };
+        if (job && job.question) return { text: job.question, ms: job.consentMs };
         if (!job || job.state !== 'running') {
           const told = job ? [job.error, ...(job.results || []).map((x) => x.text)].filter(Boolean).join(' ') : '';
           return { error: `${ns.HIDING_TEXT.QUESTION_NONE}${told ? ` ${told}` : ''}` };
@@ -162,7 +232,8 @@
         if (!r || !r.ok) continue;
         const job = mine(r.job);
         if (!job) return { text: T.CONSENT_ENDED };
-        if (job.expired) return { text: T.CONSENT_EXPIRED };
+        if (job.cancel) return { text: T.CONSENT_CANCELLED };
+        if (job.expired) return { text: ns.hidingText('CONSENT_EXPIRED', job.consentMs) };
         if (job.consent !== 'pending') return { text: T.CONSENT_ELSEWHERE };
         if (job.state !== 'running') return { text: [T.CONSENT_ENDED, job.error].filter(Boolean).join(' ') };
       }
@@ -170,7 +241,7 @@
     };
     const agreed = await askHideConsent(kind, labels, question, ended);
     const answer = await send({ type: MSG.HIDE_JOB_CONSENT, yes: agreed, jobAt: started.jobAt });
-    if (agreed && answer && answer.expired) throw new Error(ns.HIDING_TEXT.CONSENT_EXPIRED);
+    if (agreed && answer && answer.expired) throw new Error(ns.hidingText('CONSENT_EXPIRED', answer.consentMs));
     if (agreed && (!answer || !answer.ok || answer.consent !== 'yes')) {
       throw new Error((answer && answer.error) || 'Onay UYAP sekmesine iletilemedi; hiçbir dava dosyasında işlem yapılmadı.');
     }
@@ -183,5 +254,6 @@
   const ENDED_POLL_MS = 1000;
 
   ns.askHideConsent = askHideConsent;
+  ns.askInDownload = askInDownload;
   ns.startHideWork = startHideWork;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

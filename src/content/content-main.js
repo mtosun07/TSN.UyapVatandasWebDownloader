@@ -26,6 +26,7 @@
     sanitizeSettings,
     AGREEMENT_REQUIRED_MESSAGE,
     PORTAL_WORK,
+    isSyncFolderKey,
     logNames,
     isAgreementAccepted,
     readAgreementRecord,
@@ -42,6 +43,7 @@
     stripFolderCount,
     finalizeRelativeFilename,
     globalNoFromServerName,
+    isSurelyRowsOwn,
     GLOBAL_NO_PLACEHOLDER,
     needsContentTypeCheck,
     describeIndexDocuments,
@@ -207,9 +209,9 @@
     return labels.join(', ') + (items.length > max ? ` ve ${items.length - max} evrak daha` : '');
   }
 
-  /** Thrown out of the download loop at a safe point when the page is to be reloaded. */
+  /** Thrown out of the download loop at a safe point when the page is to be reloaded or given to a waiting work. */
   function refreshSignal() {
-    const err = new Error('Sayfa yenileme ayarı gereği sayfa yenilenecek.');
+    const err = new Error('Sayfa yenilenecek.');
     err.code = 'SESSION_REFRESH';
     return err;
   }
@@ -263,6 +265,8 @@
    * several (the first one after a press needs no permission).
    */
   const MULTI_DOWNLOAD_KNOWN = 2;
+  // How often a run that waits for UYAP's document store looks whether a short work waits for its page
+  const STORAGE_LOOK_MS = 5000;
   const MULTI_DOWNLOAD_TEXT = 'Evrakın indirilmesi başlamadı. Chrome, adres çubuğunun yanında bu sitenin birden çok dosya indirmesi için izin soruyor olabilir. Soruda “İzin ver” seçildikten sonra “Devam et” düğmesine basılmalıdır; bekleyen evrak yeniden denenir.';
 
   class UyapContentController {
@@ -299,7 +303,8 @@
 
       this.currentActionText = '';
       this.downloadsSincePress = 0;
-      this.pauseReason = ''; // '' | 'USER' | 'SESSION_EXPIRED' | 'SESSION_MAYBE' | 'PORTAL' | 'ERROR_STREAK'
+      this.pauseReason = ''; // '' | 'USER' | 'SESSION_EXPIRED' | 'SESSION_MAYBE' | 'PORTAL' | 'ERROR_STREAK' | 'MULTI_DOWNLOAD'
+      this.sessionOverHere = false; // found out by a run paused in this page, which keeps the portal's menu
       this.errorPageStreak = 0; // error pages (not a session end) in a row
       this.errorStreakGuardOff = false; // “Sonraki evrakları dene” chosen in this run
       this.deniedGuardOff = false; // the same, chosen when UYAP refused access
@@ -341,6 +346,17 @@
       this.refreshCount = 0;
       this.refreshEnabled = false;
       this.refreshRequested = false;
+      // Giving way to a short work that waits (shared/work-order.js): the query the case is found by again
+      // (null: the run keeps its page), whether the page is to be given up at the next safe point (yieldAsked:
+      // for a paused run, asked by the background), whether documents are being downloaded, the record of a
+      // run that came back paused and has not opened its case yet; resumedRun: gone on with after a page load
+      this.refreshQuery = null;
+      this.yieldAsked = false;
+      this.yieldOff = false;
+      this.downloading = false;
+      this.awayRecord = null;
+      this.resumedRun = false;
+      this.retryRun = false; // the documents that failed are tried again
       this.pageFileCounts = new Map();
       // Documents settled since this page was loaded: a reloaded page downloads at least one before
       // it may be reloaded again (no reload loop when finding the case takes long).
@@ -364,7 +380,7 @@
 
       // Session-scoped sets (cleared on new case)
       this.sessionPlanner = null;
-      this.writeTarget = null; // null: Chrome download folder | 'root' | 'sync'
+      this.writeTarget = null; // null: Chrome download folder | 'root' | the key of a folder chosen on the sync page
       this.sessionSeenEvrakIds = new Set();
       this.sessionCompletedHashes = new Set();
       // Documents of the current run found in the chosen folder (see _folderPresenceSet).
@@ -425,19 +441,20 @@
       this.overlay = new InPageOverlayPill({
         onPause: () => this.pauseBatch(),
         onResume: async () => {
-          // Cases being hidden in another UYAP tab: not gone on with now (as the message is refused)
-          const refused = PORTAL_WORK.refusal(MSG.RESUME_BATCH, await this._keptWork());
-          if (refused) {
-            this._log('warn', refused, { general: true });
-            return;
-          }
           if (
             this.pauseReason === 'SESSION_EXPIRED' &&
             !window.confirm('UYAP Vatandaş Portal\'a yeniden giriş yaptınız mı?\n\nGiriş yapmadan devam edilirse portal yine hata sayfası döndürür ve indirme tekrar duraklar.')
           ) {
             return;
           }
-          this.resumeBatch();
+          // Its turn is asked for, as when it is asked for on a page: another work may go on meanwhile
+          this._inTurn({ type: MSG.RESUME_BATCH }, () => this.resumeBatch())
+            .then((got) => (got.queued ? this._tellOnCard(got.queued.text) : null))
+            .catch((err) => {
+              const text = (err && err.message) || String(err);
+              this._log('warn', text, { general: true });
+              this._tellOnCard(text);
+            });
         },
         onStop: () => this.stopBatch(),
         onOpenIndex: () => {
@@ -477,9 +494,45 @@
       this._setupAutoCheck();
       // Kâtip's additions to the portal's pages, when the user chose them
       this._setupPortalAdditions();
+      // The page goes on with the work whose turn it is.
+      this.settingsReady.catch(() => {}).then(() => this._continueWork()).catch((err) => this._log('error', `Süren iş sürdürülemedi: ${(err && err.message) || err}`, { general: true }));
+      // A download of the page before this one is over when nothing here goes on with it: told once, after
+      // the works kept over a page load had their turn (they tell their own state)
+      this.settingsReady.catch(() => {}).then(() => sleep(STARTED_TELL_MS)).then(() => this._emitStateUpdate()).catch(() => {});
+    }
+
+    /**
+     * On load: the background is asked whose turn it is (WORK_TURN), and that work goes on here, if it is
+     * this tab's. When it does not answer, every work kept over a page load is asked for its own
+     * record, one after another, as each of them looks for a work of this tab only.
+     */
+    async _continueWork() {
+      let turn = null;
+      for (let i = 0; i < 3 && !turn; i += 1) {
+        if (i) await sleep(700);
+        const resp = await this._sendBgMessage(MSG.WORK_TURN).catch(() => null);
+        if (resp && resp.ok) turn = resp;
+        // Answered, but not now (the agreement is not accepted): the works look at that themselves
+        else if (resp) break;
+      }
+      if (!turn) return this._continueKeptWorks();
+      switch (turn.run) {
+        case 'refresh':
+          await this._resumeIfRefreshed({ paused: turn.paused === true }).catch(() => {});
+          return this._continueQueue();
+        case 'queue': return this._continueQueue();
+        case 'syncOpen': return this._continueSyncOpen();
+        case 'hide': return this._continueHideJob();
+        case 'watch': return this._continueWatch();
+        case 'request': return this._runTurn(turn.id);
+        default: return this._continueWatch({ mayRun: false });
+      }
+    }
+
+    _continueKeptWorks() {
       // A page reloaded by Kâtip to keep the session alive finds its way back to the case and goes on.
       // A page reloaded for the next case of a queue opens that case.
-      this.settingsReady
+      return this.settingsReady
         .then(() => this._resumeIfRefreshed())
         .catch(() => {})
         .then(() => this._continueQueue())
@@ -928,6 +981,8 @@
             downloadedAt: c.downloadedAt || 0,
             canIndex: Boolean(c.downloadedAt),
             newCount: same && this.newInfo ? Number(this.newInfo.count) || 0 : 0,
+            // Only one page was read, or attachments are counted as UYAP announces them
+            newAbout: Boolean(same && this.newInfo && (!this.newInfo.exact || this.newInfo.announced)),
             busy: this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || Boolean(this.watchRun) || this._hearingsRunning() ||
               Boolean(this.hideRunning || this.syncOpening)
           };
@@ -935,7 +990,6 @@
         act: async (name) => {
           if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
           if (this._isRunActive() || this.watchRun || this._hearingsRunning()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
-          if (name === 'watch' || name === 'download' || name === 'onlyNew') await this._refuseWhileKeptWork();
           if (name === 'index' || name === 'sync' || name === 'select') {
             // The case on screen, not the one last read in this tab (another case after a queue)
             const info = caseWindow.openCaseInfo();
@@ -948,16 +1002,19 @@
           }
           if (name === 'watch') {
             await this.refreshCurrentPageScan(false);
-            await this.watchOpenCase();
+            const got = await this._inTurn({ type: MSG.WATCH_OPEN_CASE }, () => this.watchOpenCase());
             this.portalKeeper.update();
-            return 'Dava takibe alındı; evrak listesi okunuyor.';
+            return got.queued ? got.queued.text : 'Dava takibe alındı; evrak listesi okunuyor.';
           }
           if (name === 'download' || name === 'onlyNew') {
             if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return '';
             await this.refreshCurrentPageScan(false);
-            this.writeTarget = await this._writeTargetOrFolderPage();
-            this.startBatch(null, { onlyNew: name === 'onlyNew' });
-            return 'İndirme başladı; ilerleme sayfadaki Kâtip kartında ve eklenti penceresinde görünür.';
+            const target = await this._writeTargetOrFolderPage();
+            const got = await this._inTurn({ type: MSG.START_BATCH, onlyNew: name === 'onlyNew' }, () => {
+              this.writeTarget = target;
+              return this._beginRun(() => this.startBatch(null, { onlyNew: name === 'onlyNew' }));
+            });
+            return got.queued ? got.queued.text : 'İndirme başladı; ilerleme sayfadaki Kâtip kartında ve eklenti penceresinde görünür.';
           }
           return '';
         }
@@ -974,14 +1031,14 @@
     async _portalEvrakAct(name, docs, caseHash) {
       if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
       if (this._katipBusy()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
-      if (name === 'read' || name === 'download') await this._refuseWhileKeptWork();
       const rows = await this._evrakRowsNow();
       if (!rows || rows.caseHash !== caseHash) throw new Error('Açık dava dosyası değişti; seçim yeniden yapılmalıdır.');
       const list = (Array.isArray(docs) ? docs : []).filter((d) => d && /^[0-9a-f]{64}$/.test(String(d.h || '')));
       if (name === 'read') {
         if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return '';
-        await this.scanAllPagesPreStart();
+        const got = await this._inTurn({ type: MSG.SCAN_ALL_PAGES }, () => this.scanAllPagesPreStart());
         this._evrakCache = null;
+        if (got.queued) return got.queued.text;
         return this.treeKnown && this.treeKnown.caseHash === caseHash ? 'Evrak listesi okundu.' : 'Evrak listesi okunamadı.';
       }
       if (name === 'download') {
@@ -989,9 +1046,13 @@
         if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return '';
         await this.refreshCurrentPageScan(false);
         if (this.caseHash !== caseHash) throw new Error('Açık dava dosyası değişti; seçim yeniden yapılmalıdır.');
-        this.writeTarget = await this._writeTargetOrFolderPage();
-        this.startBatch(null, { selection: [...new Set(list.map((d) => d.h))] });
-        return 'İndirme başladı; ilerleme sayfadaki Kâtip kartında ve eklenti penceresinde görünür.';
+        const target = await this._writeTargetOrFolderPage();
+        const selection = [...new Set(list.map((d) => d.h))];
+        const got = await this._inTurn({ type: MSG.START_BATCH, selection }, () => {
+          this.writeTarget = target;
+          return this._beginRun(() => this.startBatch(null, { selection }));
+        });
+        return got.queued ? got.queued.text : 'İndirme başladı; ilerleme sayfadaki Kâtip kartında ve eklenti penceresinde görünür.';
       }
       if (name === 'note' && list.length === 1) {
         const d = list[0];
@@ -1026,8 +1087,6 @@
         await this._sendBgMessage(MSG.OPEN_INDEX_PAGE, { caseHash: one.h, active: true });
         return '';
       }
-      // (The hiding page is opened all the same: a work under way is told there.)
-      if (name !== 'hide' && name !== 'unwatch') await this._refuseWhileKeptWork();
       if (busyNow()) throw new Error('Bu sekmede Kâtip’in bir işi sürüyor; bitince yeniden deneyin.');
       if (name === 'hide') {
         const q = listQuery();
@@ -1075,7 +1134,9 @@
         }
         if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return '';
         await this._writeTargetOrFolderPage();
-        await this.startQueue(list.map((r) => ({ h: r.h, q: 0 })), [query], { onlyNew: name === 'onlyNew' });
+        const cases = list.map((r) => ({ h: r.h, q: 0 }));
+        const got = await this._inTurn({ type: MSG.QUEUE_START, cases, queries: [query], onlyNew: name === 'onlyNew' }, () => this.startQueue(cases, [query], { onlyNew: name === 'onlyNew' }));
+        if (got.queued) return got.queued.text;
         return `${list.length > 1 ? `${list.length} dava` : 'Dava'} indirme sırasına alındı; ilerleme sayfadaki Kâtip kartında ve “Birden çok dava” sayfasında görünür.`;
       }
       return '';
@@ -1156,8 +1217,27 @@
         runMode: this.runMode,
         caseList: this.caseList,
         queue: this._queueState(),
+        work: this._workState(),
         recentLogs: this.recentLogs.slice(0, 40),
         logCount: this.fullLog.length + this.fullLogDropped
+      };
+    }
+
+    /**
+     * What this tab works at, for the background's order of works (shared/work-order.js): kept: a work
+     * whose record the background keeps itself; the hearings query's lease; whether it was stopped.
+     */
+    _workState() {
+      return {
+        // The queue's case is in this page's memory: loading the page again would end it
+        held: Boolean(this.queueRun || this.queueMergeWait) && this._isRunActive(),
+        // A download the user began here is this tab's own, also beside a paused queue of this tab
+        open: Boolean(this.runOpen),
+        gives: this.runStatus === RUN_STATUS.PAUSED ? this._pageCanBeGiven() !== '' : Boolean(this.runOpen && this.refreshQuery && !this.yieldOff),
+        kept: this.queueRun || this.queueWaiting || this.queueMergeWait ? 'queue' : this.watchRun ? 'watch' : this.hideRunning ? 'hide' : this.syncOpening ? 'syncOpen' : '',
+        hearingsUntil: this._hearingsRunning() ? this.hearingLeaseUntil : 0,
+        hearingsEnded: Boolean(this.hearingsEnded),
+        hearingsStopped: Boolean(this.hearingsStopped)
       };
     }
 
@@ -1291,7 +1371,8 @@
     async _flushHeld() {
       if (!this.writeTarget || !this._holdingOn()) return;
       const names = this._caseFolderNamesOf(this.lastRunItems || []);
-      if (!names) return;
+      // (Stopped before the case was open again after a page load: its list is not known here)
+      if (!names) return this.resumedRun && !this.queueRun ? this._flushOwnHeld() : undefined;
       const resp = await this._askWriter({ target: 'katip-writer', action: 'heldFlush', filter: { key: this.writeTarget, caseFolderName: names.caseFolderName } }).catch(() => null);
       if (resp && resp.ok && resp.count) {
         const failed = (resp.failed || []).length;
@@ -1403,21 +1484,219 @@
       return chrome.runtime.sendMessage({ type, ...payload });
     }
 
-    /**
-     * The works kept in the background over the page reloads of the portal's menu: cases being hidden
-     * (in whichever UYAP tab), a case being opened here for a folder sync. The background is asked, as
-     * a page just loaded does not know yet; when it does not answer, what this page knows counts.
-     */
-    async _keptWork() {
-      const resp = await this._sendBgMessage(MSG.PORTAL_BUSY).catch(() => null);
-      const known = resp && resp.ok ? resp : {};
-      return { hide: Boolean(this.hideRunning || known.hide), syncOpen: Boolean(this.syncOpening || known.syncOpen) };
+    /** What became of a button of the page's card, on the card itself. */
+    _tellOnCard(text) {
+      this.currentActionText = text;
+      this._emitStateUpdate();
     }
 
-    /** A work asked for meanwhile is refused with the reason (PORTAL_WORK); type: the message it is asked with. */
-    async _refuseWhileKeptWork(type = MSG.START_BATCH) {
-      const text = PORTAL_WORK.refusal(type, await this._keptWork());
-      if (text) throw new Error(text);
+    /**
+     * The UYAP session was seen to be over by a work that ends with it: the works that wait are not begun one
+     * after another to find the same; the user is asked about them after the next login.
+     */
+    _sessionOver() {
+      return this._sendBgMessage(MSG.WATCH_PORTAL, { ended: true }).catch(() => null);
+    }
+
+    // ---------- The turn (shared/work-order.js) ----------
+
+    /** Whether a work goes on or waits in any UYAP tab; not known (no answer): none. */
+    async _lineBusy() {
+      const resp = await this._sendBgMessage(MSG.PORTAL_BUSY).catch(() => null);
+      return Boolean(resp && resp.ok && resp.busy);
+    }
+
+    /** The digest of the case open on the page now; '' when none is. */
+    async _openCaseHash() {
+      const info = caseWindow.openCaseInfo();
+      return info && info.title ? sha256Hex(buildCaseSignature(info.title)) : '';
+    }
+
+    /** How the turn of this message is asked for: { req, request }; null: it needs none. */
+    async _turnRequest(message) {
+      const spec = PORTAL_WORK.specOf(message);
+      if (!spec) return null;
+      const T = message.type;
+      const req = { id: message.ticket || '', kind: spec.kind, what: spec.what || '', short: spec.short === true, page: spec.page === true, key: spec.what || spec.kind };
+      // The settings chosen with it are stored when it is put in the line; it begins with those stored then
+      const { type, ticket, settings, ...payload } = message;
+      const request = { type, payload };
+      if (T === MSG.RESUME_BATCH) req.source = this.queueRun || this.queueWaiting ? 'queue' : 'tab';
+      if (T === MSG.QUEUE_RESUME) req.source = 'queue';
+      if (T === MSG.QUEUE_START || T === MSG.QUEUE_RETRY) {
+        const q = await this._loadQueue();
+        // More cases for the queue under way: it takes them in itself
+        if (caseQueue.isActive(q)) return null;
+        if (T === MSG.QUEUE_RETRY && q && q.state === caseQueue.QUEUE_STATE.STOPPED) req.source = 'queue';
+        const hs = T === MSG.QUEUE_START ? (Array.isArray(message.cases) ? message.cases : []).map((c) => c && c.h) : message.hs;
+        req.key = `queue:${(await sha256Hex(JSON.stringify(hs || []))).slice(0, 32)}`;
+      }
+      if (spec.case) {
+        const open = await this._openCaseHash();
+        const given = String(message.caseHash || '');
+        // A page of Kâtip names its case: another one may have been opened here since
+        req.h = given || open;
+        request.query = [message.query, given && given !== this.caseHash ? null : this.lastQuery || portalQuery.readVisibleQueryForm()].find((q) => portalQuery.isValidQuery(q)) || null;
+        req.key = `${req.key}:${req.h}`;
+        req.needs = Boolean(req.h);
+        req.later = Boolean(given) && given !== open;
+      }
+      if (spec.list) {
+        const list = caseList.visibleCaseList();
+        const query = list && this.lastQuery && this.lastQuery.menu === list.menu ? this.lastQuery : portalQuery.readVisibleQueryForm();
+        request.query = portalQuery.isValidQuery(query) ? query : null;
+        request.list = true;
+        req.needs = Boolean(request.query);
+      }
+      request.h = req.h || '';
+      // The documents that could not be downloaded are in this page's memory only
+      if (T === MSG.RETRY_FAILED) request.again = { selection: this.failedItems.map((f) => f.docHash).filter(Boolean), writeTarget: isSyncFolderKey(this.writeTarget) ? this.writeTarget : '' };
+      return { req, request };
+    }
+
+    /**
+     * A work is begun in its turn: run() at once when nothing else goes on in any UYAP tab, else it waits in
+     * the line ({ queued: { id, text } }) and is begun when its turn comes (_runTurn). Throws when it is
+     * not taken in, with the reason. Gives { result } of run().
+     */
+    async _inTurn(message, run) {
+      // Asked for again while it goes on here: as before, nothing new is begun
+      const begins = message.type === MSG.START_BATCH || message.type === MSG.RETRY_FAILED;
+      if (begins && this._isRunActive() && !this.queueRun && !this.watchRun) return { result: await run() };
+      // The run before it has ended on the page, but is still counting or writing its last file: a moment, not the line
+      for (let i = 0; PORTAL_WORK.specOf(message) && this.runOpen && !this._isRunActive() && i < 300; i += 1) await sleep(100);
+      const asked = await this._turnRequest(message);
+      if (!asked) return { result: await run() };
+      // How this tab stands now goes with it: the end of its last run may not have been told yet
+      const { runStatus, caseHash, progress, pauseReason, work } = this.getPublicState();
+      const answer = await this._sendBgMessage(MSG.WORK_ASK, { ...asked, state: { runStatus, caseHash, progress, pauseReason, work } }).catch(() => null);
+      if (answer && (answer.error || answer.ok === false)) throw new Error(answer.error || 'İş sıraya alınamadı.');
+      if (answer && answer.queued) {
+        if (message.settings) await this._storeSettings(message.settings);
+        this._log('info', answer.queued.text, { general: true });
+        return { queued: answer.queued };
+      }
+      const id = (answer && answer.go) || '';
+      // Told before this message is answered: a work asked for right after the answer finds the turn free. (The
+      // background waits a moment before it begins the next work, which may load this page again.)
+      const over = (op, extra = {}) => (id ? this._sendBgMessage(MSG.WORK_STEP, { op, id, ...extra }).catch(() => null) : null);
+      let result;
+      try {
+        result = await run();
+      } catch (err) {
+        await over('fail', { error: this._withoutCaseName((err && err.message) || String(err)) });
+        throw err;
+      }
+      // (A hearings query goes on with its next step: its page ends it.)
+      if (message.type !== MSG.HEARINGS_STEP) await over('done');
+      return { result };
+    }
+
+    /**
+     * The turn of a work that waited has come: the case (or the result list) it is about is opened again
+     * when it is no longer on the page (the portal's menu may load the page again: the loaded page goes on
+     * from here), then what was asked for is done. A page of Kâtip that leads its work is told it may go on.
+     */
+    /** The page is let go by the work before (its last file, its last answer); false: it is not, or a run is paused in it. */
+    async _pageFree({ mine = '' } = {}) {
+      const until = Date.now() + PAGE_FREE_MS;
+      const free = () => !this._watchBusy() && !this.syncOpening && !this.hideRunning && !this.runOpen && (!this.turnRunning || this.turnRunning === mine);
+      while (Date.now() < until && !(mine && this.turnStopped === mine)) {
+        if ([RUN_STATUS.PAUSED, RUN_STATUS.AWAITING_DECISION].includes(this.runStatus)) return false;
+        if (free()) return true;
+        // Waits in a hidden tab are woken by the background (the run before may have let the connection go)
+        this._ensureBackgroundPort();
+        await sleep(100);
+      }
+      return free() && !(mine && this.turnStopped === mine);
+    }
+
+    /** The background took the turn back while the case of the work was being opened here. */
+    _stopTurn(id) {
+      if (this.turnRunning === id) {
+        this.turnStopped = id;
+        if (this.turnController) this.turnController.abort();
+      }
+      return { ok: true };
+    }
+
+    async _runTurn(id) {
+      // Sent by the background and asked for on load: the same work once
+      if (this.turnRunning === id) return;
+      // The one before it has ended, but its last step is still being answered
+      for (const until = Date.now() + PAGE_FREE_MS; this.turnRunning && Date.now() < until;) await sleep(100);
+      if (this.turnRunning) return;
+      this.turnStopped = '';
+      this.turnRunning = id;
+      const step = (op, extra = {}) => this._sendBgMessage(MSG.WORK_STEP, { op, id, ...extra }).catch(() => null);
+      try {
+        const begun = await step('begin');
+        if (!begun || !begun.ok || !begun.request) return;
+        const { request } = begun;
+        try {
+          if (pageState.isSessionEndedPage()) throw Object.assign(new Error('UYAP oturumu sona ermiş; portala yeniden giriş yapıldıktan sonra yeniden denenmelidir.'), { code: 'SESSION_EXPIRED' });
+          if (!isAgreementAccepted(await readAgreementRecord())) throw new Error(AGREEMENT_REQUIRED_MESSAGE);
+          const goesOn = PORTAL_WORK.specOf({ type: request.type, ...request.payload })?.resume === true;
+          const free = goesOn || (await this._pageFree({ mine: id }));
+          // Given up meanwhile: the turn is another work's
+          if (this.turnStopped === id) return;
+          if (!free) throw new Error('UYAP sekmesinde süren ya da duraklatılmış bir işlem var.');
+          await this._openForTurn(request);
+          // From here on a page load ends the work (or its own record goes on with it)
+          const told = await step('ready');
+          if (begun.page || !told || !told.ok) return;
+          const retry = request.type === MSG.RETRY_FAILED && !this.failedItems.length;
+          await this._act(retry ? { type: MSG.START_BATCH, ...request.again } : { type: request.type, ...request.payload });
+          await step('done');
+        } catch (err) {
+          const text = this._withoutCaseName((err && err.message) || String(err));
+          this._log('warn', `Sırası gelen iş başlatılamadı: ${text}`, { general: true });
+          // The session is over: the work stays in the line, which stops until the user has logged in and said so
+          await step('fail', { error: text, session: Boolean(err && err.code === 'SESSION_EXPIRED') });
+        }
+      } finally {
+        this.turnRunning = '';
+      }
+    }
+
+    async _openForTurn(request) {
+      const onScreen = request.h ? (await this._openCaseHash()) === request.h : !request.list || Boolean(caseList.visibleCaseList());
+      if (!onScreen) {
+        if (!portalQuery.isValidQuery(request.query)) {
+          throw new Error(request.h
+            ? 'Dava dosyası UYAP sekmesinde artık açık değil ve hangi sorguyla açıldığı bilinmiyor. Dava dosyası portalda açılıp yeniden denenmelidir.'
+            : 'UYAP sekmesinde dava listesi artık görünmüyor; sorgu yeniden yapılmalıdır.');
+        }
+        this._ensureBackgroundPort();
+        const controller = new AbortController();
+        this.turnController = controller;
+        try {
+          // The portal's menu links run "javascript:" addresses: clicked in the page's world.
+          await Promise.race([bridge.prepare().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 10000))]);
+          await navigation.navigateToCase({
+            caseHash: request.h || null, query: request.query, signal: controller.signal,
+            hooks: this._navigationHooks(request.h ? 'Sıradaki iş için dava açılıyor: ' : 'Sıradaki iş için dava listesi açılıyor: '),
+            timeoutMs: SESSION_REFRESH.NAV_TIMEOUT_MS, ...(request.h ? {} : { untilList: true })
+          });
+          this.lastQuery = request.query;
+          if (request.h) await activateEvrakTab().catch(() => {});
+        } finally {
+          this.turnController = null;
+          this.currentActionText = '';
+          this._closeBackgroundPortIfIdle();
+        }
+      }
+      if (request.h && this.runStatus === RUN_STATUS.IDLE) await this.refreshCurrentPageScan(false).catch(() => null);
+      else if (request.h) await this._followCaseWindow().catch(() => null);
+    }
+
+    /** A download is begun; answered once it shows as begun (or is over already), not when it ends. */
+    async _beginRun(run) {
+      let over = false;
+      Promise.resolve(run()).catch((err) => this._log('error', `İndirme başlatılamadı: ${(err && err.message) || err}`)).finally(() => { over = true; });
+      await sleep(60);
+      for (let i = 0; i < 100 && !over && !this._isRunActive(); i += 1) await sleep(50);
+      return this.getPublicState();
     }
 
     /**
@@ -1749,17 +2028,18 @@
     }
 
     /**
-     * Reads the Dosya Ayrıntı Bilgileri tab (shown for Danıştay cases), then returns to the Evrak
-     * tab when another one was opened. A tab with another layout is left alone (no file is written).
+     * Reads the tab of the case's details (“Dosya Ayrıntı Bilgileri” in Danıştay cases, “Dosya Bilgileri” in
+     * hukuk and icra cases, not there in ceza cases), then returns to the Evrak tab when another one was
+     * opened. A tab with another layout is left alone (no file is written).
      * Nothing is stored; a failure never stops the download (it is reported).
      * @returns {Promise<{ shown, ok, fields, message }>}
      */
     async _readCaseDetails(signal) {
       const absent = { shown: false, ok: false, fields: [], message: '' };
-      const { shown, loaded, fields, opened } = await caseTabs.readCaseDetails(this._tabReadHooks(signal, 'Dosya ayrıntı bilgileri okunuyor'));
+      const { shown, loaded, fields, opened, name } = await caseTabs.readCaseDetails(this._tabReadHooks(signal, 'Dosya ayrıntı bilgileri okunuyor'));
       // Told, so that the missing file is not taken for an error (no word of it was the rule before)
       if (!shown) {
-        this._log('info', `Bu dava dosyasında Dosya Ayrıntı Bilgileri sekmesi bulunmadı; ${CASE_DETAILS_FILE} yazılmayacak.`);
+        this._log('info', `Bu dava dosyasında “Dosya Ayrıntı Bilgileri” (“Dosya Bilgileri”) sekmesi bulunmadı; ${CASE_DETAILS_FILE} yazılmayacak.`);
         return absent;
       }
       if (opened) await this._returnToEvrakTab(signal);
@@ -1768,10 +2048,10 @@
         return { shown: true, ok: true, fields, message: '' };
       }
       if (loaded) {
-        this._log('info', `Dosya Ayrıntı Bilgileri sekmesinde alan–değer bilgisi bulunmadı; ${CASE_DETAILS_FILE} yazılmayacak.`);
+        this._log('info', `“${name}” sekmesinde alan–değer bilgisi bulunmadı; ${CASE_DETAILS_FILE} yazılmayacak.`);
         return absent;
       }
-      const message = 'Dosya Ayrıntı Bilgileri sekmesi zamanında yüklenmedi.';
+      const message = `“${name}” sekmesi zamanında yüklenmedi.`;
       this._log('warn', `Dosya ayrıntı bilgileri okunamadı: ${message} İndirme sürüyor; ${CASE_DETAILS_FILE} yazılmayacak.`);
       return { shown: true, ok: false, fields: [], message };
     }
@@ -1981,8 +2261,7 @@
         // every page is counted ("Tüm sayfaları say") or a download reads the whole list.
         const r = await this._updateNewInfo(items.filter((it) => !it.identityUnsure).map((it) => it.docHash), isSinglePage);
         if (r && this.newInfo && this.newInfo.count > 0) {
-          this.newInfo.count += waiting.filter((it) => r.newHashes.has(it.docHash)).reduce((n, it) => n + it.pendingAttachments, 0);
-          this._updateNewBadge();
+          this._addAnnounced(waiting.filter((it) => r.newHashes.has(it.docHash)));
         }
       }
 
@@ -1997,8 +2276,7 @@
       const r = await this._updateNewInfo(full.items.filter((it) => !it.identityUnsure).map((it) => it.docHash), true);
       if (r && this.newInfo) {
         // Attachments not opened yet come with their new main document, as in the count of one page
-        this.newInfo.count += full.items.filter((it) => !it.isAttachment && it.pendingAttachments > 0 && r.newHashes.has(it.docHash)).reduce((n, it) => n + it.pendingAttachments, 0);
-        this._updateNewBadge();
+        this._addAnnounced(full.items.filter((it) => !it.isAttachment && it.pendingAttachments > 0 && r.newHashes.has(it.docHash)));
       }
       if (outdated() || this.fullScan !== full) return;
       this.scanSummary = { ...full.summary, alreadyCompletedCount: already.count, completedSource: already.source };
@@ -2055,6 +2333,14 @@
       return r;
     }
 
+    /** The attachments of new documents not opened yet, as many as UYAP announces (it may list more or fewer). */
+    _addAnnounced(docs) {
+      const n = docs.reduce((sum, it) => sum + it.pendingAttachments, 0);
+      this.newInfo.count += n;
+      if (n > 0) this.newInfo.announced = true;
+      this._updateNewBadge();
+    }
+
     /** "+N" on the toolbar icon for this tab while no download or scan runs. */
     _updateNewBadge() {
       if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) return;
@@ -2078,6 +2364,11 @@
       this.newInfo = { baseline: selectionLib.BASELINE.KNOWN, at: Number(resp.at) || Date.now(), count: 0, exact: true };
       this._watchAction({ type: 'seen', h: this.caseHash }).catch(() => {});
       return true;
+    }
+
+    _queryOfOpenCase() {
+      const q = this.lastQuery || portalQuery.readVisibleQueryForm();
+      return portalQuery.isValidQuery(q) ? q : null;
     }
 
     /** Watches the page for a case window being opened or its list changing (debounced). */
@@ -2952,6 +3243,8 @@
         return {
           caseTitle: this.caseInfo.title,
           caseHash: this.caseHash,
+          // Sent back with what is asked for this case: the queue may open another one here meanwhile
+          query: this._queryOfOpenCase(),
           totalPages,
           docs,
           newInfo: this.newInfo,
@@ -3152,6 +3445,8 @@
         return {
           caseTitle: this.caseInfo.title,
           caseHash: this.caseHash,
+          query: this._queryOfOpenCase(),
+          known: { hashes: this.lastManifestHashes.hashes, attachments: this.lastManifestHashes.attachments, names: this.lastManifestHashes.names },
           caseFolderName: planner.caseFolder,
           rootFolderName: planner.rootFolder,
           folderStructure: planner.structure,
@@ -3210,7 +3505,30 @@
     }
 
     /** @param {string} [folderKey] the folder store key of the synced folder ('' when not known) */
-    async afterFolderSyncApplied(folderKey = '') {
+    async afterFolderSyncApplied(folderKey = '', synced = null) {
+      // The case that was synced is not the one open here now (a queue went on in this tab): what was
+      // read of it came back with the message, and the run of the case open here is left as it is
+      const here = Boolean(synced && synced.caseHash && synced.caseHash === this.caseHash && !this._isRunActive());
+      if (synced && synced.caseHash && !(here && this.lastManifestHashes && this.lastManifestHashes.caseHash === this.caseHash)) {
+        const known = synced.known || {};
+        const names = known.names || {};
+        if (Array.isArray(known.hashes)) {
+          const resp = await this._sendBgMessage(MSG.SAVE_KNOWN_DOCS, { caseHash: synced.caseHash, hashes: known.hashes, att: known.attachments ? selectionLib.attachmentTotals(known.attachments) : undefined }).catch(() => null);
+          this._storeAnswer('known', resp, 'Davanın evrak listesi tarayıcıya kaydedilemedi; yeni evraklar bu listeyle belirlendiği için bu davada yeni evrak sayısı ve dava takibi önceki kayda göre çalışır.');
+          this._watchAction({ type: 'seen', h: synced.caseHash }).catch(() => {});
+        }
+        if (names.caseFolderName) {
+          const title = String(synced.title || '');
+          await this._sendBgMessage(MSG.CASE_DOWNLOADED, {
+            caseHash: synced.caseHash, title, folder: names.caseFolderName, root: names.rootFolderName || '', target: folderKey ? { kind: 'folder', key: folderKey } : null,
+            indexId: 0, query: synced.query || null, esas: caseWatch.esasOf(title.split(' - ')[0] || '') || caseWatch.esasOf(title)
+          }).catch(() => null);
+        }
+        if (!here) {
+          this._log('info', 'Klasör eşitlemesi uygulandı: diskte doğrulanan evraklar tamamlandı olarak işaretlendi.', { general: true });
+          return this.getPublicState();
+        }
+      }
       if (this.lastManifestHashes && this.lastManifestHashes.caseHash === this.caseHash) {
         await this._saveKnownDocs(this.lastManifestHashes.hashes, null, this.lastManifestHashes.attachments);
         await this._noteDownloadedCase(folderKey ? { kind: 'folder', key: folderKey } : null, this.lastManifestHashes.names);
@@ -3297,11 +3615,25 @@
       return test > 0 ? STORAGE_RETRY.WAITS_MS.map(() => test) : [...STORAGE_RETRY.WAITS_MS];
     }
 
+    /**
+     * The wait before a document is asked for again. Up to a few minutes in all: a short work that waits is not
+     * held back by it, the run gives way (the document is asked for when it goes on).
+     */
+    async _waitForStore(ms, signal) {
+      for (const until = Date.now() + ms; Date.now() < until;) {
+        await sleep(Math.min(STORAGE_LOOK_MS, Math.max(1, until - Date.now())), signal);
+        // (Paused and asked for its page: _waitIfPausedOrAborted gives it.)
+        if (this.runStatus === RUN_STATUS.PAUSED && this.yieldAsked) return;
+        if (Date.now() < until && this.downloading && (await this._isYieldDue())) throw refreshSignal();
+      }
+    }
+
     async _waitIfPausedOrAborted(signal) {
       if (signal && signal.aborted) {
         throw new DOMException('İşlem durduruldu.', 'AbortError');
       }
       while (this.runStatus === RUN_STATUS.PAUSED) {
+        if (this.yieldAsked && this._pageCanBeGiven() === 'record') throw refreshSignal();
         await new Promise((resolve) => {
           this.pauseResolvers.push(resolve);
         });
@@ -3331,7 +3663,9 @@
 
     resumeBatch({ skipFailing = false } = {}) {
       if (this.runStatus !== RUN_STATUS.PAUSED) return this.getPublicState();
+      this.yieldAsked = false;
       const wasSessionPause = this.pauseReason === 'SESSION_EXPIRED' || this.pauseReason === 'SESSION_MAYBE';
+      this.sessionOverHere = false;
       if (this.queueRun || this.queueWaiting) this._queueAction({ type: 'resume' }).catch(() => {});
       // In a queue, a case whose window was closed meanwhile is opened again from the list.
       if (this.queueRun && this.queueRun.opened && !caseWindow.isCaseOpen()) {
@@ -3409,6 +3743,7 @@
             'Sayfa yenilendiyse dava dosyasını yeniden açıp “Kalanları indir” düğmesine basın; tamamlanan evraklar atlanır.',
           'SESSION_EXPIRED'
         );
+        this.sessionOverHere = true;
         this.currentActionText = 'UYAP oturumu sona erdi. Yeniden giriş bekleniyor.';
         this._logPageState('oturum sona erdi');
         this._log('error', `Oturum sona erdi (${item && item.label ? logNames.mark(item.label) : 'evrak'}): ${err && err.message ? err.message : ''}${err && err.detail ? ` [${logNames.mark(err.detail)}]` : ''}`);
@@ -3487,7 +3822,8 @@
       this.runStatus = RUN_STATUS.STOPPED;
       this.pauseReason = '';
       this.refreshRequested = false;
-      this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
+      // (A reading stopped here is no run: the record kept for this tab is that of the download which gave way to it)
+      if (this.runOpen) this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
       this.currentActionText = 'İndirme kullanıcı tarafından durduruldu.';
       this._log('warn', 'İndirme durduruldu.');
       this._closeBackgroundPortIfIdle();
@@ -3851,8 +4187,8 @@
               signal
             );
           } catch (err) {
-            // Double-click download: the document of this very entry was already saved in this run.
-            if (!(err && err.code === 'WRONG_DOCUMENT' && !err.attachment && saveOutcome.via === 'dblclick')) throw err;
+            // Double-click download, or surely this entry's own: its document was already saved from this tab.
+            if (!(err && err.code === 'WRONG_DOCUMENT' && !err.attachment && (saveOutcome.via === 'dblclick' || this._isSurelyOwn(item, err.globalNo)))) throw err;
             return {
               ok: true,
               downloadId: err.existingDownloadId,
@@ -4227,19 +4563,32 @@
       }
     }
 
+    /** Whether a document sent under this number, asked through the click menu, is surely the entry's own. */
+    _isSurelyOwn(item, globalNo) {
+      const items = this.lastRunItems || [];
+      // (A document tried again is a copy of its row in the run's list)
+      const row = item && items.find((x) => x === item || (x && x.docHash && x.docHash === item.docHash));
+      return Boolean(row) && isSurelyRowsOwn(row, items, globalNo);
+    }
+
     /**
      * Writes a document into the chosen folder. When the name holds the global evrak no UYAP sent the
      * document under (numbers are unique) and a file of that name is already there, nothing is
      * written: with the double-click download (ownRow) the file is this entry's own and the result
      * says so (existing); with the click menu it may be another row's document (the menu can stay on
-     * another row with the same name and date), so the entry fails and is tried again.
+     * another row with the same name and date): unless it is surely this row's (_isSurelyOwn) the entry
+     * fails and is tried again.
      */
     async _writeToChosenFolder(plannedStem, rawFilename, bytes, { ownRow = false, item = null } = {}) {
       const { rel, typeCheck } = await this._resolveTypedRelPath(plannedStem, rawFilename, bytes);
       // The chosen folder takes the place of "<Chrome download folder>/<root folder name>".
       const relPath = rel.split('/').slice(1).join('/');
       const sentName = String(rawFilename || '').split(/[\\/]/).pop();
-      const sameDocument = String(plannedStem || '').includes(GLOBAL_NO_PLACEHOLDER) && /^evrak_\d+/i.test(sentName);
+      // (With the click menu also when the tree told the number the name holds, and that very one came: its
+      // file would be written once more, numbered)
+      const told = !ownRow && item && !item.isAttachment ? String(item.globalNo || '') : '';
+      const sameDocument = /^evrak_\d+/i.test(sentName) && (String(plannedStem || '').includes(GLOBAL_NO_PLACEHOLDER)
+        || Boolean(told && told === String(globalNoFromServerName(sentName) || '') && String(plannedStem || '').includes(told)));
       const globalNo = sameDocument ? String(globalNoFromServerName(sentName) || '') : '';
       const convert = this._convertFor(item, rel);
       const resp = await this._askWriter({ target: 'katip-writer', action: 'write', key: this.writeTarget, relPath, dataUrl: bytes.dataUrl, sameDocument, convert }, { strict: true });
@@ -4263,7 +4612,7 @@
       }
       const existingName = relPath.split('/').pop();
       if (resp.existing) {
-        if (!ownRow) throw wrongDocumentError(existingName, { globalNo });
+        if (!ownRow && !this._isSurelyOwn(item, globalNo)) throw wrongDocumentError(existingName, { globalNo });
         return { ...resp, existing: true, existingName, globalNo, typeCheck };
       }
       return { ...resp, typeCheck, globalNo };
@@ -4280,7 +4629,8 @@
      * folder without notice.
      */
     async _resolveWriteTarget(requested) {
-      const key = requested === 'sync' ? 'sync' : 'root';
+      const sync = isSyncFolderKey(requested);
+      const key = sync ? requested : 'root';
       let st = null;
       for (let attempt = 0; attempt < 3 && !(st && st.ok); attempt += 1) {
         if (attempt > 0) await sleep(400);
@@ -4292,7 +4642,7 @@
       }
       if (!st || !st.ok) {
         const err = new Error(
-          key === 'sync'
+          sync
             ? 'Eşitleme sayfasında seçilen klasörün durumu okunamadı; indirme başlatılmadı. Bir süre sonra yeniden denenmelidir.'
             : 'İndirme yerinin durumu okunamadı; indirme başlatılmadı. Bir süre sonra yeniden denenmelidir.'
         );
@@ -4300,7 +4650,7 @@
         throw err;
       }
       if (!st.configured) {
-        if (key === 'sync') {
+        if (sync) {
           throw new Error('Eşitleme sayfasında seçilen klasöre erişilemedi. Klasör eşitleme sayfasında yeniden seçilmelidir.');
         }
         // Chrome's download folder only when it was chosen knowingly (the list of its limits was
@@ -4314,7 +4664,7 @@
       }
       if (st.permission !== 'granted') {
         const err = new Error(
-          key === 'sync'
+          sync
             ? `“${st.name}” klasörüne yazma izni yok. Klasör eşitleme sayfasında yeniden seçilmelidir.`
             : `İndirme klasörüne (“${st.name}”) yazma izni yenilenmelidir: Ayarlar sayfasında İndirme › İndirme yeri › “İzni yenile”.`
         );
@@ -4338,7 +4688,7 @@
         const resp = await this._sendBgMessage(MSG.PORTAL_OPEN_PAGE, { page: 'folder' }).catch(() => null);
         if (!resp || !resp.ok) throw err;
         throw new Error(code === 'FOLDER_PERMISSION'
-          ? 'İndirme klasörüne yazma izni yenilenmelidir. Açılan “İndirme yeri” sayfasında “İzni yenile” düğmesine basıldıktan sonra indirme buradan yeniden başlatılmalıdır.'
+          ? 'İndirme klasörüne yazma izni yenilenmelidir. Açılan “İndirme yeri” sayfasında “Klasör izinlerini yenile” düğmesine basıldıktan sonra indirme buradan yeniden başlatılmalıdır.'
           : 'İndirme yeri seçilmedi. Açılan “İndirme yeri” sayfasında seçim yapıldıktan sonra indirme buradan yeniden başlatılmalıdır.');
       }
     }
@@ -4444,7 +4794,8 @@
               return true;
             }
           } catch (err) {
-            if (err && err.name === 'AbortError') {
+            // (SESSION_REFRESH: paused, and its page is given to a waiting work; the document is begun again later.)
+            if (err && (err.name === 'AbortError' || err.code === 'SESSION_REFRESH')) {
               throw err;
             }
             lastErr = err;
@@ -4491,8 +4842,14 @@
                   this._log('warn', `${logNames.mark(label)}: ${documentErrorText(verdict, logNames.mark)}. Geçici olabilir; ${when} sonra yeniden denenecek (${item.storageWaits}/${waits.length}).`);
                   this.currentActionText = `UYAP evrakı şu an veremedi; “${label}” ${when} sonra yeniden denenecek (${item.storageWaits}/${waits.length}).`;
                   this._emitStateUpdate();
-                  await sleep(ms, signal);
-                  await this._waitIfPausedOrAborted(signal);
+                  try {
+                    await this._waitForStore(ms, signal);
+                    await this._waitIfPausedOrAborted(signal);
+                  } catch (waitErr) {
+                    // Cut short for a short work: this try was not made
+                    if (waitErr && waitErr.code === 'SESSION_REFRESH') item.storageWaits -= 1;
+                    throw waitErr;
+                  }
                   attempt -= 1;
                   continue;
                 }
@@ -4571,7 +4928,7 @@
             // tried again after “Devam et” (once; then it is an ordinary failure).
             if (err.code === 'NO_DOWNLOAD_EVENT' && this.downloadsSincePress < MULTI_DOWNLOAD_KNOWN && !item.multiDownloadAsked) {
               item.multiDownloadAsked = true;
-              this.pauseBatch(MULTI_DOWNLOAD_TEXT);
+              this.pauseBatch(MULTI_DOWNLOAD_TEXT, caseQueue.PAUSE.CHROME);
               await this._waitIfPausedOrAborted(signal);
               attempt -= 1;
               continue;
@@ -4626,7 +4983,8 @@
           statsTracker.consecutiveEarlyNoEventFailures += 1;
           if (statsTracker.consecutiveEarlyNoEventFailures >= 2) {
             this.pauseBatch(
-              'İlk denemelerde indirme başlatılamadı. Chrome adres çubuğunun sağında "Çoklu dosya indirme / Açılır pencere engellendi" simgesi varsa izin verin; ardından “Devam et” düğmesine basın.'
+              'İlk denemelerde indirme başlatılamadı. Chrome adres çubuğunun sağında "Çoklu dosya indirme / Açılır pencere engellendi" simgesi varsa izin verin; ardından “Devam et” düğmesine basın.',
+              lastErr.code === 'NO_DOWNLOAD_EVENT' ? caseQueue.PAUSE.CHROME : 'USER'
             );
           }
         }
@@ -4649,8 +5007,9 @@
       const runWorker = async () => {
         while (true) {
           await this._waitIfPausedOrAborted(signal);
-          // A reload is due: no new document is started; the ones under way finish first.
-          if (this.refreshRequested || this._isRefreshDue()) {
+          // A reload is due, or a short work waits for the page: no new document is started; the ones under
+          // way finish first.
+          if (this.refreshRequested || this._isRefreshDue() || (cursor < itemsToDownload.length && (await this._isYieldDue()))) {
             this.refreshRequested = true;
             return;
           }
@@ -4662,10 +5021,15 @@
           await this._processItemWithRetries(itemsToDownload[idx], signal, statsTracker);
         }
       };
+      // A paused run whose page is given away stops waiting where it is; the others finish theirs first
+      const work = () => runWorker().catch((err) => {
+        if (!err || err.code !== 'SESSION_REFRESH') throw err;
+        this.refreshRequested = true;
+      });
 
       const workers = [];
       for (let w = 0; w < workerCount; w += 1) {
-        workers.push(runWorker());
+        workers.push(work());
       }
       await Promise.all(workers);
       if (this.refreshRequested) throw refreshSignal();
@@ -4849,6 +5213,8 @@
       this.abortController = new AbortController();
       const signal = this.abortController.signal;
 
+      // The page is this run's until its last file is written (_afterRun)
+      this.runOpen = true;
       this.runLogSince = Date.now();
       this.caseLogTitle = '';
       this.errorPageStreak = 0;
@@ -4871,6 +5237,12 @@
       this.runDownloadVia = '';
       this.finishSummary = null;
       this.refreshCount = 0;
+      this.resumedRun = false;
+      this.retryRun = false;
+      this.yieldOff = false;
+      this.yieldAsked = false;
+      // (The queue opened its case with lastQuery.)
+      this.refreshQuery = this._queryToReturn();
       this._alreadyCache = null;
       this.folderPresence = null;
       this.forceSkipExisting = false;
@@ -4949,7 +5321,7 @@
             : 'Evrak listesi hazırlanıyor...')
         });
         if (runPlan.recentSkipped > 0) {
-          this._log('info', `“Son 20 evrak” klasöründeki ${runPlan.recentSkipped} kayıt “Tüm Evraklar” altında da bulunduğu için ayrıca indirilmedi.`);
+          this._log('info', `“Son 20 evrak” klasöründeki ${runPlan.recentSkipped} kayıt “Tüm Evraklar” altında da bulunduğu için ayrıca indirilmedi; bu kayıtlar indirilecek evrak sayısına (${items.length}) dâhil değildir.`);
         }
 
         // 2) Paths for the whole list at once; waits for the user's choice when paths are too long.
@@ -5015,6 +5387,17 @@
     }
 
     async _afterRun() {
+      // Told at once: a work in another tab does not wait for the count below
+      this._emitStateUpdate();
+      try {
+        await this._closeRun();
+      } finally {
+        this.runOpen = false;
+        this._emitStateUpdate();
+      }
+    }
+
+    async _closeRun() {
       const ended = { [RUN_STATUS.COMPLETED]: 'tamam', [RUN_STATUS.COMPLETED_WITH_ERRORS]: 'hata', [RUN_STATUS.STOPPED]: 'iptal', [RUN_STATUS.ERROR]: 'hata' }[this.runStatus];
       if (ended) {
         const p = this.progress || {};
@@ -5038,7 +5421,6 @@
       this._closeBackgroundPortIfIdle();
       // In a queue the page is about to be reloaded for the next case: nothing is counted again.
       if (!this.queueRun) await this.refreshCurrentPageScan(false).catch(() => {});
-      this._emitStateUpdate();
     }
 
     /**
@@ -5058,20 +5440,23 @@
         }
       }
 
-      // The whole tree was walked: any stored "interrupted by session timeout" checkpoint is obsolete.
-      this.sessionCheckpoint = null;
-      await this._sendBgMessage(MSG.CLEAR_SESSION_CHECKPOINT, { caseHash: this.caseHash }).catch(() => {});
+      // (Not when only the documents that failed were tried again, before and after giving way.)
+      if (!this.retryRun) {
+        // The whole tree was walked: any stored "interrupted by session timeout" checkpoint is obsolete.
+        this.sessionCheckpoint = null;
+        await this._sendBgMessage(MSG.CLEAR_SESSION_CHECKPOINT, { caseHash: this.caseHash }).catch(() => {});
 
-      // The whole list was walked: it becomes the case's known documents ("new since the last
-      // download" is measured against it from now on).
-      await this._saveKnownDocs(items.map((it) => it.docHash), items);
+        // The whole list was walked: it becomes the case's known documents ("new since the last
+        // download" is measured against it from now on).
+        await this._saveKnownDocs(items.map((it) => it.docHash), items);
+      }
 
       // Parties and details are not kept over a reload (they are personal data); they are read
       // again for the case outputs.
-      if (this.refreshCount > 0 && !this.lastCaseDetails) {
+      if (this.resumedRun && !this.lastCaseDetails) {
         this.lastCaseDetails = await this._readCaseDetails(signal);
       }
-      if (this.refreshCount > 0 && !this.lastParties) {
+      if (this.resumedRun && !this.lastParties) {
         this.lastParties = await this._readParties(signal);
       }
       const outputs = await this._writeCaseOutputs(items);
@@ -5113,6 +5498,15 @@
     }
 
     async _downloadPages(items, totalPages, signal, statsTracker, verifyPages) {
+      this.downloading = true;
+      try {
+        await this._downloadEachPage(items, totalPages, signal, statsTracker, verifyPages);
+      } finally {
+        this.downloading = false;
+      }
+    }
+
+    async _downloadEachPage(items, totalPages, signal, statsTracker, verifyPages) {
       const byPage = new Map();
       for (const item of items) {
         if (item.runOutcome) continue;
@@ -5122,7 +5516,7 @@
       }
       for (const page of Array.from(byPage.keys()).sort((x, y) => x - y)) {
         await this._waitIfPausedOrAborted(signal);
-        if (this._isRefreshDue()) throw refreshSignal();
+        if (this._isRefreshDue() || (await this._isYieldDue())) throw refreshSignal();
         this.progress.currentPage = page;
         this.currentActionText = totalPages > 1
           ? `Sayfa ${page} / ${totalPages} indiriliyor...`
@@ -5162,8 +5556,47 @@
 
     _isRefreshDue() {
       if (!this.refreshEnabled || !this.settings.pageRefresh || this.runStatus !== RUN_STATUS.RUNNING) return false;
-      if (this.refreshCount > 0 && this.settledSinceLoad === 0) return false;
+      if (this.resumedRun && this.settledSinceLoad === 0) return false;
       return Date.now() - performance.timeOrigin >= this._refreshIntervalMs();
+    }
+
+    /**
+     * Whether a short work waits for the page: asked of the background before each document (or case of the
+     * watch). Not answered: the work under way goes on, the short one waits for the next one.
+     */
+    async _isYieldDue({ watch = false } = {}) {
+      if (this.runStatus !== RUN_STATUS.RUNNING || (!watch && (!this.refreshQuery || this.yieldOff))) return false;
+      const resp = await Promise.race([this._sendBgMessage(MSG.WORK_YIELD).catch(() => null), sleep(3000).then(() => null)]);
+      return Boolean(resp && resp.ok && resp.yield) && this.runStatus === RUN_STATUS.RUNNING;
+    }
+
+    /**
+     * How the page of a paused run can be given to another work: 'record' — the run is put away as before a
+     * page refresh; 'load' — nothing of it is in this page's memory only (the queue opens its case, or waits
+     * for the merge page, from its own record); '' — it cannot.
+     */
+    _pageCanBeGiven() {
+      if (this.yieldOff) return '';
+      if (this.awayRecord || (this.downloading && this.refreshQuery)) return 'record';
+      if (this.runOpen) return '';
+      if (this.queueMergeWait) return this.mergeJobTaken || this.mergeWaitReloaded ? 'load' : '';
+      return this.queueRun && !this.queueRun.opened ? 'load' : '';
+    }
+
+    /** The background tells that a short work waits for the page of this paused run. */
+    giveWay() {
+      const how = this.runStatus === RUN_STATUS.PAUSED && !this.yieldAsked ? this._pageCanBeGiven() : '';
+      if (!how) return { ok: true };
+      this.yieldAsked = true;
+      if (how === 'record') for (const r of this.pauseResolvers.splice(0, this.pauseResolvers.length)) r();
+      else this._sendBgMessage(MSG.QUEUE_RELOAD).catch(() => null);
+      return { ok: true };
+    }
+
+    /** The query the open case is found by again; null when it is not known. */
+    _queryToReturn() {
+      const q = this.lastQuery || portalQuery.readVisibleQueryForm();
+      return portalQuery.isValidQuery(q) ? q : null;
     }
 
     /** Decides at the start of the downloads whether this run can reload the page on the way. */
@@ -5172,22 +5605,35 @@
       this.refreshEnabled = false;
       // With the page refresh setting off the page is never reloaded to postpone the session's end:
       // when the session ends the run pauses and goes on after the user logs in again.
+      // (A short work the user asks for meanwhile is another matter: the run gives way to it: _isYieldDue.)
+      const q = query || this._queryToReturn();
+      this.refreshQuery = q;
       if (!this.settings.pageRefresh) return;
-      const q = query || this.lastQuery || portalQuery.readVisibleQueryForm();
       if (!q) {
         this._log('info', 'Dava dosyası sorgu sayfasından açılmadığı için indirme sırasında sayfa yenilenmeyecek; UYAP oturumu uzun indirmelerde sona erebilir.');
         return;
       }
-      this.refreshQuery = q;
       this.refreshEnabled = true;
     }
 
     /**
-     * Hands what the reloaded page needs to the service worker, which reloads the tab. Returns only
-     * when the page was not reloaded; the download then goes on without reloads.
+     * Hands what the reloaded page needs to the service worker, which reloads the tab: for the page refresh
+     * setting, or to give the page to a short work that waits. Returns only when the page was not
+     * reloaded; the download then goes on without reloads.
      */
-    async _performSessionRefresh(items, totalPages, signal) {
+    async _performSessionRefresh(items, totalPages, signal, { selection = null } = {}) {
       this.refreshRequested = false;
+      const paused = this._pauseToKeep();
+      const refresh = !paused && this._isRefreshDue();
+      const seen = new Set();
+      const hashes = [];
+      for (const it of items) {
+        const key = this._documentKeyOf(it);
+        const list = key && !seen.has(key) ? this.docHashes.get(key) : null;
+        if (!list || !list.length || !it.docHash) continue;
+        seen.add(key);
+        hashes.push([it.docHash, list]);
+      }
       const record = {
         v: refreshRecord.RECORD_VERSION,
         caseHash: this.caseHash,
@@ -5202,18 +5648,46 @@
           completed: this.progress.completed,
           skipped: this.progress.skipped,
           failed: this.progress.failed,
+          total: this.progress.total,
           startedAt: this.progress.startedAt
         },
+        paused,
+        refresh,
+        queue: Boolean(this.queueRun),
+        retry: Boolean(this.retryRun),
+        // For the summary at the end (the paths are those in the case folder)
+        approvals: this.archiveApprovals,
+        pdfCopies: this.pdfCopies.map(({ outcome, count, error, label }) => (error ? { outcome, count, error, label } : { outcome, count })),
+        // What the files saved so far hold (digests), for archives that repeat them; choices made in this run
+        fileHashes: hashes,
+        skipExisting: this.forceSkipExisting,
+        guardsOff: [this.errorStreakGuardOff, this.deniedGuardOff],
         runBytes: this.runBytes,
         typeChecks: this.typeChecks.slice(0, 200),
         downloadMode: this.downloadMode,
-        refreshCount: this.refreshCount + 1,
+        refreshCount: this.refreshCount + (refresh ? 1 : 0),
         // Selective or "only new" run: the identities chosen (no evrak_id, no titles).
-        runMode: this.runMode,
-        selection: this.runSelection ? Array.from(this.runSelection) : null
+        runMode: selection ? RUN_MODE.SELECTION : this.runMode,
+        selection: selection || (this.runSelection ? Array.from(this.runSelection) : null)
       };
-      this.currentActionText = 'Sayfa yenileme ayarı gereği sayfa yenileniyor...';
-      this._log('info', 'Sayfa yenileme ayarı gereği sayfa yenileniyor; dava dosyası yeniden açılıp indirme kaldığı yerden sürecek.');
+      await this._leavePage(record, signal, refresh);
+      if (this.runStatus === RUN_STATUS.RUNNING) this.currentActionText = 'Evraklar indiriliyor...';
+      this._emitStateUpdate();
+    }
+
+    /** Why this run is paused, for the page that puts it back so; null when it runs. */
+    _pauseToKeep() {
+      return this.runStatus === RUN_STATUS.PAUSED ? { reason: this.pauseReason || 'USER', banner: this._withoutCaseName(this.warningBanner), checkpoint: this.sessionCheckpoint } : null;
+    }
+
+    /** The run is put away and the page is loaded again. refresh: for the page refresh setting. Returns only when it was not. */
+    async _leavePage(record, signal, refresh) {
+      this.yieldAsked = false;
+      const why = refresh ? 'Sayfa yenileme ayarı gereği sayfa yenileniyor' : 'Bekleyen kısa bir işe yer verilmek üzere sayfa yenileniyor';
+      if (refresh || !record.paused) this.currentActionText = `${why}...`;
+      this._log('info', record.paused
+        ? 'Duraklatılmış indirme, sekmesini bekleyen kısa bir işe bırakıyor; iş bitince yine duraklatılmış olarak bekleyecek.'
+        : `${why}; dava dosyası yeniden açılıp indirme kaldığı yerden sürecek.`);
       if (this.writeTarget) this._saveCaseLog();
       this._emitStateUpdate();
       let resp = null;
@@ -5223,7 +5697,9 @@
         resp = { ok: false, error: err && err.message ? err.message : String(err) };
       }
       if (resp && resp.ok) {
-        this._activity({ k: 'portal', o: 'sayfa-yenileme-basladi', m: 'Sayfa yenileme ayarı gereği sayfa yenileniyor', a: { yenileme: record.refreshCount, evrak: this.progress.total || undefined, inen: this.progress.completed || undefined } });
+        this._activity(refresh
+          ? { k: 'portal', o: 'sayfa-yenileme-basladi', m: 'Sayfa yenileme ayarı gereği sayfa yenileniyor', a: { yenileme: record.refreshCount, evrak: this.progress.total || undefined, inen: this.progress.completed || undefined } }
+          : { k: 'portal', o: 'ara-verme-basladi', m: 'İndirme, bekleyen kısa bir işe yer verdi', a: { evrak: this.progress.total || undefined, inen: this.progress.completed || undefined } });
         // The tab is being reloaded: this page's work ends here.
         await sleep(20000, signal);
         this._log('warn', 'Sayfa yenilenemedi; indirme bu sayfada, yenileme yapılmadan sürüyor.');
@@ -5234,12 +5710,15 @@
       }
       await this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
       this.refreshEnabled = false;
-      this.currentActionText = 'Evraklar indiriliyor...';
-      this._emitStateUpdate();
+      this.yieldOff = true;
+      this.yieldAsked = false;
     }
 
-    /** On load: a page Kâtip reloaded to keep the session alive goes back to the case and on. */
-    async _resumeIfRefreshed() {
+    /**
+     * On load: a page Kâtip reloaded goes back to the case and on. paused: the run is put back as it was
+     * paused, and nothing is done on the portal until the user goes on with it (null: as the record tells).
+     */
+    async _resumeIfRefreshed({ paused = null } = {}) {
       let record = null;
       try {
         const resp = await this._sendBgMessage(MSG.TAKE_REFRESH_RECORD);
@@ -5256,21 +5735,91 @@
         await this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
         return;
       }
-      const queueRun = await this._attachQueueRun(record.caseHash);
+      const pause = paused === null ? Boolean(record.paused) : paused;
+      const queueRun = await this._attachQueueRun(record.caseHash, pause);
+      if (record.queue && !queueRun) {
+        // Its queue was stopped meanwhile: it is not gone on with as a download of its own
+        await this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
+        return;
+      }
       if (!queueRun) {
-        await this._resumeAfterRefresh(record);
+        await this._resumeAfterRefresh(record, pause);
         return;
       }
       this.queueWaiting = true;
       try {
-        await this._resumeAfterRefresh(record);
+        await this._resumeAfterRefresh(record, pause);
         await this._finishQueueCase();
       } finally {
         this.queueWaiting = false;
       }
     }
 
-    async _resumeAfterRefresh(record) {
+    /** A run that paused as the session ended is offered to go on once the user is logged in, as when its page holds nothing of it. */
+    async _offerQueueAgain() {
+      for (const until = Date.now() + 10000; !portalQuery.isMenuShown() && Date.now() < until;) await sleep(500);
+      if (this.runStatus === RUN_STATUS.PAUSED && portalQuery.isMenuShown() && !pageState.isSessionEndedPage()) await this._askLineAfterLogin();
+    }
+
+    /** The run as it was paused, before anything of it is told. */
+    _showPaused(record) {
+      const was = record.paused || {};
+      const q = this.queueRun ? this.queue : null;
+      this.runStatus = RUN_STATUS.PAUSED;
+      this.pauseReason = was.reason || (q && q.pauseReason) || 'USER';
+      this.warningBanner = was.banner || (q && q.pauseText) || '';
+      this.sessionCheckpoint = was.checkpoint || null;
+      this.currentActionText = 'İndirme duraklatıldı. “Devam et” ile kaldığı yerden sürer.';
+      this.awayRecord = record;
+    }
+
+    /** A run put back paused waits here for the user; its page may be asked for by another short work meanwhile. */
+    async _waitRestored(record, signal) {
+      this._log('info', 'Sayfa yenilendi; duraklatılmış indirme yine duraklatılmış olarak bekliyor.');
+      this._offerQueueAgain().catch(() => {});
+      await this._waitHere(record, signal);
+    }
+
+    /**
+     * Waits while paused without the case open: when a short work asks for the page, the record is put away again.
+     * While it waits, only the lean record stays (the entries are in this page's memory); gone on with, the whole
+     * one is kept again until the case is open: the portal's menu may load the page on the way.
+     */
+    async _waitHere(record, signal) {
+      const keep = (r) => this._sendBgMessage(MSG.SAVE_REFRESH_RECORD, { record: r, stay: true }).catch(() => null);
+      const waits = this.runStatus === RUN_STATUS.PAUSED;
+      const reason = this.pauseReason;
+      this.awayRecord = record;
+      try {
+        if (waits) await keep({ ...refreshRecord.leanRecord(record), paused: this._pauseToKeep() });
+        for (;;) {
+          try {
+            await this._waitIfPausedOrAborted(signal);
+            // “Sonraki evrakları dene”: the document that failed is tried once more, then the run goes on past such ones
+            if (waits && this.streakDecision === 'skip' && ['ERROR_STREAK', 'SESSION_MAYBE'].includes(reason)) {
+              this.errorStreakGuardOff = true;
+              if (reason === 'SESSION_MAYBE') this.deniedGuardOff = true;
+            }
+            if (waits) {
+              record.guardsOff = [this.errorStreakGuardOff, this.deniedGuardOff];
+              await keep({ ...record, paused: null });
+            }
+            return;
+          } catch (err) {
+            if (!err || err.code !== 'SESSION_REFRESH') throw err;
+            await this._leavePage({ ...record, paused: this._pauseToKeep(), refresh: false }, signal, false);
+          }
+        }
+      } finally {
+        this.awayRecord = null;
+      }
+    }
+
+    async _resumeAfterRefresh(record, paused = false) {
+      this.runOpen = true;
+      this.resumedRun = true;
+      this.yieldOff = false;
+      this.yieldAsked = false;
       this.abortController = new AbortController();
       const signal = this.abortController.signal;
       this.settings = sanitizeSettings(record.settings);
@@ -5280,8 +5829,15 @@
       this.lastError = '';
       this.finishSummary = null;
       this.folderPresence = null;
+      this.retryRun = record.retry === true;
+      this.archiveApprovals = Array.isArray(record.approvals) ? record.approvals : [];
+      this.pdfCopies = Array.isArray(record.pdfCopies) ? record.pdfCopies : [];
       this.caseHash = record.caseHash;
-      this.refreshCount = Math.max(1, Number(record.refreshCount) || 1);
+      this.refreshCount = Number(record.refreshCount) || 0;
+      this.forceSkipExisting = record.skipExisting === true;
+      [this.errorStreakGuardOff, this.deniedGuardOff] = Array.isArray(record.guardsOff) ? record.guardsOff.map(Boolean) : [false, false];
+      // Known before it is looked at: what waits for its merged PDF is written there when the run is stopped now
+      this.writeTarget = record.writeTarget || null;
       this.refreshQuery = record.query;
       this.runMode = Object.values(RUN_MODE).includes(record.runMode) ? record.runMode : RUN_MODE.ALL;
       this.runSelection = this.runMode !== RUN_MODE.ALL && Array.isArray(record.selection) ? new Set(record.selection) : null;
@@ -5291,7 +5847,7 @@
       if (record.downloadMode) this.downloadMode = record.downloadMode;
       const kept = record.progress || {};
       this.progress = {
-        total: Array.isArray(record.items) ? record.items.length : 0,
+        total: Number(kept.total) || (Array.isArray(record.items) ? record.items.length : 0),
         completed: Number(kept.completed) || 0,
         skipped: Number(kept.skipped) || 0,
         failed: Number(kept.failed) || 0,
@@ -5301,22 +5857,26 @@
         startedAt: Number(kept.startedAt) || Date.now()
       };
       this.downloadsSincePress = this.progress.completed;
-      this.currentActionText = 'Oturum yenileniyor: sayfanın yüklenmesi bekleniyor...';
+      this.currentActionText = `${record.refresh ? 'Oturum yenileniyor' : 'İndirme sürdürülüyor'}: sayfanın yüklenmesi bekleniyor...`;
+      if (paused) this._showPaused(record);
       this._ensureBackgroundPort();
-      this._log('info', `Sayfa yenileme ayarı gereği sayfa yenilendi (${this.refreshCount}. yenileme); dava dosyası yeniden açılıyor.`);
+      if (!paused) this._log('info', record.refresh ? `Sayfa yenileme ayarı gereği sayfa yenilendi (${this.refreshCount}. yenileme); dava dosyası yeniden açılıyor.` : 'Sayfa yenilendi; ara veren indirme için dava dosyası yeniden açılıyor.');
       this._emitStateUpdate();
 
       try {
+        if (paused) await this._waitRestored(record, signal);
         this.writeTarget = record.writeTarget ? await this._resolveWriteTarget(record.writeTarget) : null;
         await bridge.prepare();
 
         const inspected = await this._navigateBackToCase(record, signal);
+        if (this.queueRun) this.queueRun.opened = true;
         this.caseInfo = inspected.caseInfo;
         this.sessionPlanner = null;
         this.sessionSeenEvrakIds.clear();
         await this._sendBgMessage(MSG.CLEAR_REFRESH_RECORD).catch(() => {});
         this._log('info', 'Dava dosyası yeniden açıldı; indirme kaldığı yerden sürüyor.');
-        this._activity({ k: 'portal', o: 'sayfa-yenileme-dondu', m: 'Sayfa yenilendi; dava dosyası yeniden açıldı, indirme sürüyor', a: { yenileme: this.refreshCount, evrak: this.progress.total || undefined, inen: this.progress.completed || undefined }, s: 'tamam' });
+        if (!record.refresh) this._activity({ k: 'portal', o: 'ara-verme-bitti', m: 'Ara veren indirme için dava dosyası yeniden açıldı, indirme sürüyor', a: { evrak: this.progress.total || undefined, inen: this.progress.completed || undefined }, s: 'tamam' });
+        else this._activity({ k: 'portal', o: 'sayfa-yenileme-dondu', m: 'Sayfa yenilendi; dava dosyası yeniden açıldı, indirme sürüyor', a: { yenileme: this.refreshCount, evrak: this.progress.total || undefined, inen: this.progress.completed || undefined }, s: 'tamam' });
         this.runLogSince = this.runLogSince || Date.now();
 
         const totalPages = Math.max(1, (inspected.pagination && inspected.pagination.totalPages) || 1);
@@ -5325,8 +5885,10 @@
         const failedErrors = new Map(Array.isArray(record.failedErrors) ? record.failedErrors : []);
         // Outcome of every entry settled before the reload, by its identity (docHash).
         const settled = new Map();
-        for (const it of Array.isArray(record.items) ? record.items : []) {
-          if (it && it.runOutcome && it.docHash) settled.set(it.docHash, it.runOutcome);
+        const savedNos = new Map();
+        for (const [h, outcome, no] of refreshRecord.outcomesOf(record)) {
+          settled.set(h, outcome);
+          if (no) savedNos.set(h, no);
         }
 
         let items = null;
@@ -5348,6 +5910,7 @@
             await this._planScannedItems(items, signal, { interactive: this._mayAskNaming() });
             items.forEach((it) => {
               it.runOutcome = settled.get(it.docHash) || '';
+              if (savedNos.has(it.docHash)) it.savedGlobalNo = savedNos.get(it.docHash);
             });
             // The known documents are unchanged until this run ends: new ones are marked again,
             // and the selection of the run applies to the list read now.
@@ -5356,6 +5919,8 @@
             this._applyRunSelection(items, { quiet: true });
           }
           this._adoptResumedItems(items, failedErrors);
+          const hashes = new Map(Array.isArray(record.fileHashes) ? record.fileHashes : []);
+          for (const it of items) if (hashes.has(it.docHash) && !this.docHashes.has(this._documentKeyOf(it))) this.docHashes.set(this._documentKeyOf(it), hashes.get(it.docHash));
           // The case folder is known from the paths planned again (the kept list holds no paths).
           if (!this.caseLogTitle) this._beginCaseLog(items, { resumed: true });
           try {
@@ -5366,6 +5931,7 @@
             this._log('warn', 'Dava dosyasının evrak listesi sayfa yenilendikten sonra değişmiş; sayfalar yeniden okunuyor.');
             for (const it of items) {
               if (it.runOutcome && it.docHash) settled.set(it.docHash, it.runOutcome);
+              if (it.savedGlobalNo) savedNos.set(it.docHash, it.savedGlobalNo);
             }
             items = null;
           }
@@ -5415,7 +5981,8 @@
      * downloaded with (then by its esas no), as the queue opens its cases; the folder sync page
      * opened next reads it. Nothing is started while another work runs in this tab.
      */
-    openCaseForSync() {
+    async openCaseForSync() {
+      await this._pageFree();
       if (this._isRunActive() || this.queueRun || this.queueWaiting || this.watchRun || this.hideRunning) {
         throw new Error('UYAP sekmesinde süren bir işlem var; bittikten sonra yeniden deneyin.');
       }
@@ -5432,28 +5999,43 @@
      * reloads the portal's menu makes. The portal's own question is answered only as the user said on
      * the extension's page, where it was shown to them (_answerPortal).
      */
-    runHideJob() {
-      if (this._watchBusy() || this.syncOpening || this.hideRunning) {
+    async runHideJob({ again = false, at = 0 } = {}) {
+      // again: told to go on with a work begun before, which this page may do already. (A new work waits
+      // until the one before it, whose last step is still being answered, lets the page go.)
+      if (again && this.hideRunning) return this.getPublicState();
+      if (!(await this._pageFree()) || this._watchBusy() || this.syncOpening || this.hideRunning) {
+        // Closed here too: the background may have stopped while this was waited for
+        await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', at, result: { error: 'UYAP sekmesinde süren bir işlem vardı.' } }).catch(() => null);
         throw new Error('UYAP sekmesinde süren bir işlem var; bittikten sonra yeniden deneyin.');
       }
-      Promise.resolve().then(() => this._continueHideJob()).catch((err) => {
+      Promise.resolve().then(() => this._continueHideJob(at)).catch((err) => {
         this._log('error', `Dava dosyası gizleme: ${(err && err.message) || err}`, { general: true });
       });
       return this.getPublicState();
     }
 
-    async _continueHideJob() {
+    /**
+     * Every step tells which work it belongs to (at): the background may have ended that work and begun
+     * another in this tab, which a late step must not touch. A page loaded again does not know it before
+     * its first step is answered.
+     */
+    async _continueHideJob(at = 0) {
       const HIDE_CUT_LOG = 'Dava dosyası gizleme: bir adım tamamlanamadığı için işlem yarıda kaldı. Kalan dava dosyaları için işlem yapılmadı; sonuç Kâtip’in gizleme sayfasındadır.';
       const HIDE_CUT_TEXT = 'İşlem yarıda kaldı: bir adım tamamlanamadı (Kâtip’in arka planından yanıt gelmedi ya da adım hata verdi).';
       if (this.hideRunning || this.syncOpening || this._watchBusy()) return false;
-      const first = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'begin' }).catch(() => null);
+      // (Set before the first step is asked for: told to begin twice, it works once.)
+      this.hideRunning = true;
+      const first = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'begin', at }).catch(() => null);
       // Not answered at all: were the work this tab's, its record would say “running” with nobody working
       // on it. It is closed (the background does nothing when the work is over or is not this tab's).
       if (!first) {
-        const closed = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', result: { error: HIDE_CUT_TEXT } }).catch(() => null);
+        const closed = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', at, result: { error: HIDE_CUT_TEXT } }).catch(() => null);
         if (closed && closed.ok) this._log('warn', HIDE_CUT_LOG, { general: true });
       }
-      if (!first || !first.ok || !first.job || first.job.state !== 'running') return false;
+      if (!first || !first.ok || !first.job || first.job.state !== 'running') {
+        this.hideRunning = false;
+        return false;
+      }
       this.hideRunning = true;
       this._ensureBackgroundPort();
       const controller = new AbortController();
@@ -5464,6 +6046,7 @@
       try {
         await Promise.race([bridge.prepare().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 10000))]);
         let job = first.job;
+        at = job.at;
         for (;;) {
           const item = job.items[job.i];
           if (!item) break;
@@ -5475,17 +6058,18 @@
           } catch (err) {
             if (err && err.name === 'AbortError') throw err;
             if (err && err.code === 'SESSION_EXPIRED') {
-              const told = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', result: { error: 'UYAP oturumu sona erdi.' } }).catch(() => null);
+              await this._sessionOver();
+              const told = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', at, result: { error: 'UYAP oturumu sona erdi.' } }).catch(() => null);
               if (told && told.ok) open = false;
               this._log('warn', 'Dava dosyası gizleme: UYAP oturumu sona erdiği için işlem yarıda kaldı.', { general: true });
               break;
             }
             result = { outcome: 'failed', error: this._withoutCaseName((err && err.message) || String(err)) };
           }
-          const next = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'item', result }).catch(() => null);
+          const next = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'item', at, result }).catch(() => null);
           if (over(next)) open = false;
           if (!next || !next.ok || !next.job || next.job.state !== 'running') break;
-          const again = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'begin' }).catch(() => null);
+          const again = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'begin', at }).catch(() => null);
           if (over(again)) open = false;
           if (!again || !again.ok || !again.job || again.job.state !== 'running') break;
           job = again.job;
@@ -5495,7 +6079,7 @@
         // time limit and every other work in every UYAP tab would be refused meanwhile. It is closed as
         // cut off (the background does nothing when the work is over or is not this tab's).
         if (open) {
-          const closed = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', result: { error: HIDE_CUT_TEXT } }).catch(() => null);
+          const closed = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'fail', at, result: { error: HIDE_CUT_TEXT } }).catch(() => null);
           if (closed && closed.ok) this._log('warn', HIDE_CUT_LOG, { general: true });
         }
         this.hideRunning = false;
@@ -5509,7 +6093,7 @@
     /**
      * The portal's question, after its button was pressed. The first question of the work is shown on
      * the extension's page that started it (MSG.HIDE_JOB_STEP 'asked') and the user's answer there is
-     * awaited (5 minutes, as the background tells; then taken as no). With the user's yes every question of the
+     * awaited (for the time the background tells; then taken as no). With the user's yes every question of the
      * work is answered with “Onayla”; otherwise with “İptal”, and nothing is done.
      * { answer: 'yes' | 'no' | 'none' (no question came) | 'failed' (the button was not found), other }
      * other: this question is not the one the user saw.
@@ -5522,11 +6106,16 @@
       let consent = job.consent;
       let seen = job.question || '';
       if (consent !== 'yes') {
-        const asked = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'asked', result: { text } }).catch(() => null);
+        const asked = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'asked', at: job.at, result: { text } }).catch(() => null);
         seen = (asked && asked.job && asked.job.question) || text;
         this.currentActionText = `${prefix}Kâtip penceresinde onayınız bekleniyor; portalın sorusu orada gösterilir.`;
         this._emitStateUpdate();
-        consent = await this._waitHideConsent(signal);
+        consent = await this._waitHideConsent(signal, job.at);
+      }
+      // Cancelled on a page of Kâtip since the answer was given: the open question is turned down
+      if (consent === 'yes') {
+        const still = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'consent', at: job.at }).catch(() => null);
+        if (!still || !still.ok || still.consent !== 'yes') consent = 'no';
       }
       // Only the question the user saw is answered in the user's name; it is read again as the button is pressed
       if (consent === 'yes' && seen === text) {
@@ -5543,10 +6132,10 @@
     }
 
     /** The user's answer on the extension's page: 'yes' or 'no' (also when none came in time). */
-    async _waitHideConsent(signal) {
+    async _waitHideConsent(signal, at) {
       const end = Date.now() + HIDE_CONSENT_MS;
       while (Date.now() < end) {
-        const r = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'consent' }).catch(() => null);
+        const r = await this._sendBgMessage(MSG.HIDE_JOB_STEP, { op: 'consent', at }).catch(() => null);
         if (r && r.ok && (r.consent === 'yes' || r.consent === 'no')) return r.consent;
         if (r && !r.ok) return 'no';
         await sleep(700, signal);
@@ -5682,6 +6271,7 @@
             ? 'Dava portaldaki sorguda bulunamadı. Davayı UYAP’ta kendiniz açıp eklenti penceresindeki “Eşitle” ile eşitleyebilirsiniz.'
             : `Dava açılamadı: ${(lastErr && lastErr.message) || lastErr}`;
           this._log('warn', `Eşitleme için dava açılamadı: ${(lastErr && lastErr.message) || lastErr}`, { general: true });
+          if (lastErr.code === 'SESSION_EXPIRED') await this._sessionOver();
           await this._sendBgMessage(MSG.SYNC_OPEN_STEP, { op: 'fail', error: text }).catch(() => null);
           return true;
         }
@@ -5845,9 +6435,9 @@
      * tries again from whatever page is shown then.
      */
     async _navigateBackToCase(record, signal) {
-      const hooks = this._navigationHooks('Oturum yenileniyor: ');
+      const hooks = this._navigationHooks(record.refresh ? 'Oturum yenileniyor: ' : 'İndirme sürdürülüyor: ');
       for (;;) {
-        await this._waitIfPausedOrAborted(signal);
+        await this._waitHere(record, signal);
         try {
           await navigation.navigateToCase({
             caseHash: record.caseHash,
@@ -5884,6 +6474,7 @@
               : `${err && err.message ? err.message : 'Dava dosyası açılamadı.'} Dava dosyası elle açılıp “Devam et” düğmesine basılmalıdır; indirme kaldığı yerden sürer.`,
             expired ? 'SESSION_EXPIRED' : 'REFRESH_FAILED'
           );
+          this.awayRecord = record;
           this.currentActionText = 'Sayfa yenilendikten sonra dava dosyası açılamadı; kullanıcı bekleniyor.';
           this._sendBgMessage(MSG.SET_BADGE_STATE, { text: '!', color: '#dc2626' }).catch(() => {});
           this._emitStateUpdate();
@@ -5927,7 +6518,8 @@
       const resp = await this._sendBgMessage(MSG.QUEUE_ACTION, { action });
       if (resp && resp.ok) {
         this.queue = resp.queue || null;
-        this.queueIsMine = true;
+        // (Cases may be added from another tab: the queue stays with the one that runs it.)
+        if (action.type !== 'add') this.queueIsMine = true;
         this._emitStateUpdate();
       }
       return resp || { ok: false };
@@ -5968,12 +6560,13 @@
         if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || this.runStatus === RUN_STATUS.STOPPING || this.queueRun || this.queueWaiting || this.queueMergeWait) {
           throw new Error('Bu sekmede bir indirme ya da tarama sürüyor. Duruşmalar, o bittikten sonra sorgulanabilir.');
         }
-        await this._loadQueue();
-        if (this.queue && caseQueue.isActive(this.queue)) {
-          throw new Error('Sürmekte olan bir dava kuyruğu var. Duruşmalar, kuyruk bittikten ya da durdurulduktan sonra sorgulanabilir.');
-        }
       }
+      const begins = !this._hearingsRunning();
       this.hearingLeaseUntil = Date.now() + HEARING_LEASE_MS;
+      if (begins) this.hearingsStopped = false;
+      this.hearingsEnded = false;
+      // Told at every step: the lease goes on
+      this._emitStateUpdate();
       if (this.hearingStepController) this.hearingStepController.abort();
       const controller = new AbortController();
       this.hearingStepController = controller;
@@ -5990,6 +6583,7 @@
         return { rows: res.rows, total: res.total, days: res.days, limitReached: res.limitReached, limit: caseList.LIST_LIMIT };
       } catch (err) {
         if (err && err.name === 'AbortError') return { failed: true, code: 'ABORTED', message: 'İşlem durduruldu.' };
+        if (err && err.code === 'SESSION_EXPIRED') await this._sessionOver();
         return { failed: true, code: (err && err.code) || '', message: (err && err.message) || String(err) };
       } finally {
         if (this.hearingStepController === controller) this.hearingStepController = null;
@@ -6000,7 +6594,11 @@
     /** The step under way is stopped; with end, the run is over and other work is allowed again. */
     stopHearings(message) {
       if (this.hearingStepController) this.hearingStepController.abort();
-      if (message && message.end) this.hearingLeaseUntil = 0;
+      if (message && message.end) {
+        this.hearingLeaseUntil = 0;
+        this.hearingsEnded = true;
+        this._emitStateUpdate();
+      } else this.hearingsStopped = true;
       return { stopped: true };
     }
 
@@ -6039,9 +6637,19 @@
     }
 
     async startQueue(cases, queries, { onlyNew = false } = {}) {
-      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) throw new Error('Bu sekmede bir indirme ya da tarama sürüyor; bitince yeniden denenmelidir.');
       const qs = Array.isArray(queries) ? queries : [];
       if (!qs.length || !qs.every((q) => portalQuery.isValidQuery(q))) throw new Error('Dava listesinin sorgu bilgisi okunamadı; liste yeniden okunmalıdır.');
+      // One queue at a time: more cases go to the end of the one under way (it keeps its settings)
+      const now = await this._loadQueue();
+      if (caseQueue.isActive(now)) {
+        const added = await this._queueAction({ type: 'add', cases, queries: qs, onlyNew: onlyNew === true });
+        if (!added.ok) throw new Error('Seçilen davalar zaten kuyrukta bekliyor.');
+        const n = added.queue.cases.filter((c) => !caseQueue.isFinal(c.status)).length - now.cases.filter((c) => !caseQueue.isFinal(c.status)).length;
+        const text = `${n > 0 ? `${n} dava` : 'Seçilen davalar'} ${now.state === caseQueue.QUEUE_STATE.PAUSED ? 'duraklatılmış' : 'süren'} dava kuyruğunun sonuna eklendi.`;
+        this._log('info', text, { general: true });
+        return { ...this.getPublicState(), told: text };
+      }
+      if (this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING) throw new Error('Bu sekmede bir indirme ya da tarama sürüyor; bitince yeniden denenmelidir.');
       const writeTarget = await this._resolveWriteTarget('');
       // The queue keeps the settings as they are stored now, to its end.
       await this._loadInitialSettings();
@@ -6075,9 +6683,11 @@
       const busy = this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING;
       if (busy && !(this.queueRun || this.queueWaiting)) throw new Error('Bu sekmede bir indirme ya da tarama sürüyor.');
       if (!busy) await this._resolveWriteTarget('');
+      const was = await this._loadQueue();
       const resp = await this._queueAction({ type: 'retry', hs });
       if (!resp.ok) throw new Error('Yeniden denenecek dava bulunamadı.');
-      if (!busy) this._afterQueueWake(resp.queue);
+      // A queue that runs takes them in its course (it may have given way to another work in this tab)
+      if (!busy && !(was && was.state === caseQueue.QUEUE_STATE.RUNNING)) this._afterQueueWake(resp.queue);
       return this.getPublicState();
     }
 
@@ -6099,16 +6709,17 @@
     }
 
     /** Skips the case under way (“skip”) or puts it at the end of the queue (“defer”). */
-    async leaveQueueCase(how) {
+    async leaveQueueCase(how, stay = false) {
       if (!this.queueRun || !this._isRunActive()) throw new Error('Şu anda indirilen bir kuyruk davası yok.');
-      this._leaveQueueCase(how === 'defer' ? 'defer' : 'skip');
+      this._leaveQueueCase(how === 'defer' ? 'defer' : 'skip', stay);
       return this.getPublicState();
     }
 
-    _leaveQueueCase(action) {
+    /** stay: a queue the user has paused stays paused (its case is only taken out). */
+    _leaveQueueCase(action, stay = false) {
       if (!this.queueRun) return;
       this.queueRun.action = action;
-      if (this.runStatus === RUN_STATUS.PAUSED) this._queueAction({ type: 'resume' }).catch(() => {});
+      if (this.runStatus === RUN_STATUS.PAUSED && !stay) this._queueAction({ type: 'resume' }).catch(() => {});
       this._log('info', action === 'skip' ? 'Dava atlandı.' : action === 'defer' ? 'Dava kuyruğun sonuna bırakıldı.' : 'Dava yeniden açılacak.');
       this._abortRun();
     }
@@ -6167,13 +6778,14 @@
       }
     }
 
-    /** After a session refresh in the middle of a queue's case: the run belongs to that case. */
-    async _attachQueueRun(caseHash) {
+    /** After the page was loaded again in the middle of a queue's case: the run belongs to that case. */
+    async _attachQueueRun(caseHash, paused = false) {
       const q = await this._loadQueue();
       if (!q || !this.queueIsMine || !caseQueue.isActive(q) || q.current !== caseHash) return null;
-      if (q.state === caseQueue.QUEUE_STATE.PAUSED) await this._queueAction({ type: 'resume' });
+      if (q.state === caseQueue.QUEUE_STATE.PAUSED && !paused) await this._queueAction({ type: 'resume' });
       const c = caseQueue.findCase(q, caseHash);
-      this.queueRun = { h: caseHash, action: '', decision: Boolean(c && c.decision), merge: false, opened: true };
+      // (opened: its window is open again only once the run was gone on with)
+      this.queueRun = { h: caseHash, action: '', decision: Boolean(c && c.decision), merge: false, opened: !paused };
       return this.queueRun;
     }
 
@@ -6224,7 +6836,7 @@
       }
       if (!problem) {
         // A queue of the watch (“Yenileri indir”) downloads the documents new since the last download.
-        await this.startBatch(null, { onlyNew: q.onlyNew === true });
+        await this.startBatch(null, { onlyNew: (typeof c.onlyNew === 'boolean' ? c.onlyNew : q.onlyNew) === true });
       } else if (problem.name !== 'AbortError') {
         this.lastError = problem.message || String(problem);
         this.lastErrorCode = problem.code || '';
@@ -6375,6 +6987,7 @@
       const before = reloadedHere ? RUN_STATUS.COMPLETED : this.runStatus;
       const signal = this._beginQueueWork('Dava kuyruğu: birleşik PDF sayfasının işini bitirmesi bekleniyor...');
       this.queueMergeWait = true;
+      this.mergeWaitReloaded = reloadedHere;
       let ended = null;
       try {
         while (!ended) {
@@ -6432,8 +7045,7 @@
     _watchBusy() {
       return this._isRunActive() || this.runStatus === RUN_STATUS.SCANNING || this.runStatus === RUN_STATUS.STOPPING ||
         Boolean(this.queueRun || this.queueWaiting || this.queueMergeWait || this.watchRun || this.namingDecision || this.hideRunning) ||
-        this._hearingsRunning() ||
-        Boolean(this.queue && this.queueIsMine && this.queue.state === caseQueue.QUEUE_STATE.RUNNING);
+        this._hearingsRunning();
     }
 
     /**
@@ -6441,9 +7053,12 @@
      * to the background, which says whether it starts a UYAP session in which the user is to be
      * asked about the due cases; the login or error page tells that the session has ended.
      */
-    async _continueWatch() {
+    async _continueWatch({ mayRun = true } = {}) {
+      const told = this._tellLoggedIn().catch(() => {});
       const st = await this._watchState();
-      if (st && st.run && st.run.tabId === st.tabId) {
+      // (Not when another work has the turn: its page load is not this check's.)
+      if (st && st.run && st.run.tabId === st.tabId && !(st.run.away && !mayRun && !(await this._lineBusy()))) {
+        if (!mayRun) return;
         if (!isAgreementAccepted(await readAgreementRecord())) return;
         await this._runWatchCheck(st.run.id);
         return;
@@ -6456,22 +7071,29 @@
       const until = Date.now() + 10000;
       while (!portalQuery.isMenuShown() && Date.now() < until) await sleep(500);
       if (!portalQuery.isMenuShown()) return;
+      await told;
       const idle = await this._watchIdle();
-      // A queue of this tab that paused when the session ended: offered to go on, only by the user.
-      if (idle && (await this._askQueueAfterLogin())) return;
+      // The line stopped when the session ended or the tab left the portal: offered to go on, only by the user.
+      if (idle && (await this._askLineAfterLogin())) return;
       const answer = await this._sendBgMessage(MSG.WATCH_PORTAL, { idle }).catch(() => null);
       if (answer && answer.ask && Array.isArray(answer.due) && (answer.due.length || answer.listDue)) {
         this._askWatchCheck(answer.due, answer.listDue === true).catch((err) => this._log('error', `Dava takibi: ${(err && err.message) || err}`, { general: true }));
       }
     }
 
+    /** Logged in: the line may be asked about, and a run the user had paused, put away as the session ended, gets this page back. */
+    async _tellLoggedIn() {
+      for (const until = Date.now() + 10000; !portalQuery.isMenuShown() && Date.now() < until;) await sleep(500);
+      if (portalQuery.isMenuShown() && !pageState.isSessionEndedPage()) await this._sendBgMessage(MSG.WORK_RELEASE, { login: true });
+    }
+
     /**
-     * Whether this page may ask about what fell due. Cases being hidden (in whichever tab), a case being
-     * opened for a sync: nothing is asked now, and the question is not spent either (the background marks
-     * it as asked when it answers “ask”).
+     * Whether this page may ask about what fell due. While a work goes on or waits (in whichever UYAP tab)
+     * nothing is asked, and the question is not spent either (the background marks it as asked when it
+     * answers “ask”): a check that begins by itself never goes before what the user asked for.
      */
     async _watchIdle() {
-      return !this._watchBusy() && isAgreementAccepted(await readAgreementRecord()) && !PORTAL_WORK.refusal(MSG.WATCH_CHECK, await this._keptWork());
+      return !this._watchBusy() && isAgreementAccepted(await readAgreementRecord()) && !(await this._lineBusy());
     }
 
     /**
@@ -6479,7 +7101,8 @@
      * asks once about what fell due (when it is looked at); nothing starts by itself.
      */
     async _watchTimeCame() {
-      if (this.watchAsking || pageState.isSessionEndedPage() || !portalQuery.isMenuShown()) return;
+      // (Another question of Kâtip on this page, that of a paused queue, is not taken away: asked at a later load.)
+      if (this.watchAsking || this.lineAsking || this.watchNotice.open || pageState.isSessionEndedPage() || !portalQuery.isMenuShown()) return;
       const st = await this._watchState();
       if (st && st.run) return;
       const idle = await this._watchIdle();
@@ -6490,28 +7113,61 @@
     }
 
     /**
-     * The user logged in again after the session ended while a queue of this tab ran: it is not
-     * started by itself; the page asks (“Kuyruğu sürdür”). True when the question was shown.
+     * The user is logged in again after the line of works stopped (the session ended, the tab left the portal
+     * or was closed): nothing of it goes on by itself; the page asks once for all of it (“Sürdür”; “Sonra”:
+     * not asked again until the line stops anew). True when the question was shown.
      */
-    async _askQueueAfterLogin() {
-      const q = await this._loadQueue().catch(() => null);
-      if (!q || !this.queueIsMine || q.state !== caseQueue.QUEUE_STATE.PAUSED || q.pauseReason !== caseQueue.PAUSE.SESSION) return false;
-      this._runInBackground(async () => {
+    async _askLineAfterLogin() {
+      if (this.lineAsking) return true;
+      const heldNow = async () => {
+        const line = await this._sendBgMessage(MSG.PORTAL_BUSY).catch(() => null);
+        return line && line.ok && line.held && line.held.count ? line.held : null;
+      };
+      if (!(await heldNow())) return false;
+      // (Not _runInBackground: an unanswered question does not keep the page from other works.)
+      const asking = async () => {
         await this._whenVisible();
+        // Looked at later: answered on another page meanwhile, or fewer works are left
+        const held = await heldNow();
+        if (!held) return;
         const choice = await this.watchNotice.show({
-          title: 'Kâtip: dava kuyruğu',
-          text: 'Dava kuyruğu, UYAP oturumu sona erdiği için duraklatılmıştı. Portala yeniden giriş yapıldıysa kuyruk kaldığı yerden sürdürülebilir; tamamlanan evraklar yeniden indirilmez.',
+          title: 'Kâtip: iş sırası',
+          text: held.text,
           buttons: [
             { id: 'later', label: 'Sonra' },
-            { id: 'go', label: 'Kuyruğu sürdür', primary: true }
+            { id: 'go', label: 'Sürdür', primary: true }
           ]
         });
+        if (choice === 'later') await this._sendBgMessage(MSG.WORK_RELEASE, { later: true });
         if (choice !== 'go') return;
         if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return;
-        // Asked from this page, not with a message: refused as the message would be (cases being hidden in another tab)
-        await this._refuseWhileKeptWork(MSG.QUEUE_RESUME).then(() => this.resumeQueue()).catch((err) => this._log('error', `Dava kuyruğu sürdürülemedi: ${(err && err.message) || err}`, { general: true }));
-      });
+        // The background gives the turns: one work goes on at a time, in the tab it was in
+        const resp = await this._sendBgMessage(MSG.WORK_RELEASE);
+        if (resp && resp.ok) return;
+        const text = (resp && resp.error) || 'İş sırası sürdürülemedi: Kâtip’in arka planından yanıt alınamadı.';
+        this._log('error', text, { general: true });
+        await this._tellOnNotice(text);
+      };
+      this.lineAsking = true;
+      asking().catch((err) => { if (!err || err.name !== 'AbortError') this._log('error', `İş sırası: ${(err && err.message) || err}`, { general: true }); })
+        .finally(() => { this.lineAsking = false; });
       return true;
+    }
+
+    /** The line has become free after this page was loaded: it asks now, unless it is logged out or asks something already. */
+    async _offerLine() {
+      if (this.watchAsking || this.watchNotice.open || pageState.isSessionEndedPage() || !portalQuery.isMenuShown()) return;
+      // (The page of the work that has just ended may need a moment to be let go.)
+      for (let i = 0; i < 10; i += 1) {
+        if (i) await sleep(500);
+        if (this.watchAsking || this.watchNotice.open) return;
+        if (await this._watchIdle()) return void (await this._askLineAfterLogin());
+      }
+    }
+
+    /** What became of the answer to a question of this page, where the question was. */
+    _tellOnNotice(text) {
+      return this.watchNotice.show({ title: 'Kâtip', text, buttons: [{ id: 'ok', label: 'Tamam', primary: true }] });
     }
 
     /** Resolves when the tab is looked at (a hidden tab asks its question then). */
@@ -6533,9 +7189,13 @@
       this.watchAsking = true;
       try {
         await this._whenVisible();
-        if (this._watchBusy()) return;
-        // (Cases being hidden meanwhile, in whichever tab: the question is shown all the same — unseen, it would
-        // be spent for this UYAP session — and “Şimdi denetle” is refused below with the reason.)
+        if (this._watchBusy()) {
+          // Never shown: not spent for this UYAP session either, a later page load asks
+          await this._sendBgMessage(MSG.WATCH_PORTAL, { unasked: true }).catch(() => null);
+          return;
+        }
+        // (A work begun meanwhile, in whichever tab: the question is shown all the same — unseen, it would be
+        // spent for this UYAP session — and “Şimdi denetle” waits in the line.)
         const n = due.length;
         const minutes = Math.max(1, Math.round((n * 25 + (listDue ? 60 : 0)) / 60));
         const what = [n ? `takip süresi dolan ${n} dava` : '', listDue ? 'yenileme süresi dolan dava listesi' : ''].filter(Boolean).join(' ve ');
@@ -6552,8 +7212,14 @@
         if (choice === 'go') {
           if (!(await ns.pageRefreshUi.beforeLongRun(this.watchNotice).catch(() => false))) return;
           // The answer may have come long after the question
-          await this._refuseWhileKeptWork(MSG.WATCH_CHECK);
-          await this.startWatchCheck(due, { list: listDue });
+          const text = await this._inTurn({ type: MSG.WATCH_CHECK, hs: due, list: listDue }, () => this.startWatchCheck(due, { list: listDue }))
+            .then((got) => (got.queued ? got.queued.text : ''))
+            .catch((err) => {
+              const why = `Denetim başlatılamadı: ${(err && err.message) || err}`;
+              this._log('warn', `Dava takibi: ${why}`, { general: true });
+              return why;
+            });
+          if (text) await this._tellOnNotice(text);
         } else if (choice === 'skip') {
           if (n) await this._watchAction({ type: 'skip', hs: due });
           if (listDue) await this._sendBgMessage(MSG.CASE_LIST_ACTION, { action: { type: 'skip' } }).catch(() => null);
@@ -6581,7 +7247,7 @@
       if (pageState.isSessionEndedPage()) throw new Error('UYAP oturumu açık değil; portala giriş yapıldıktan sonra yeniden denenmelidir.');
       const st = await this._watchState();
       if (!st) throw new Error('Takip bilgisi okunamadı.');
-      if (st.run) throw new Error('Bir takip denetimi zaten sürüyor.');
+      if (st.run && !st.run.away) throw new Error('Bir takip denetimi zaten sürüyor.');
       const listOnly = list === 'only';
       const readList = listOnly || list === true || (list === null && st.listDue === true);
       let cases = [];
@@ -6621,11 +7287,9 @@
       const resp = await this._watchAction({ type: 'add', cases: [{ h, q: 0, no: this.caseInfo.caseNo || '', title: this.caseInfo.title || '' }], queries: [query], every: prefs.every, time: prefs.time });
       if (!resp.ok) throw new Error('Dava zaten takip ediliyor.');
       this._log('info', `Dava takibe alındı (${caseWatch.everyText(prefs.every).toLocaleLowerCase('tr-TR')}, saat ${prefs.time} ile denetlenir); evrak listesi şimdi okunuyor.`);
-      this._runInBackground(async () => {
-        const began = await this._watchAction({ type: 'begin', hs: [h] });
-        if (!began.ok || !began.run) return;
-        await this._runWatchCheck(began.run.id, { inPlace: true });
-      });
+      // Begun before this is answered: the check has the turn this work was given
+      const began = await this._watchAction({ type: 'begin', hs: [h] });
+      if (began.ok && began.run) this._runInBackground(() => this._runWatchCheck(began.run.id, { inPlace: true }));
       return this.getPublicState();
     }
 
@@ -6671,6 +7335,16 @@
           const st = await this._watchState();
           const run = st && st.run;
           if (!run || run.id !== runId || run.tabId !== st.tabId) break;
+          // A short work waits: it is done between two cases, the page loaded for it goes on with it first
+          if (!inPlace && (await this._isYieldDue({ watch: true }))) {
+            this.currentActionText = 'Dava takibi: bekleyen kısa bir işe yer verilmek üzere sayfa yenileniyor...';
+            this._emitStateUpdate();
+            reloading = true;
+            await this._sendBgMessage(MSG.QUEUE_RELOAD).catch(() => null);
+            await sleep(30000, signal);
+            reloading = false;
+            continue;
+          }
           // The list of cases is read first: one yargı türü after another, then compared.
           if (run.list && !run.list.ended) {
             const key = caseWatch.nextListKey(run) || (!run.list.told ? FIRST_LIST_KEY : '');
@@ -6933,13 +7607,18 @@
           this._log('warn', `Dava listesi: ${name} sorgulanamadı: ${this._withoutCaseName((err && err.message) || String(err))}`, { general: true });
         }
       }
+      // Not kept, it is not read: the end of the reading would compare with the rows of the time before
+      let kept = null;
       if (rows) {
+        kept = await this._sendBgMessage(MSG.CASE_LIST_ACTION, { action: { type: 'rows', key, rows, more, listed: rows.length, query: key === 'danistay' ? null : portalQuery.generalQuery(key) } }).catch(() => null);
+      }
+      if (rows && !(kept && kept.ok)) this._log('warn', `Dava listesi: ${name} okundu ama saklanamadı${kept && kept.error ? ` (${this._withoutCaseName(kept.error)})` : ''}; bu yargı türü alınmamış sayıldı.`, { general: true });
+      else if (rows) {
         const closed = rows.filter((r) => r.closed).length;
-        await this._sendBgMessage(MSG.CASE_LIST_ACTION, { action: { type: 'rows', key, rows, more, listed: rows.length, query: key === 'danistay' ? null : portalQuery.generalQuery(key) } }).catch(() => null);
         this._log('info', `Dava listesi: ${name}: ${rows.length} dava (${rows.length - closed} açık, ${closed} kapalı).`, { general: true });
         if (more) this._log('warn', `Dava listesi: ${name}: ${LIST_LIMIT_WARNING}`, { general: true });
       }
-      await this._watchAction({ type: 'listDone', key, ok: Boolean(rows) });
+      await this._watchAction({ type: 'listDone', key, ok: Boolean(rows && kept && kept.ok) });
       return 'next';
     }
 
@@ -7058,6 +7737,23 @@
       }).catch(() => {});
     }
 
+    /** Documents that failed, page by page in the order of the tree. */
+    async _retryEachPage(items, signal, statsTracker) {
+      const byPage = new Map();
+      for (const item of items) {
+        const p = item.pageNumber || 1;
+        if (!byPage.has(p)) byPage.set(p, []);
+        byPage.get(p).push(item);
+      }
+      for (const page of Array.from(byPage.keys()).sort((a, b) => a - b)) {
+        await this._waitIfPausedOrAborted(signal);
+        this.progress.currentPage = page;
+        await navigateToPage(page, signal);
+        await expandAllFoldersOnCurrentPage(signal);
+        await this._runItemsPool(byPage.get(page), signal, statsTracker);
+      }
+    }
+
     async retryFailedItems() {
       if (this._isRunActive()) {
         return this.getPublicState();
@@ -7072,6 +7768,7 @@
       this.errorPageStreak = 0;
       this.errorStreakGuardOff = false;
       this.deniedGuardOff = false;
+      this.runOpen = true;
       // The documents retried here are reported again by this run.
       this.typeChecks = this.typeChecks.filter((t) => t.outcome !== TYPE_CHECK.FAILED);
       this.abortController = new AbortController();
@@ -7081,6 +7778,11 @@
       this.warningBanner = '';
       this.lastError = '';
       this.folderPresence = null;
+      this.yieldAsked = false;
+      // Gone on with after giving way by the list of the run before; without it the page is kept
+      this.yieldOff = !this.lastRunItems;
+      this.retryRun = true;
+      this.refreshQuery = this.refreshQuery || this._queryToReturn();
       this.progress.failed = 0;
       this.progress.total = this.progress.completed + this.progress.skipped + toRetry.length;
       this.currentActionText = `${toRetry.length} başarısız evrak yeniden deneniyor...`;
@@ -7094,23 +7796,24 @@
       try {
         await bridge.prepare();
 
-        // Group failed items by pageNumber ascending
-        const byPage = new Map();
-        for (const item of toRetry) {
-          const p = item.pageNumber || 1;
-          if (!byPage.has(p)) byPage.set(p, []);
-          byPage.get(p).push(item);
-        }
-
-        const sortedPages = Array.from(byPage.keys()).sort((a, b) => a - b);
         const statsTracker = { consecutiveEarlyNoEventFailures: 0 };
-
-        for (const page of sortedPages) {
-          await this._waitIfPausedOrAborted(signal);
-          this.progress.currentPage = page;
-          await navigateToPage(page, signal);
-          await expandAllFoldersOnCurrentPage(signal);
-          await this._runItemsPool(byPage.get(page), signal, statsTracker);
+        for (const item of toRetry) item.runOutcome = '';
+        const left = () => toRetry.filter((item) => !item.runOutcome);
+        for (;;) {
+          this.downloading = true;
+          try {
+            await this._retryEachPage(left(), signal, statsTracker);
+            break;
+          } catch (err) {
+            if (!err || err.code !== 'SESSION_REFRESH') throw err;
+            // Its page is given to a short work: the loaded page goes on with what is not tried yet, and only with
+            // that (a run stopped half way has documents nobody asked for now)
+            const wanted = new Set(left().map((item) => item.docHash));
+            const items = this.lastRunItems.map((it) => (wanted.has(it.docHash) ? { ...it, runOutcome: '' } : it.runOutcome ? it : { ...it, runOutcome: RUN_OUTCOME.NOT_SELECTED }));
+            await this._performSessionRefresh(items, this.progress.totalPages, signal, { selection: [...wanted] });
+          } finally {
+            this.downloading = false;
+          }
         }
 
         const outputs = this.lastRunItems ? await this._writeCaseOutputs(this.lastRunItems) : null;
@@ -7145,6 +7848,7 @@
         await this._flushHeld();
       } finally {
         this.abortController = null;
+        this.runOpen = false;
         this._closeBackgroundPortIfIdle();
         this._saveCaseLog();
         this._emitStateUpdate();
@@ -7240,200 +7944,211 @@
           if (!alwaysAllowed && !isAgreementAccepted(await readAgreementRecord())) {
             throw new Error(AGREEMENT_REQUIRED_MESSAGE);
           }
-          if (this.watchRun && HEARING_BLOCKED.has(message.type)) {
-            throw new Error('Bu sekmede dava takibinin denetimi sürüyor. İndirme ve dava listesi işlemleri, denetim bittikten sonra yapılabilir.');
-          }
-          if (this._hearingsRunning() && HEARING_BLOCKED.has(message.type)) {
-            throw new Error('Bu sekmede duruşmalar sorgulanıyor. İndirme ve dava listesi işlemleri, sorgu bittikten ya da durdurulduktan sonra yapılabilir.');
-          }
-          // Cases being hidden, a case being opened for a sync: the portal's page is theirs until they
-          // end (a step of a hearings query already under way goes on; stopping is never refused).
-          if (PORTAL_WORK.REFUSED.has(message.type) && !(message.type === MSG.HEARINGS_STEP && this._hearingsRunning())) {
-            await this._refuseWhileKeptWork(message.type);
-          }
-          switch (message.type) {
-            case MSG.HEARINGS_STEP:
-              return this.hearingStep(message);
-
-            case MSG.HEARINGS_STOP:
-              return this.stopHearings(message);
-
-            case MSG.HEARINGS_LOG:
-              return this.hearingLog(message);
-
-            case MSG.READ_CASE_LIST:
-              return this.readCaseList();
-
-            case MSG.WATCH_OPEN_CASE:
-              return this.watchOpenCase();
-
-            case MSG.OPEN_CASE_FOR_SYNC:
-              return this.openCaseForSync();
-
-            case MSG.WATCH_CHECK:
-              return this.startWatchCheck(message.hs, { list: message.list === 'only' || message.list === true ? message.list : null, types: Array.isArray(message.types) ? message.types : null });
-
-            case MSG.WATCH_CHANGED:
-              return this.onWatchChanged(message.run);
-
-            case MSG.WATCH_TIME:
-              this._watchTimeCame().catch(() => {});
-              return { ok: true };
-
-            case MSG.HIDE_JOB_RUN:
-              return this.runHideJob();
-
-            case MSG.QUEUE_START:
-              return this.startQueue(message.cases, message.queries, { onlyNew: message.onlyNew === true });
-
-            case MSG.QUEUE_RESUME:
-              return this.resumeQueue();
-
-            case MSG.QUEUE_RETRY:
-              return this.retryQueueCases(message.hs);
-
-            case MSG.QUEUE_LEAVE_CASE:
-              return this.leaveQueueCase(message.how);
-
-            case MSG.PORTAL_SESSION:
-              // Whether the portal of this tab is logged in, and the settings a run here goes on with
-              // (the Ayarlar page locks what shapes its files); nothing of the page or the case is sent.
-              return {
-                ok: true,
-                loggedIn: !pageState.isSessionEndedPage() && portalQuery.isMenuShown(),
-                runStatus: this.runStatus,
-                runSettings: this.runStatus === RUN_STATUS.IDLE ? null : this.settings
-              };
-
-            case MSG.CASE_TAB_CASE: {
-              // Kâtip's tabs in the case window: only which case is open, read without a scan
-              const info = caseWindow.openCaseInfo();
-              const title = info && info.title ? info.title : '';
-              return { title, caseHash: title ? await sha256Hex(buildCaseSignature(title)) : '' };
-            }
-
-            case MSG.GET_STATE:
-              if (!this._isRunActive()) {
-                this.caseList = caseList.visibleCaseList();
-                await this._loadQueue();
-              }
-              if (this.runStatus === RUN_STATUS.IDLE) {
-                return this.refreshCurrentPageScan(false);
-              }
-              await this._followCaseWindow();
-              {
-                // The page's progress card shows the same counts as the popup.
-                const snapshot = this.getPublicState();
-                this.overlay.update(snapshot);
-                return snapshot;
-              }
-
-            case MSG.SCAN_CURRENT_PAGE:
-              return this.refreshCurrentPageScan(Boolean(message.expandFolders));
-
-            case MSG.SCAN_ALL_PAGES:
-              return this.scanAllPagesPreStart();
-
-            case MSG.ACTIVATE_EVRAK_TAB:
-              await activateEvrakTab();
-              return this.refreshCurrentPageScan(false);
-
-            case MSG.START_BATCH:
-              if (!this._isRunActive()) {
-                // Throws (shown to the user) when the chosen folder needs its permission renewed.
-                this.writeTarget = await this._resolveWriteTarget(message.writeTarget || '');
-              }
-              // Fire batch asynchronously and return initial running state immediately so popup never times out
-              this.startBatch(message.settings || null, {
-                selection: Array.isArray(message.selection) ? message.selection : undefined,
-                onlyNew: Boolean(message.onlyNew)
-              });
-              await sleep(60);
-              return this.getPublicState();
-
-            case MSG.PAUSE_BATCH:
-              return this.pauseBatch();
-
-            case MSG.RESUME_BATCH:
-              return this.resumeBatch({ skipFailing: message.skipFailing === true });
-
-            case MSG.CANCEL_SCAN:
-              if (this.runStatus === RUN_STATUS.SCANNING && this.abortController) {
-                this.abortController.abort();
-              }
-              return this.getPublicState();
-
-            case MSG.STOP_BATCH:
-              return this.stopBatch();
-
-            case MSG.RESOLVE_NAMING:
-              return this.resolveNamingChoice(message.choice);
-
-            case MSG.RESOLVE_PRECHECK:
-              return this.resolvePreCheck(String(message.choice || ''));
-
-            case MSG.RETRY_FAILED:
-              if (!this._isRunActive()) {
-                this.writeTarget = await this._resolveWriteTarget(this.writeTarget === 'sync' ? 'sync' : '');
-              }
-              this.retryFailedItems();
-              await sleep(60);
-              return this.getPublicState();
-
-            case MSG.UPDATE_SETTINGS:
-              return this.updateSettings(message.settings);
-
-            case MSG.CLEAR_CASE_HISTORY:
-              return this.clearCurrentCaseHistory(String(message.caseHash || ''));
-
-            case MSG.BUILD_SYNC_MANIFEST:
-              return this.buildSyncManifest();
-
-            case MSG.BUILD_SELECTION_LIST:
-              return this.buildSelectionList();
-
-            case MSG.FOLDER_SYNC_APPLIED:
-              return this.afterFolderSyncApplied(typeof message.folderKey === 'string' ? message.folderKey : '');
-
-            case MSG.GET_MERGE_JOB:
-              return this.getMergeJob();
-
-            case MSG.APPROVE_ARCHIVES:
-              return this.approveArchives(message.paths);
-
-            case MSG.DOWNLOAD_HISTORY_CHANGED:
-              // A downloaded file was deleted: counts and the start button follow (when idle).
-              this._forgetStale(message);
-              return this.refreshCurrentPageScan(false);
-
-            case MSG.DOWNLOAD_EVENT:
-              this._handleDownloadEvent(message.payload);
-              return { ok: true };
-
-            default:
-              return null;
-          }
+          // One work at a time in all the UYAP tabs: what begins one waits for its turn. (Pausing and
+          // stopping never wait.)
+          const got = await this._inTurn(message, () => this._act(message));
+          return got.queued ? { state: this.getPublicState(), queued: got.queued } : { state: got.result };
         };
 
         handleAsync()
-          .then((res) => sendResponse({ ok: true, state: res }))
+          .then((res) => sendResponse({ ok: true, ...res }))
           .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : String(err) }));
 
         return true; // keep sendResponse channel open
       });
     }
+
+    /** What a message asks for is done (its turn, when it needs one, was given). */
+    async _act(message) {
+      switch (message.type) {
+        // The turn of a work that waited here has come (_runTurn asks for what it was)
+        case MSG.WORK_RUN:
+          if (message.stop === true) return this._stopTurn(String(message.id || ''));
+          this._runTurn(String(message.id || '')).catch(() => {});
+          return { ok: true };
+
+        // Nothing goes on any more: the question about the line that stopped can be shown
+        case MSG.WORK_OFFER:
+          this._offerLine().catch(() => {});
+          return { ok: true };
+
+        // A short work waits for the page of the run paused here
+        case MSG.WORK_YIELD:
+          return this.giveWay();
+
+        case MSG.HEARINGS_STEP:
+          return this.hearingStep(message);
+
+        case MSG.HEARINGS_STOP:
+          return this.stopHearings(message);
+
+        case MSG.HEARINGS_LOG:
+          return this.hearingLog(message);
+
+        case MSG.READ_CASE_LIST:
+          return this.readCaseList();
+
+        case MSG.WATCH_OPEN_CASE:
+          return this.watchOpenCase();
+
+        case MSG.OPEN_CASE_FOR_SYNC:
+          return this.openCaseForSync();
+
+        case MSG.WATCH_CHECK:
+          return this.startWatchCheck(message.hs, { list: message.list === 'only' || message.list === true ? message.list : null, types: Array.isArray(message.types) ? message.types : null });
+
+        case MSG.WATCH_CHANGED:
+          return this.onWatchChanged(message.run);
+
+        case MSG.WATCH_TIME:
+          this._watchTimeCame().catch(() => {});
+          return { ok: true };
+
+        case MSG.HIDE_JOB_RUN:
+          return this.runHideJob({ again: message.again === true, at: Number(message.at) || 0 });
+
+        case MSG.QUEUE_START:
+          return this.startQueue(message.cases, message.queries, { onlyNew: message.onlyNew === true });
+
+        case MSG.QUEUE_RESUME:
+          return this.resumeQueue();
+
+        case MSG.QUEUE_RETRY:
+          return this.retryQueueCases(message.hs);
+
+        case MSG.QUEUE_LEAVE_CASE:
+          return this.leaveQueueCase(message.how, message.stay === true);
+
+        case MSG.PORTAL_SESSION:
+          // Whether the portal of this tab is logged in, and the settings a run here goes on with
+          // (the Ayarlar page locks what shapes its files); nothing of the page or the case is sent.
+          return {
+            ok: true,
+            // (A page that stays open keeps its menu after the session is over: the run paused in it found that
+            // out. One that comes back paused to a page loaded since tells the reason, but its page is logged in.)
+            loggedIn: !pageState.isSessionEndedPage() && portalQuery.isMenuShown() && !(this.sessionOverHere && this.runStatus === RUN_STATUS.PAUSED && this.pauseReason === 'SESSION_EXPIRED'),
+            ended: pageState.isSessionEndedPage(),
+            hiding: Boolean(this.hideRunning),
+            runStatus: this.runStatus,
+            runSettings: this.runStatus === RUN_STATUS.IDLE ? null : this.settings
+          };
+
+        case MSG.CASE_TAB_CASE: {
+          // Kâtip's tabs in the case window: only which case is open, read without a scan
+          const info = caseWindow.openCaseInfo();
+          const title = info && info.title ? info.title : '';
+          return { title, caseHash: title ? await sha256Hex(buildCaseSignature(title)) : '' };
+        }
+
+        case MSG.GET_STATE:
+          if (!this._isRunActive()) {
+            this.caseList = caseList.visibleCaseList();
+            await this._loadQueue();
+          }
+          if (this.runStatus === RUN_STATUS.IDLE) {
+            return this.refreshCurrentPageScan(false);
+          }
+          await this._followCaseWindow();
+          {
+            // The page's progress card shows the same counts as the popup.
+            const snapshot = this.getPublicState();
+            this.overlay.update(snapshot);
+            return snapshot;
+          }
+
+        case MSG.SCAN_CURRENT_PAGE:
+          return this.refreshCurrentPageScan(Boolean(message.expandFolders));
+
+        case MSG.SCAN_ALL_PAGES:
+          return this.scanAllPagesPreStart();
+
+        case MSG.ACTIVATE_EVRAK_TAB:
+          await activateEvrakTab();
+          return this.refreshCurrentPageScan(false);
+
+        case MSG.START_BATCH:
+          if (!this._isRunActive()) {
+            // Throws (shown to the user) when the chosen folder needs its permission renewed.
+            this.writeTarget = await this._resolveWriteTarget(message.writeTarget || '');
+          }
+          // Fire batch asynchronously and return initial running state immediately so popup never times out
+          return this._beginRun(() => this.startBatch(message.settings || null, {
+            selection: Array.isArray(message.selection) ? message.selection : undefined,
+            onlyNew: Boolean(message.onlyNew)
+          }));
+
+        case MSG.PAUSE_BATCH:
+          return this.pauseBatch();
+
+        case MSG.RESUME_BATCH:
+          return this.resumeBatch({ skipFailing: message.skipFailing === true });
+
+        case MSG.CANCEL_SCAN:
+          if (this.runStatus === RUN_STATUS.SCANNING && this.abortController) {
+            this.abortController.abort();
+          }
+          return this.getPublicState();
+
+        case MSG.STOP_BATCH:
+          return this.stopBatch();
+
+        case MSG.RESOLVE_NAMING:
+          return this.resolveNamingChoice(message.choice);
+
+        case MSG.RESOLVE_PRECHECK:
+          return this.resolvePreCheck(String(message.choice || ''));
+
+        case MSG.RETRY_FAILED:
+          if (!this._isRunActive()) {
+            this.writeTarget = await this._resolveWriteTarget(isSyncFolderKey(this.writeTarget) ? this.writeTarget : '');
+          }
+          return this._beginRun(() => this.retryFailedItems());
+
+        case MSG.UPDATE_SETTINGS:
+          return this.updateSettings(message.settings);
+
+        case MSG.CLEAR_CASE_HISTORY:
+          return this.clearCurrentCaseHistory(String(message.caseHash || ''));
+
+        case MSG.BUILD_SYNC_MANIFEST:
+          return this.buildSyncManifest();
+
+        case MSG.BUILD_SELECTION_LIST:
+          return this.buildSelectionList();
+
+        case MSG.FOLDER_SYNC_APPLIED:
+          return this.afterFolderSyncApplied(typeof message.folderKey === 'string' ? message.folderKey : '', message.synced && typeof message.synced === 'object' ? message.synced : null);
+
+        case MSG.GET_MERGE_JOB:
+          return this.getMergeJob();
+
+        case MSG.APPROVE_ARCHIVES:
+          return this.approveArchives(message.paths);
+
+        case MSG.DOWNLOAD_HISTORY_CHANGED:
+          // A downloaded file was deleted: counts and the start button follow (when idle).
+          this._forgetStale(message);
+          return this.refreshCurrentPageScan(false);
+
+        case MSG.DOWNLOAD_EVENT:
+          this._handleDownloadEvent(message.payload);
+          return { ok: true };
+
+        default:
+          return null;
+      }
+    }
   }
 
-  // How long other work stays refused after a step of a hearings run (the page sends the next one
+  // How long other work waits after a step of a hearings run (the page sends the next one
   // well before; it ends the lease itself when the run is over).
   const HEARING_LEASE_MS = 3 * 60 * 1000;
 
-  // Messages refused while hearings are being queried: they would lead the page elsewhere.
-  const HEARING_BLOCKED = new Set([
-    MSG.READ_CASE_LIST, MSG.QUEUE_START, MSG.QUEUE_RESUME, MSG.QUEUE_RETRY, MSG.SCAN_ALL_PAGES, MSG.ACTIVATE_EVRAK_TAB,
-    MSG.START_BATCH, MSG.RESUME_BATCH, MSG.RETRY_FAILED, MSG.BUILD_SYNC_MANIFEST, MSG.BUILD_SELECTION_LIST, MSG.WATCH_CHECK, MSG.WATCH_OPEN_CASE,
-    MSG.OPEN_CASE_FOR_SYNC
-  ]);
+  // How long a work whose turn came waits for the page to be let go by the one before.
+  const PAGE_FREE_MS = 30 * 1000;
+
+  // How long after the page has loaded its state is told, whether a work goes on here or not.
+  const STARTED_TELL_MS = 4000;
 
   /** Choices of the watch page (shared with the popup and the queue page). */
   async function readWatchPrefs() {

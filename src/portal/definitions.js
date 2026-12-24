@@ -53,6 +53,14 @@
     MESSAGE_CELL: /Hata\s*Mesaj[ıi\uFFFD]\s*:?\s*<\/b>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i,
     // Lower case, Turkish rules
     SESSION_MESSAGES: [/doğrulama\s*hatası/],
+    // The portal's login page given instead of a document (no “Hata Mesajı” cell in it): its two texts together
+    // (SESSION_ENDED.LOGIN_TEXTS), or its word to the user that their session is over. A document of a case that
+    // reads as a page speaks of the oturum of a court, never of “oturumunuz”.
+    LOGIN_PAGE: /<(?:!doctype html|html|body)\b/i,
+    LOGIN_PAGE_TEXTS: [/e-devlet kapısı[\s\S]*giriş yap|giriş yap[\s\S]*e-devlet kapısı/, /oturumunuz[^.]{0,60}(?:sonlan|sona er)/],
+    // Seen on 2026-12-24, after “Güvenli Çıkış” in another tab: asked for a document, the portal answers with a page
+    // of its own (4 KB, status 200) that holds neither the cell nor the login texts; its title tells it.
+    TIMEOUT_TITLE: /<title>[^<]*\|\s*zaman aşımı\s*<\/title>/,
     DENIED_MESSAGES: [/http\.?status\s*:\s*403(?!\d)/],
     // UYAP's document store did not give the document at that moment: seen to pass after a while
     STORAGE_MESSAGES: [/döküman saklama sistemine/, /doküman saklama sistemine/, /dssreadexception/],
@@ -513,7 +521,8 @@
   };
 
   /*
-   * Dosya Ayrıntı Bilgileri: shown for Danıştay cases, filled when the case window opens: a table
+   * Dosya Ayrıntı Bilgileri (Danıştay cases; “Dosya Bilgileri” in hukuk and icra cases, seen on 2026-12-23;
+   * ceza cases have no link to it), filled when the case window opens: a table
    * whose label cells are bold ("Dosya Türü", "Karar No", …), each followed by its value cell.
    */
   const CASE_DETAILS = {

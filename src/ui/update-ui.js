@@ -69,6 +69,27 @@
     return { refresh };
   }
 
+  /*
+   * How a new version is put in place, step by step: the work under way ends first (it goes on writing
+   * records until then), the backup is taken after it.
+   */
+  const UPDATE_STEPS = Object.freeze([
+    'Süren iş varsa bitmesi beklenir.',
+    'Yedek alınır (yedek, biten işin kayıtlarını da içersin diye işten sonra).',
+    'Yeni sürümün paketi indirilir; eklenti klasörünün içindekiler silinir ve paketin içindekiler aynı klasöre çıkarılır.',
+    'chrome://extensions sayfasında Kâtip kartındaki yenile düğmesine basılır. “Kaldır”a basılmaz: bütün kayıtları siler.',
+    'Kartta yeni sürüm numarası görülür. Sözleşme ya da lisans değiştiyse Kâtip yeniden onay ister.'
+  ]);
+  const NEW_ID_TEXT = 'Chrome bu sürümü ayrı bir eklenti sayar: ayarlar, notlar, takip listesi ve indirme geçmişi yeni sürüme kendiliğinden geçmez. Güncellemeden önce yedek alınmalı, yeni sürüm açılınca Yedekleme › Geri yükle ile yedek geri yüklenmelidir. Klasör izinleri ve onaylar yeniden verilir; eski Kâtip kartı ancak bundan sonra kaldırılır.';
+
+  /** The warning about the works under way ('' when there is none). names: what runs. */
+  function updateWorkText(names) {
+    return names.length ? `Süren iş var: ${names.join(', ')}. Güncelleme süren işi yarıda keser. Önce işin bitmesi beklenmeli, yedek ondan sonra alınmalıdır.` : '';
+  }
+
+  ns.UPDATE_STEPS = UPDATE_STEPS;
+  ns.UPDATE_NEW_ID_TEXT = NEW_ID_TEXT;
+  ns.updateWorkText = updateWorkText;
   ns.updateText = updateText;
   ns.bindUpdateControls = bindUpdateControls;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

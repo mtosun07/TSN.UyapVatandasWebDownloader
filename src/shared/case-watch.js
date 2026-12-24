@@ -40,7 +40,7 @@
   // chrome.storage.local: the list of cases — one-way hashes only, counts by yargı türü, choices
   const CASE_LIST_KEY = 'katip_dava_listesi_v1';
   // chrome.storage.session: the rows of the list as last read (court, esas no, kind, dates, status,
-  // role): they make up the case's title, so they are kept only until the browser is closed
+  // role): they make up the case's title. On the disk the background keeps them sealed only (keptRowsOf).
   const CASE_ROWS_KEY = 'katip_dava_listesi_satirlari';
   // The minute-based watch of earlier builds (session memory); cleared when seen
   const OLD_SESSION_KEY = 'katip_dava_takibi';
@@ -647,6 +647,23 @@
   }
 
   /** Counts of the list now: open and closed cases (by kind and in all), what changed. */
+  /**
+   * The rows of the list as they are kept on the disk (sealed): the last reading of every yargı türü, and the
+   * names of the cases the list or its untold changes hold; no name of a case gone from both. rows.out: cases
+   * hidden through Kâtip, whose names go at once.
+   */
+  function keptRowsOf(rows, list) {
+    const r = rows && typeof rows === 'object' ? rows : {};
+    const byType = r.byType && typeof r.byType === 'object' ? r.byType : {};
+    const out = new Set(Array.isArray(r.out) ? r.out : []);
+    const listed = new Set(Object.values(byType).flatMap((t) => ((t && t.rows) || []).map((x) => x.h)));
+    const ch = (list && list.changes) || {};
+    const told = [...(ch.fresh || []), ...(ch.closed || []), ...(ch.gone || [])].map((x) => x.h).filter((h) => !out.has(h));
+    const titles = {};
+    for (const h of new Set([...listed, ...told])) if (r.titles && r.titles[h]) titles[h] = r.titles[h];
+    return { byType, titles };
+  }
+
   function caseListSummary(l) {
     const out = { open: 0, closed: 0, byType: {}, fresh: 0, closedNew: 0, gone: 0, more: [], keep: 'all' };
     if (!isValidCaseList(l)) return out;
@@ -845,8 +862,21 @@
       Number.isInteger(r.tabId) && Array.isArray(r.hs) && Array.isArray(r.done));
   }
 
-  /** A check that goes on (one that has not moved for RUN_STALE_MS has stopped). */
-  const isLiveRun = (r, now) => isValidRun(r) && now - Number(r.updatedAt) < RUN_STALE_MS;
+  /** A check that goes on (one that has not moved for RUN_STALE_MS has stopped, unless it gave way: away). */
+  const isLiveRun = (r, now) => isValidRun(r) && (r.away === true || now - Number(r.updatedAt) < RUN_STALE_MS);
+
+  /**
+   * The check that goes on by the record: one that stopped moving is let go, and the check that gave way to
+   * it is the one there is (null: none).
+   */
+  function currentRun(r, now) {
+    if (isLiveRun(r, now)) return r;
+    const before = r && typeof r === 'object' ? r.before : null;
+    return isLiveRun(before, now) ? before : null;
+  }
+
+  /** What is left when the reading under way is over: the check that gave way to it, else nothing. */
+  const runBefore = (run) => (run && isValidRun(run.before) ? run.before : null);
 
   /** The case to look at now in the check under way: the one begun, then the next not looked at. */
   function nextCaseOfRun(run, w) {
@@ -879,7 +909,13 @@
    *   caseBegin { h }                      the case is being opened
    *   caseEnd   { h, outcome, ... }        the case is done (its result goes into the list)
    *   goneEnd   { hs }                     the cases not found leave the watch; the check ends next
-   *   end / stop                           the check is over / was stopped
+   *   away { id } / back                   the check gave way to a short work / goes on. A reading that
+   *                                        begins meanwhile keeps the check in its record (before); the
+   *                                        check is the record again when the reading is over
+   *   left { tabId }                       its tab is off the portal: it does not move until the user goes on
+   *                                        with it, stops it or closes the tab
+   *   end / stop { id, all }               the check is over / was stopped (id: that one only, also when it
+   *                                        gave way; all: with the one that gave way)
    *   touch                                the check is still alive
    *   retab     { from, to }               Chrome replaced the tab (it discarded it to save memory:
    *                                        the tab keeps its place but gets a new id)
@@ -888,16 +924,17 @@
   function applyAction(state, action, now) {
     const a = action && typeof action === 'object' ? action : {};
     const list = state && isValidWatch(state.list) ? state.list : null;
-    const run = state && isLiveRun(state.run, now) ? state.run : null;
-    const copyRun = () => ({ ...run, hs: run.hs.slice(), done: run.done.slice(), tries: { ...(run.tries || {}) }, ...(run.list ? { list: { ...run.list, keys: run.list.keys.slice(), done: run.list.done.slice(), ok: (run.list.ok || []).slice() } } : {}), updatedAt: now });
+    const run = state ? currentRun(state.run, now) : null;
+    const copyRun = () => ({ ...run, away: false, hs: run.hs.slice(), done: run.done.slice(), tries: { ...(run.tries || {}) }, ...(run.list ? { list: { ...run.list, keys: run.list.keys.slice(), done: run.list.done.slice(), ok: (run.list.ok || []).slice() } } : {}), updatedAt: now });
 
     switch (a.type) {
       case 'begin': {
-        if (run || !Number.isInteger(a.tabId) || !a.id) return null;
+        if ((run && !run.away) || !Number.isInteger(a.tabId) || !a.id) return null;
         const hs = list ? [...new Set((Array.isArray(a.hs) ? a.hs : []).filter((h) => findCase(list, h)))] : [];
         const readList = Array.isArray(a.listKeys);
         if (!hs.length && !readList) return null;
         const r = { v: WATCH_VERSION, id: String(a.id), tabId: a.tabId, hs, done: [], current: '', tries: {}, reason: String(a.reason || ''), startedAt: now, updatedAt: now };
+        if (run) r.before = run;
         if (readList) r.list = { keys: [...new Set(a.listKeys.map(String))], done: [], ok: [], told: a.listKeys.length > 0, ended: false, text: '' };
         return { list, run: r };
       }
@@ -953,20 +990,40 @@
       case 'touch':
         return run ? { list, run: copyRun() } : null;
 
+      case 'away':
+      case 'left': {
+        const on = (r) => r && !r.away && (a.type === 'left' ? r.tabId === a.tabId : !a.id || r.id === a.id);
+        const step = (r) => (on(r) ? { ...r, away: true } : r);
+        const before = runBefore(run);
+        if (!on(run) && !on(before)) return null;
+        return { list, run: { ...step(run), ...(before ? { before: step(before) } : {}) } };
+      }
+
+      case 'back':
+        return run && run.away ? { list, run: copyRun() } : null;
+
       case 'end':
       case 'stop':
+        if (run && a.type === 'stop' && a.id && runBefore(run) && a.id === run.before.id) return { list, run: { ...run, before: null } };
         if (!run || (a.id && a.id !== run.id)) return null;
-        return { list, run: null };
+        // (One that was not waited for any longer meanwhile does not come back.)
+        return { list, run: a.all !== true && isLiveRun(run.before, now) ? run.before : null };
 
       case 'retab': {
-        if (!run || !Number.isInteger(a.to) || run.tabId !== a.from) return null;
-        const r = copyRun();
-        r.tabId = a.to;
+        const before = runBefore(run);
+        if (!run || !Number.isInteger(a.to) || ![run.tabId, before && before.tabId].includes(a.from)) return null;
+        const r = { ...copyRun(), away: run.away === true };
+        if (r.tabId === a.from) r.tabId = a.to;
+        if (before && before.tabId === a.from) r.before = { ...before, tabId: a.to };
         return { list, run: r };
       }
 
-      case 'tabClosed':
-        return run && Number.isInteger(a.tabId) && run.tabId === a.tabId ? { list, run: null } : null;
+      case 'tabClosed': {
+        const before = runBefore(run);
+        if (!run || !Number.isInteger(a.tabId) || ![run.tabId, before && before.tabId].includes(a.tabId)) return null;
+        const left = before && before.tabId !== a.tabId ? before : null;
+        return { list, run: run.tabId === a.tabId ? left : { ...run, before: left } };
+      }
 
       default: {
         const next = applyListAction(list, a, now);
@@ -974,11 +1031,15 @@
         const nextList = next || null;
         // Cases taken out of the list leave the check under way as well.
         if (run && (!nextList || nextList.cases.length < (list ? list.cases.length : 0))) {
-          const r = copyRun();
-          r.hs = r.hs.filter((h) => findCase(nextList, h));
-          if (r.current && !findCase(nextList, r.current)) r.current = '';
-          // A reading of the list not ended yet keeps the check (its end is told).
-          return { list: nextList, run: r.hs.length || nextListKey(r) || (r.list && !r.list.ended) ? r : null };
+          const without = (r) => {
+            r.hs = r.hs.filter((h) => findCase(nextList, h));
+            if (r.current && !findCase(nextList, r.current)) r.current = '';
+            // A reading of the list not ended yet keeps the check (its end is told).
+            return r.hs.length || nextListKey(r) || (r.list && !r.list.ended) ? r : null;
+          };
+          const before = runBefore(run) ? without({ ...run.before }) : null;
+          const r = without({ ...copyRun(), away: run.away === true, before });
+          return { list: nextList, run: r || before };
         }
         return { list: nextList, run };
       }
@@ -991,9 +1052,16 @@
    * { every: default days for a case taken in, time: its default time of day, remind: badge and popup
    * question, desktop: desktop notification }
    */
+  const LIST_FORMATS = Object.freeze(['xlsx', 'csv', 'txt']);
+  /** The kinds of file the list of cases is saved as; none chosen (or an earlier build): the spreadsheet. */
+  const cleanFormats = (v) => {
+    const kept = LIST_FORMATS.filter((f) => Array.isArray(v) && v.includes(f));
+    return kept.length ? kept : ['xlsx'];
+  };
+
   function cleanPrefs(p) {
     const x = p && typeof p === 'object' ? p : {};
-    return { every: cleanEvery(x.every), time: cleanTime(x.time), remind: x.remind !== false, desktop: x.desktop === true, newCases: cleanScope(x.newCases) };
+    return { every: cleanEvery(x.every), time: cleanTime(x.time), remind: x.remind !== false, desktop: x.desktop === true, newCases: cleanScope(x.newCases), listFiles: cleanFormats(x.listFiles) };
   }
 
   /**
@@ -1070,6 +1138,7 @@
     isValidWatch,
     isValidRun,
     isLiveRun,
+    currentRun,
     findCase,
     nextCaseOfRun,
     summaryOf,
@@ -1081,12 +1150,14 @@
     caseListDueAt,
     caseListDueDay,
     caseListSummary,
+    keptRowsOf,
     applyCaseListAction,
     scopeHasKey,
     nextListKey,
     applyListAction,
     applyAction,
     cleanPrefs,
+    LIST_FORMATS,
     typeKeyOf,
     typeNameOf,
     kindOf,

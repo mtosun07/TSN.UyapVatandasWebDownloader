@@ -164,6 +164,9 @@
     renderMarkdown(md, els.agreementText);
 
     const record = await readAgreementRecord();
+    const { updateCheck } = globalThis.UyapDownloader;
+    const emptied = await chrome.storage.session.get(updateCheck.RESET_MARK).catch(() => ({}));
+    $('firstUse').hidden = Boolean(emptied[updateCheck.RESET_MARK]) || !updateCheck.isFirstUse(await chrome.storage.local.get(updateCheck.FIRST_KEYS).catch(() => null));
     if (isAgreementAccepted(record)) {
       showAccepted(record, false);
     } else {

@@ -21,7 +21,7 @@
       <div class="field">
         <span class="field-label">İndirme yeri</span>
         <div class="location">
-          <span id="locationText" class="location-text">Chrome indirme klasörü</span>
+          <span id="locationText" class="location-text">Okunuyor…</span>
           <button id="changeLocationBtn" class="link" type="button">Değiştir</button>
         </div>
         <p id="locationWarning" class="notice" data-tone="warn" hidden>
@@ -587,7 +587,7 @@
     }
 
     els.pageRefreshLabel.textContent = ns.PAGE_REFRESH.LABEL;
-    els.pageRefreshHint.textContent = 'Kapalıyken UYAP oturumu sona erince işlem duraklar; portala yeniden giriş yapılıp “Devam et” ile sürdürülür. Açıkken uzun işlemlerde sayfa yaklaşık 10 dakikada bir yenilenir; bu, süren işlem yarıda kesilmesin diye portalın oturum zaman aşımını ertelemeye çalışır, oturumun sona ermesini kesin olarak önlemez. Açmak için bilgilendirme okunup onaylanır. Ayar açık da kapalı da olsa, portaldan “Güvenli Çıkış” yapılana kadar bilgisayarın başından ayrılmamak önerilir.';
+    els.pageRefreshHint.textContent = 'Kapalıyken UYAP oturumu sona erince işlem duraklar; portala yeniden giriş yapılıp “Devam et” ile sürdürülür. Açıkken uzun işlemlerde sayfa yaklaşık 10 dakikada bir yenilenir; bu, süren işlem yarıda kesilmesin diye portalın oturum zaman aşımını ertelemeye çalışır, oturumun sona ermesini kesin olarak önlemez. Açmak için bilgilendirme okunup onaylanır. Bu ayar yalnızca oturum süresi için yapılan yenilemeyi belirler. Kâtip davalara portalın sayfaları arasında geçerek ulaşır; bu geçişlerde (kuyrukta sıradaki davaya geçerken, dava listesi sorgulanırken, takip denetiminde) sayfa, ayar kapalıyken de yeniden yüklenir. Bu ayar kapalıyken de, indirme sürerken istenen kısa bir iş için sayfa yenilenebilir; iş bitince indirme kaldığı yerden sürer. Ayar açık da kapalı da olsa, portaldan “Güvenli Çıkış” yapılana kadar bilgisayarın başından ayrılmamak önerilir.';
     // Turned on only after the explanation is read and accepted (the notice writes the setting).
     els.pageRefreshCheckbox.addEventListener('change', async (e) => {
       if (!els.pageRefreshCheckbox.checked) return;

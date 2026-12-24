@@ -320,6 +320,8 @@
     APPEND_LOG: 'APPEND_LOG',
     // … → background: the log lines of a case are written into its folder (saveCaseLog)
     SAVE_CASE_LOG: 'SAVE_CASE_LOG',
+    // Extension's pages → background: lines of the log and the cases in it (kept sealed; shared/session-log.js)
+    LOG_READ: 'LOG_READ',
     SCAN_CURRENT_PAGE: 'SCAN_CURRENT_PAGE',
     SCAN_ALL_PAGES: 'SCAN_ALL_PAGES',
     ACTIVATE_EVRAK_TAB: 'ACTIVATE_EVRAK_TAB',
@@ -361,6 +363,10 @@
     // Direct writing into a folder chosen by the user (offscreen writer document)
     ENSURE_WRITER: 'ENSURE_WRITER',
     WRITER_STATUS: 'WRITER_STATUS',
+    // A page of Kâtip → background: a folder's permission was given (shared/folder-places.js): what waited
+    // for it is written. Background → pages: the folders are looked at again.
+    FOLDERS_RENEWED: 'FOLDERS_RENEWED',
+    FOLDERS_CHANGED: 'FOLDERS_CHANGED',
 
     // Post-processing after a finished download (runs in the writer document)
     RUN_POSTPROCESS: 'RUN_POSTPROCESS',
@@ -409,6 +415,10 @@
     HEARINGS_STOP: 'HEARINGS_STOP',
     HEARINGS_LOG: 'HEARINGS_LOG',
     SAVE_HEARINGS_FILE: 'SAVE_HEARINGS_FILE',
+    // The last finished reading of the hearings, kept sealed by the background (op: get, save, forget)
+    HEARINGS_KEPT: 'HEARINGS_KEPT',
+    // Watch page → background: a file of the list of cases saved in Chrome's download folder
+    SAVE_CASE_LIST_FILE: 'SAVE_CASE_LIST_FILE',
     // Watching cases for new documents (shared/case-watch.js). Any page → background: the
     // list, the check under way and every change of them; the due cases recalled (“Takip sürelerini
     // denetle”) or the reminder answered; a check started in a portal tab (“Şimdi denetle”); the
@@ -495,9 +505,31 @@
     // (begin/item/fail), kept over the page reloads the portal's menu makes
     HIDE_JOB_RUN: 'HIDE_JOB_RUN',
     HIDE_JOB_STEP: 'HIDE_JOB_STEP',
-    // UYAP tab -> background: whether a work kept there over the page's reloads is under way (hiding
-    // cases in any tab, a case being opened for a folder sync in this one)
+    // UYAP tab -> background: whether a work goes on or waits in any UYAP tab (nothing is begun or asked
+    // about by itself then)
     PORTAL_BUSY: 'PORTAL_BUSY',
+    // The line of the works (shared/work-order.js). UYAP tab -> background: a work is asked for; a page was
+    // loaded (whose turn is it); a step of a work given the turn. Background -> UYAP tab: the work whose
+    // turn came is to be begun there. Extension pages -> background: how a page's own waiting work stands
+    WORK_ASK: 'WORK_ASK',
+    WORK_TURN: 'WORK_TURN',
+    WORK_STEP: 'WORK_STEP',
+    WORK_RUN: 'WORK_RUN',
+    // A UYAP tab asks whether it is to give way now ({ yield }); told to a tab whose paused run is to give its page up
+    WORK_YIELD: 'WORK_YIELD',
+    WORK_TICKET: 'WORK_TICKET',
+    // The line of works that stopped is gone on with, or left for later
+    WORK_RELEASE: 'WORK_RELEASE',
+    // To a UYAP tab: the page is free for the question about the line that stopped
+    WORK_OFFER: 'WORK_OFFER',
+    // Extension pages -> background: the works in the UYAP tabs (shared/work-order.js) with the names of
+    // their cases; a line told on a page, for the list of what was told; an ended work taken off the
+    // list; the hiding work cancelled, or a waiting work taken out of the line. Page -> hearings page: its query is stopped from another page
+    WORK_GET: 'WORK_GET',
+    WORK_NOTE: 'WORK_NOTE',
+    WORK_DISMISS: 'WORK_DISMISS',
+    WORK_CANCEL: 'WORK_CANCEL',
+    WORK_STOP_HEARINGS: 'WORK_STOP_HEARINGS',
     // Extension pages -> background: the state of the look for a new version, its preference, a look now
     UPDATE_STATE: 'UPDATE_STATE',
     UPDATE_PREF: 'UPDATE_PREF',
@@ -767,8 +799,8 @@
   const HIDING_TEXT = Object.freeze({
     HIDE_WARNING: 'Gizlenen dava dosyası, gizliliği kaldırılana kadar UYAP Vatandaş Portal’da, e-Devlet’te ve portala bağlı öteki resmî uygulamalarda görünmeyebilir. Dava dosyası UYAP’tan silinmez. Portal üzerinden gizlenmiş dava dosyası Kâtip’te de listelenmez, takip edilemez ve indirilemez; takip ediliyorsa takipten çıkarılır.',
     UNHIDE_WARNING: 'Gizliliği kaldırılan dava dosyası UYAP Vatandaş Portal’da, e-Devlet’te ve portala bağlı öteki resmî uygulamalarda yeniden görüntülenebilir ve sorgulanabilir.',
-    HIDE_STEP: 'Kâtip, dava dosyalarını UYAP sekmesinde portalın “Dosya Gizleme” sayfasında tek tek gizler. Portal her dava dosyası için bir onay sorusu sorar; ilk dava dosyasının sorusu aşağıda gösterilir. Burada onaylarsanız Kâtip portalın sorularını sizin adınıza “Onayla” ile yanıtlar. Vazgeçerseniz ya da 5 dakika içinde yanıt vermezseniz portalda “İptal”e basılır ve hiçbir dava dosyasına dokunulmaz. İşlem sürerken UYAP sekmesinde başka işlem yapılmamalıdır.',
-    UNHIDE_STEP: 'Kâtip, dava dosyalarının gizliliğini UYAP sekmesinde portalın “Dosya Gizliliği Kaldırma” sayfasında tek tek kaldırır. Portal her dava dosyası için bir onay sorusu sorar; ilk dava dosyasının sorusu aşağıda gösterilir. Burada onaylarsanız Kâtip portalın sorularını sizin adınıza “Onayla” ile yanıtlar. Vazgeçerseniz ya da 5 dakika içinde yanıt vermezseniz portalda “İptal”e basılır ve hiçbir dava dosyasına dokunulmaz. İşlem sürerken UYAP sekmesinde başka işlem yapılmamalıdır.',
+    HIDE_STEP: 'Kâtip, dava dosyalarını UYAP sekmesinde portalın “Dosya Gizleme” sayfasında tek tek gizler. Portal her dava dosyası için bir onay sorusu sorar; ilk dava dosyasının sorusu aşağıda gösterilir. Burada onaylarsanız Kâtip portalın sorularını sizin adınıza “Onayla” ile yanıtlar. Vazgeçerseniz ya da {süre} içinde yanıt vermezseniz portalda “İptal”e basılır ve hiçbir dava dosyasına dokunulmaz. İşlem sürerken UYAP sekmesinde başka işlem yapılmamalıdır.',
+    UNHIDE_STEP: 'Kâtip, dava dosyalarının gizliliğini UYAP sekmesinde portalın “Dosya Gizliliği Kaldırma” sayfasında tek tek kaldırır. Portal her dava dosyası için bir onay sorusu sorar; ilk dava dosyasının sorusu aşağıda gösterilir. Burada onaylarsanız Kâtip portalın sorularını sizin adınıza “Onayla” ile yanıtlar. Vazgeçerseniz ya da {süre} içinde yanıt vermezseniz portalda “İptal”e basılır ve hiçbir dava dosyasına dokunulmaz. İşlem sürerken UYAP sekmesinde başka işlem yapılmamalıdır.',
     QUESTION_WAIT: 'Portalın onay sorusu UYAP sekmesinden alınıyor…',
     QUESTION_ONE: 'Portalın onay sorusu:',
     QUESTION_FIRST: 'Portalın ilk dava dosyası için sorduğu onay sorusu:',
@@ -776,36 +808,63 @@
     HIDE_MULTI_NOTE: 'Portalın öteki dava dosyaları için sorduğu soru farklı olabilir. Onayınız yalnızca burada gösterilen soru içindir: aynı soru seçilen bütün dava dosyaları için “Onayla” ile yanıtlanır; sorusu farklı olan dava dosyasında “İptal”e basılır, işlem yapılmaz ve bu, sonuçta belirtilir. Gizleme, Kâtip tarafından kendiliğinden geri alınmaz. Kâtip ile geri alma yalnızca portalın “Dosya Gizliliği Kaldırma” sayfasında görünen dava dosyaları için yapılabilir (eklenti penceresindeki “Dosya gizliliği” sayfası). Devam etmek istiyor musunuz?',
     UNHIDE_MULTI_NOTE: 'Portalın öteki dava dosyaları için sorduğu soru farklı olabilir. Onayınız yalnızca burada gösterilen soru içindir: aynı soru seçilen bütün dava dosyaları için “Onayla” ile yanıtlanır; sorusu farklı olan dava dosyasında “İptal”e basılır, işlem yapılmaz ve bu, sonuçta belirtilir. Gizliliğin kaldırılması, Kâtip tarafından kendiliğinden geri alınmaz. Kâtip ile geri alma, dava dosyalarının yeniden gizlenmesiyle (takip sayfası ya da “Dosya gizliliği” sayfası) yapılabilir. Devam etmek istiyor musunuz?',
     // The window stays open after the question came: when the work no longer waits for the answer, why
-    CONSENT_EXPIRED: 'Onay süresi (5 dakika) doldu; portalda “İptal”e basıldı, hiçbir dava dosyasında işlem yapılmadı.',
+    CONSENT_EXPIRED: 'Onay süresi ({süre}) doldu; portalda “İptal”e basıldı, hiçbir dava dosyasında işlem yapılmadı.',
     CONSENT_ENDED: 'İşlem sona erdi; onay verilmediği için hiçbir dava dosyasında işlem yapılmadı.',
+    CONSENT_CANCELLED: 'İşlem iptal edildi; portalda “İptal”e basılır, onay bekleyen hiçbir dava dosyasında işlem yapılmaz.',
     CONSENT_ELSEWHERE: 'Portalın sorusu başka bir Kâtip sayfasında yanıtlandı; sonuç o sayfada ve işlem kaydında yazar.'
   });
 
+  // How long the user's answer to the portal's question is awaited; the shorter one when another work waits
+  // for the end of this one as the question comes
+  /**
+   * The key of a folder chosen on the sync page (folder-store.js saveSyncFolder): one of its own for each
+   * choice, so that a download into it, waiting in the line or giving way, never finds another case's
+   * folder there. 'sync': the one record of the earlier versions.
+   */
+  const isSyncFolderKey = (key) => /^sync(:[0-9a-f]{16})?$/.test(String(key || ''));
+
+  const HIDE_CONSENT = Object.freeze({ MS: 5 * 60 * 1000, BUSY_MS: 2 * 60 * 1000 });
+  const minutesText = (ms) => `${Math.max(1, Math.round(Number(ms) / 60000))} dakika`;
+
+  /** A text of HIDING_TEXT with the time the user has (ms; not known before the question came: both are told). */
+  function hidingText(key, ms = 0) {
+    const time = ms ? minutesText(ms) : `${minutesText(HIDE_CONSENT.MS)} (bekleyen başka iş varsa ${minutesText(HIDE_CONSENT.BUSY_MS)})`;
+    return HIDING_TEXT[key].replace('{süre}', time);
+  }
+
   /*
-   * Hiding cases and opening a case for a folder sync are kept in the background over the page reloads
-   * the portal's menu makes; between two loads the page itself does not know of them. While one is
-   * under way, whatever would lead the UYAP page elsewhere, read its lists or begin another work is
-   * refused with the reason. Pausing, stopping and reading the state stay available.
+   * The messages that begin a work in a UYAP tab: they would lead the portal page elsewhere, read its
+   * lists or download. Each asks for its turn first (shared/work-order.js): it is begun, or it waits in the
+   * line. Pausing, stopping and reading the state are never asked about. Hiding cases and opening a
+   * case for a folder sync are asked for by the background itself.
+   *   short: a queue gives way to it between two cases; case: it is about the open case, which is opened
+   *   again when its turn comes; list: about the result list on screen; page: led by a page of Kâtip,
+   *   which waits for its answer; resume: a work that stands is gone on with
    */
   const PORTAL_WORK = (() => {
-    const TEXT = Object.freeze({
-      HIDE: 'Dava dosyası gizleme işlemi sürüyor. İşlemin yarıda kalmaması için indirme, tarama, dava kuyruğu, dava listesi, takip, eşitleme ve duruşma işlemleri gizleme bittikten sonra yapılabilir.',
-      SYNC_OPEN: 'Bu sekmede eşitleme için bir dava açılıyor. Öteki işlemler dava açıldıktan sonra yapılabilir.'
+    const SPECS = Object.freeze({
+      [MSG.START_BATCH]: { kind: 'download', case: true },
+      [MSG.RETRY_FAILED]: { kind: 'download', case: true },
+      [MSG.RESUME_BATCH]: { kind: 'download', resume: true },
+      [MSG.QUEUE_START]: { kind: 'queue' },
+      [MSG.QUEUE_RESUME]: { kind: 'queue', resume: true },
+      [MSG.QUEUE_RETRY]: { kind: 'queue', resume: true },
+      [MSG.SCAN_ALL_PAGES]: { kind: 'scan', short: true, case: true },
+      [MSG.BUILD_SELECTION_LIST]: { kind: 'scan', what: 'selection', short: true, case: true, page: true },
+      [MSG.BUILD_SYNC_MANIFEST]: { kind: 'scan', what: 'manifest', short: true, case: true, page: true },
+      [MSG.ACTIVATE_EVRAK_TAB]: { kind: 'scan', what: 'evrakTab', short: true, case: true },
+      [MSG.READ_CASE_LIST]: { kind: 'scan', what: 'screenList', short: true, list: true, page: true },
+      [MSG.HEARINGS_STEP]: { kind: 'hearings', short: true, page: true },
+      [MSG.WATCH_CHECK]: { kind: 'watch' },
+      [MSG.WATCH_OPEN_CASE]: { kind: 'watch', what: 'watchOpen', short: true, case: true }
     });
-    const REFUSED = new Set([
-      MSG.START_BATCH, MSG.RESUME_BATCH, MSG.RETRY_FAILED, MSG.QUEUE_START, MSG.QUEUE_RESUME, MSG.QUEUE_RETRY,
-      MSG.SCAN_ALL_PAGES, MSG.BUILD_SELECTION_LIST, MSG.BUILD_SYNC_MANIFEST, MSG.ACTIVATE_EVRAK_TAB, MSG.READ_CASE_LIST,
-      MSG.HEARINGS_STEP, MSG.WATCH_CHECK, MSG.WATCH_OPEN_CASE, MSG.OPEN_CASE_FOR_SYNC
-    ]);
-    /** Why a message is refused now ('' when it is not). busy: { hide, syncOpen }. */
-    function refusal(type, busy) {
-      if (!REFUSED.has(type) || !busy) return '';
-      if (busy.hide) return TEXT.HIDE;
-      // The message that begins the opening finds its own record already written
-      if (busy.syncOpen && type !== MSG.OPEN_CASE_FOR_SYNC) return TEXT.SYNC_OPEN;
-      return '';
+    /** What a message begins ({ kind, short, … }), null when it begins no work. */
+    function specOf(message) {
+      const type = message && message.type;
+      if (type === MSG.WATCH_CHECK && message.list === 'only') return { kind: 'list', short: true };
+      return (type && Object.prototype.hasOwnProperty.call(SPECS, type) && SPECS[type]) || null;
     }
-    return Object.freeze({ TEXT, REFUSED, refusal });
+    return Object.freeze({ specOf });
   })();
 
   /**
@@ -854,7 +913,7 @@
     });
   })();
 
-  const AGREEMENT_VERSION = '2.1';
+  const AGREEMENT_VERSION = '2.2';
   // The licence accepted with the agreement (LICENSE); named in the consent and kept with the record
   const LICENSE_NAME = 'Kamu Yararı Bireysel Kullanım Lisansı 1.0';
   const AGREEMENT_PAGE = 'src/agreement/agreement.html';
@@ -928,6 +987,10 @@
     STORAGE_KEYS,
     LIST_LIMIT_WARNING,
     HIDING_TEXT,
+    HIDE_CONSENT,
+    isSyncFolderKey,
+    hidingText,
+    minutesText,
     PORTAL_WORK,
     cleanHideItems,
     logNames,

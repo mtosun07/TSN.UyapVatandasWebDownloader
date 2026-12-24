@@ -168,9 +168,11 @@
           <p id="fileState" class="status-line" role="status"></p>
           <div class="btn-row">
             <button id="fileChooseBtn" class="btn btn-secondary btn-sm" type="button">Klasör seç ve yazmaya başla</button>
+            <button id="fileKeepBtn" class="btn btn-secondary btn-sm" type="button">İndirme yerinin içinde tut</button>
             <button id="filePermBtn" class="btn btn-secondary btn-sm" type="button" hidden>Klasör iznini yenile</button>
             <button id="fileOffBtn" class="btn btn-quiet btn-sm" type="button" hidden>Ayrı dosyaya yazmayı kapat</button>
           </div>
+          <p class="muted small">İndirme yerinin içinde tutulursa (<code>_katip › hatirlatici-kaydi</code>) ayrıca klasör izni gerekmez; dosya, evraklarla aynı diskte durur. <span id="fileKeepNote" hidden>Bunun için önce İndirme yeri sayfasında bir klasör seçilmelidir.</span></p>
         </div>
       </section>
     </div>
@@ -180,9 +182,14 @@
   <script src="../portal/definitions.js"></script>
   <script src="../shared/constants.js"></script>
   <script src="../shared/folder-store.js"></script>
+  <script src="../shared/folder-places.js"></script>
   <script src="../shared/notes.js"></script>
   <script src="../shared/reminders.js"></script>
   <script src="../ui/shell.js"></script>
+  <script src="../ui/hide-confirm.js"></script>
+  <script src="../shared/work-order.js"></script>
+  <script src="../ui/notify.js"></script>
+  <script src="../ui/work-ui.js"></script>
   <script src="../ui/notes-ui.js"></script>
   <script src="../ui/reminders-ui.js"></script>
   <script src="reminders.js"></script>

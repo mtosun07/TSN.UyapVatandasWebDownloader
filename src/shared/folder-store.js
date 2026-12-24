@@ -8,7 +8,8 @@
  *
  * Keys:
  *   root  the download location chosen in the settings (remembered)
- *   sync  the folder chosen on the folder-sync page (used for "download missing" runs)
+ *   sync:…  a folder chosen on the folder-sync page (used for "download missing" runs), each under a key of
+ *         its own (saveSyncFolder); 'sync': the one record of the earlier versions
  *   zip   the case folder handed from the folder-sync page to the ZIP page
  *         (record: { handle, caseFolderName }; removed once the ZIP page has taken it)
  *   merge the case folder handed from the folder-sync page to the merge page (same record; the
@@ -72,6 +73,44 @@
 
   function loadFolderRecord(key) {
     return run('readonly', (s) => s.get(key)).then((r) => r || null);
+  }
+
+  // Folders chosen on the sync page: a key of its own for each choice, which tells nothing of the case
+  const SYNC_PREFIX = `${FOLDER_KEYS.SYNC}:`;
+  const MAX_SYNC_FOLDERS = 60;
+
+  /** The key the very same folder has already: what waits there for its merged PDF is found again, too. */
+  async function syncKeyOf({ handle, stripCaseFolder }) {
+    for (const { key, value } of await syncFolders().catch(() => [])) {
+      if (Boolean(value.stripCaseFolder) !== Boolean(stripCaseFolder) || !value.handle) continue;
+      if (await value.handle.isSameEntry(handle).catch(() => false)) return key;
+    }
+    return '';
+  }
+
+  /** Keeps a folder chosen on the sync page under its key; returns the key. */
+  async function saveSyncFolder(record) {
+    const own = await syncKeyOf(record) || `${SYNC_PREFIX}${Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    await saveFolderRecord(own, record);
+    for (const old of (await syncFolders().catch(() => [])).slice(MAX_SYNC_FOLDERS)) await clearFolderRecord(old.key).catch(() => {});
+    return own;
+  }
+
+  /** The folders chosen on the sync page, the last one first: [{ key, value }]. */
+  async function syncFolders() {
+    return (await idbEntries(SYNC_PREFIX)).sort((a, b) => (b.value.savedAt || 0) - (a.value.savedAt || 0));
+  }
+
+  /**
+   * Where originals that waited for a merged PDF are written: the folder they were downloaded for; when
+   * the record of one chosen on the sync page is gone (all data was reset), the download location, in
+   * their case's own folder.
+   */
+  async function heldFolderRecord(key) {
+    const rec = await loadFolderRecord(key);
+    if ((rec && rec.handle) || !root.UyapDownloader.isSyncFolderKey(key)) return rec;
+    const top = await loadFolderRecord(FOLDER_KEYS.ROOT);
+    return top && top.handle ? { handle: top.handle, stripCaseFolder: false } : null;
   }
 
   function clearFolderRecord(key) {
@@ -190,8 +229,10 @@
   }
 
   /*
-   * Personal records: one record per note ('not:<id>'), sealed by the service worker
-   * (shared/notes.js); nothing in this store is read or written by the other pages.
+   * Personal records, sealed by the service worker; nothing in this store is read or written by the
+   * other pages: a record per note, reminder and line of the reminders' log (shared/notes.js,
+   * shared/reminders.js), the log of the works (shared/session-log.js), the comparison lists
+   * (shared/known-docs.js) and the last readings ('son:…': the hearings, the rows of the list of cases).
    */
   function personalGet(key) {
     return run('readonly', (s) => s.get(key), PERSONAL_STORE).then((r) => (r === undefined ? null : r));
@@ -206,8 +247,16 @@
   }
 
   /** Records whose key starts with prefix: [{ key, value }]. */
-  async function personalEntries(prefix) {
-    const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+  const personalEntries = (prefix) => personalBetween(prefix, `${prefix}\uffff`);
+
+  /** The keys starting with prefix, in order. */
+  function personalKeys(prefix) {
+    return run('readonly', (s) => s.getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`)), PERSONAL_STORE).then((keys) => keys || []);
+  }
+
+  /** The records of the keys from–to, in order: [{ key, value }]. */
+  async function personalBetween(from, to) {
+    const range = IDBKeyRange.bound(from, to);
     const db = await openDb();
     try {
       return await new Promise((resolve, reject) => {
@@ -408,6 +457,8 @@
     personalPut,
     personalDelete,
     personalEntries,
+    personalKeys,
+    personalBetween,
     FOLDER_KEYS,
     LOCATION_PREFIX,
     idbGet,
@@ -420,6 +471,9 @@
     pruneLocations,
     WRITER_TARGET,
     saveFolderRecord,
+    saveSyncFolder,
+    syncFolders,
+    heldFolderRecord,
     loadFolderRecord,
     clearFolderRecord,
     folderPermission

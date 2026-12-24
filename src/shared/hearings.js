@@ -3,8 +3,8 @@
  * may cover; the hearings read, made one list; and the files made of them: a calendar (.ics), a
  * spreadsheet (.xlsx, xlsx-writer.js), CSV and text.
  *
- * Days are written "YYYY-MM-DD" and are days of Turkey. The hearings are kept in memory only, on the
- * page that shows them and in the UYAP tab while it reads them: nothing of them is stored.
+ * Days are written "YYYY-MM-DD" and are days of Turkey. Of the hearings only the last finished reading is
+ * stored: by the background, sealed (cleanKept), until the user deletes it or reads them again.
  *
  * Pure; runs in Node as well as in an extension page.
  */
@@ -237,6 +237,44 @@
     return [...rows].sort((a, b) => a.at - b.at || coll.compare(a.unit, b.unit) || coll.compare(a.no, b.no));
   }
 
+  /**
+   * A finished reading as it is kept: { v, at, from, to, queries, notes, rows } — at: when it was read; a
+   * row's fresh: it was not in the reading before. null when it is none. Rows are made anew from their parts.
+   */
+  function cleanKept(raw) {
+    const x = raw && typeof raw === 'object' ? raw : {};
+    if (!isDay(x.from) || !isDay(x.to) || x.from > x.to || !(Number(x.at) > 0) || !Array.isArray(x.rows)) return null;
+    const rows = x.rows.map((r) => {
+      const time = /^(\d{2}):(\d{2})$/.exec(String((r && r.time) || ''));
+      if (!time || !isDay(r.day)) return null;
+      const [y, mo, d] = r.day.split('-').map(Number);
+      const row = makeHearing({ ...r, date: { y, mo, d, h: Number(time[1]), mi: Number(time[2]) } });
+      return row && r.fresh === true ? { ...row, fresh: true } : row;
+    }).filter(Boolean);
+    return {
+      v: 1,
+      at: Number(x.at),
+      from: x.from,
+      to: x.to,
+      queries: Math.max(0, Math.floor(Number(x.queries) || 0)),
+      notes: (Array.isArray(x.notes) ? x.notes : []).map(clean).filter(Boolean),
+      rows: sortHearings(rows)
+    };
+  }
+
+  /**
+   * What a reading holds that the one before did not: { fresh: keys, outside: number, shared: boolean } —
+   * shared: the two periods have days in common, so that “none new” can be said. Only a hearing whose
+   * day the reading before covered is new; the others (outside) were not asked for then.
+   */
+  function newSince(before, rows, { from = '', to = '' } = {}) {
+    if (!before) return { fresh: new Set(), outside: 0, shared: false };
+    const had = new Set(before.rows.map((r) => r.key));
+    const missing = (rows || []).filter((r) => !had.has(r.key));
+    const fresh = new Set(missing.filter((r) => r.day >= before.from && r.day <= before.to).map((r) => r.key));
+    return { fresh, outside: missing.length - fresh.size, shared: from <= before.to && to >= before.from };
+  }
+
   /** "Günü Verildi" (the hearing will be held), as the portal writes it. */
   function isGiven(row) {
     return normTr(row && row.result) === RESULT_GIVEN;
@@ -344,7 +382,7 @@
    * (UTC), with a reminder the day before when asked; its identity follows from the court, the
    * case number, the time and the action, so that importing the file again does not make copies.
    */
-  function buildIcs(rows, { reminder = true, now = Date.now(), from = '', to = '' } = {}) {
+  function buildIcs(rows, { reminder = true, now = Date.now(), readAt = now, from = '', to = '' } = {}) {
     const stamp = icsTime(now);
     const lines = [
       'BEGIN:VCALENDAR',
@@ -356,7 +394,7 @@
     ];
     const note = `Bitiş saati UYAP’ta yer almadığı için duruşma ${EVENT_MINUTES} dakika olarak eklenmiştir.`;
     const period = from && to ? `${trDate(from)} – ${trDate(to)}, ` : '';
-    const source = `Kaynak: UYAP Vatandaş Portal, Duruşma Sorgulama (${period}sorgu tarihi ${trDate(today(now))}).`;
+    const source = `Kaynak: UYAP Vatandaş Portal, Duruşma Sorgulama (${period}sorgu tarihi ${trDate(today(readAt))}).`;
     for (const row of sortHearings(rows || [])) {
       const title = eventTitle(row);
       const description = [...LINES(row).map(([k, v]) => `${k}: ${v}`), '', note, source].join('\n');
@@ -416,12 +454,12 @@
   }
 
   /** A list to read: the hearings under their days. */
-  function buildTxt(rows, { from = '', to = '', now = Date.now() } = {}) {
+  function buildTxt(rows, { from = '', to = '', now = Date.now(), readAt = now } = {}) {
     const list = sortHearings(rows || []);
     const out = [
       'Duruşmalar',
       from && to ? `Dönem: ${trDate(from)} – ${trDate(to)}` : '',
-      `Sorgu tarihi: ${trDate(today(now))} (UYAP Vatandaş Portal, Duruşma Sorgulama)`,
+      `Sorgu tarihi: ${trDate(today(readAt))} (UYAP Vatandaş Portal, Duruşma Sorgulama)`,
       `Duruşma sayısı: ${list.length}`
     ].filter(Boolean);
     let day = '';
@@ -442,7 +480,7 @@
    * time as real date and time cells, the days shaded in turn, past hearings in grey and the
    * hearings still to come with "Günü Verildi" picked out.
    */
-  function sheetOf(rows, { from = '', to = '', now = Date.now() } = {}) {
+  function sheetOf(rows, { from = '', to = '', now = Date.now(), readAt = now } = {}) {
     const list = sortHearings(rows || []);
     const cols = usedColumns(list);
     const upcoming = list.filter((r) => isUpcoming(r, now)).length;
@@ -458,7 +496,7 @@
     const subtitle = [
       from && to ? `Dönem: ${trDate(from)} – ${trDate(to)}` : '',
       `${list.length} duruşma (${upcoming} tanesi gelecek tarihli)`,
-      `Sorgu tarihi: ${trDate(today(now))}`,
+      `Sorgu tarihi: ${trDate(today(readAt))}`,
       'Kaynak: UYAP Vatandaş Portal, Duruşma Sorgulama'
     ].filter(Boolean).join('   ·   ');
     return {
@@ -504,6 +542,8 @@
     estimateSeconds,
     describeDuration,
     makeHearing,
+    cleanKept,
+    newSince,
     mergeHearings,
     sortHearings,
     isGiven,
@@ -514,6 +554,7 @@
     eventTitle,
     caseTitleOf,
     buildIcs,
+    csvCell,
     buildCsv,
     buildTxt,
     sheetOf

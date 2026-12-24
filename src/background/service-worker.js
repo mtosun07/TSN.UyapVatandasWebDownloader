@@ -18,10 +18,15 @@ importScripts(
   '../shared/reminders.js',
   '../shared/backup.js',
   '../shared/session-log.js',
+  '../shared/known-docs.js',
+  '../shared/hearings.js',
+  '../shared/case-list-files.js',
   '../shared/update-check.js',
   '../shared/activity-log.js',
   '../shared/katip-password.js',
   '../shared/diagnostics.js',
+  '../shared/work-order.js',
+  '../shared/refresh-record.js',
   'activity-writer.js',
   '../ui/shell.js',
   '../portal/page-bridge.js'
@@ -33,8 +38,9 @@ const {
   LIMITS,
   PORT_NAMES,
   MSG,
-  PORTAL_WORK,
   cleanHideItems,
+  HIDE_CONSENT,
+  minutesText,
   PORTAL_STATUS,
   isSupportedPortalUrl,
   isOtherUyapPortalUrl,
@@ -988,8 +994,8 @@ function pruneIndexLimits(index, caseHash) {
 }
 
 /*
- * Records kept by case (the download history, the checkpoints, the documents known, the list of cases)
- * hold nothing but digests, numbers and times; but a case's digest is made of its number, court and kind,
+ * Records kept by case (the download history, the checkpoints, the list of cases; the comparison lists are
+ * apart, in shared/known-docs.js) hold nothing but digests, numbers and times; but a case's digest is made of its number, court and kind,
  * so whoever gets the profile's files could try them all and learn which cases they are. They are sealed
  * whole with the device key. All of them can be made again: one this key cannot read counts as empty. A
  * reading that failed for another reason does not: the record would be written over with a nearly empty one.
@@ -1013,6 +1019,62 @@ async function writeKept(values) {
   const out = {};
   for (const [k, v] of Object.entries(values)) out[k] = await globalThis.UyapDownloader.secureStore.seal(v, null, { packed: true });
   await chrome.storage.local.set(out);
+}
+
+/*
+ * The store of personal records (shared/folder-store.js) and the device key, as the modules that keep
+ * their records there take them. Only this worker reads and writes them.
+ */
+// While everything is being reset nothing is written there: it would be left behind on the disk
+let wiping = false;
+const notWhileWiping = () => { if (wiping) throw new Error('Veriler sıfırlanıyor.'); };
+const personalStore = {
+  get: (key) => folderStore.personalGet(key),
+  keys: (prefix) => folderStore.personalKeys(prefix),
+  between: (from, to) => folderStore.personalBetween(from, to),
+  apply: async (puts, dels) => {
+    notWhileWiping();
+    return folderStore.personalApply(puts, dels);
+  }
+};
+const packedSeal = {
+  isSealed: (v) => globalThis.UyapDownloader.secureStore.isSealed(v),
+  seal: (v) => globalThis.UyapDownloader.secureStore.seal(v, null, { packed: true }),
+  open: (v) => globalThis.UyapDownloader.secureStore.open(v)
+};
+
+/* The comparison lists, one record per case; whoever writes them holds withStorageLock. */
+const knownDocs = globalThis.UyapDownloader.knownDocs.createKnownDocs({
+  store: personalStore,
+  secure: packedSeal,
+  legacy: {
+    read: async () => (await chrome.storage.local.get(STORAGE_KEYS.KNOWN_DOCS))[STORAGE_KEYS.KNOWN_DOCS],
+    remove: () => chrome.storage.local.remove(STORAGE_KEYS.KNOWN_DOCS)
+  }
+});
+
+/*
+ * The last readings: the hearings, and the rows of the list of cases (their titles among them). Of each only
+ * the last one is kept, sealed whole, until the user deletes it; the next reading takes its place. Not in a
+ * backup. One this key cannot open counts as none.
+ */
+const LAST_READING = Object.freeze({ CASE_ROWS: 'son:dava-listesi', HEARINGS: 'son:durusmalar' });
+
+async function readLastReading(key) {
+  const stored = await folderStore.personalGet(key);
+  if (!stored) return null;
+  try {
+    return await packedSeal.open(stored);
+  } catch (err) {
+    if (!err || err.code !== 'UNREADABLE') throw err;
+    return null;
+  }
+}
+
+async function writeLastReading(key, value) {
+  const sealed = await packedSeal.seal(value);
+  notWhileWiping();
+  await folderStore.personalPut(key, sealed);
 }
 
 const CASE_HASH = /^[0-9a-f]{16,128}$/i;
@@ -1074,21 +1136,18 @@ async function clearCaseHistory(caseHash, keepKnown = false) {
   await withStorageLock(async () => {
     const stored = await readKept([
       STORAGE_KEYS.COMPLETED_INDEX,
-      STORAGE_KEYS.SESSION_CHECKPOINTS,
-      STORAGE_KEYS.KNOWN_DOCS
+      STORAGE_KEYS.SESSION_CHECKPOINTS
     ]);
     const index = (stored && stored[STORAGE_KEYS.COMPLETED_INDEX]) || {};
     const checkpoints = (stored && stored[STORAGE_KEYS.SESSION_CHECKPOINTS]) || {};
-    const known = (stored && stored[STORAGE_KEYS.KNOWN_DOCS]) || {};
 
     if (index[caseHash]) delete index[caseHash];
     if (checkpoints[caseHash]) delete checkpoints[caseHash];
-    if (known[caseHash] && !keepKnown) delete known[caseHash];
+    if (!keepKnown) await knownDocs.remove([caseHash]);
 
     await writeKept({
       [STORAGE_KEYS.COMPLETED_INDEX]: index,
-      [STORAGE_KEYS.SESSION_CHECKPOINTS]: checkpoints,
-      [STORAGE_KEYS.KNOWN_DOCS]: known
+      [STORAGE_KEYS.SESSION_CHECKPOINTS]: checkpoints
     });
   });
 }
@@ -1099,9 +1158,7 @@ async function clearCaseHistory(caseHash, keepKnown = false) {
  */
 async function getKnownDocs(caseHash) {
   if (!caseHash) return null;
-  const stored = await readKept(STORAGE_KEYS.KNOWN_DOCS);
-  const all = (stored && stored[STORAGE_KEYS.KNOWN_DOCS]) || {};
-  const rec = all[caseHash];
+  const rec = await knownDocs.get(caseHash);
   return rec && Array.isArray(rec.hashes) ? { at: Number(rec.at) || 0, hashes: rec.hashes, att: rec.att && typeof rec.att === 'object' ? rec.att : null } : null;
 }
 
@@ -1113,13 +1170,10 @@ async function saveKnownDocs(caseHash, hashes, att) {
     // nothing is removed for the limit this time
     const watch = await loadWatchList();
     const watched = watchUnreadable ? null : new Set(caseWatch.isValidWatch(watch) ? watch.cases.map((c) => c.h) : []);
-    const stored = await readKept(STORAGE_KEYS.KNOWN_DOCS);
-    const all = (stored && stored[STORAGE_KEYS.KNOWN_DOCS]) || {};
     const selection = globalThis.UyapDownloader.selection;
-    all[caseHash] = selection.buildKnownRecord(hashes, Date.now(), LIMITS.MAX_HASHES_PER_CASE, att);
-    if (watched) selection.pruneKnown(all, watched, LIMITS.MAX_STORED_CASES, caseHash);
-    await writeKept({ [STORAGE_KEYS.KNOWN_DOCS]: all });
-    return { ok: true, at: all[caseHash].at };
+    const rec = selection.buildKnownRecord(hashes, Date.now(), LIMITS.MAX_HASHES_PER_CASE, att);
+    await knownDocs.save(caseHash, rec, watched ? (all) => selection.pruneKnown(all, watched, LIMITS.MAX_STORED_CASES, caseHash) : null);
+    return { ok: true, at: rec.at };
   });
 }
 
@@ -1416,28 +1470,37 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     })
     .catch(() => {});
   clearRefreshRecord(tabId);
-  // A hiding work of that tab stops.
-  readHideJob().then((job) => (job && job.state === 'running' && job.tabId === tabId ? hideJobStep('fail', tabId, { error: 'UYAP sekmesi kapandı.' }) : null)).catch(() => {});
+  tabClosed(tabId);
   // The closing page still hands over its last lines.
   setTimeout(() => {
-    globalThis.UyapDownloader.sessionLog.casesOfTab(chrome.storage.session, tabId)
+    sessionLog.casesOfTab(chrome.storage.session, tabId)
       .then((titles) => Promise.all(titles.map((title) => saveCaseLog({ title }))))
       .catch(() => {});
   }, 1000);
-  updateQueue({ type: 'tabClosed', tabId }).catch(() => {});
-  updateWatch({ type: 'tabClosed', tabId }).catch(() => {});
   pendingByTab.delete(tabId);
   recentlyExpiredByTab.delete(tabId);
   tabBridgeNonces.delete(tabId);
   contentPortsByTab.delete(tabId);
 });
 
+/** The works of a UYAP tab that is closed: a case being opened there for a sync, a hiding work end; the rest is told in its own record. */
+function tabClosed(tabId) {
+  syncOpenStep('fail', tabId, 'UYAP sekmesi kapandı.').catch(() => {});
+  readHideJob().then((job) => (job && job.state === 'running' && job.tabId === tabId ? hideJobStep('fail', tabId, { error: 'UYAP sekmesi kapandı.' }, job.at) : null)).catch(() => {});
+  updateQueue({ type: 'tabClosed', tabId }).catch(() => {});
+  updateWatch({ type: 'tabClosed', tabId }).catch(() => {});
+  updateWork({ type: 'left', tabId, closed: true }).catch(() => {});
+}
+
 // Chrome gives a tab it has discarded to save memory a new id (the tab keeps its place in the window):
 // the queue and the watch follow it, or they would take the tab for closed.
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
   updateQueue({ type: 'retab', from: removedTabId, to: addedTabId }).catch(() => {});
   updateWatch({ type: 'retab', from: removedTabId, to: addedTabId }).catch(() => {});
-  retabHideJob(removedTabId, addedTabId).catch(() => {});
+  retabHideJob(removedTabId, addedTabId).then((r) => (r.ok ? goOnHiding(addedTabId) : null)).catch(() => {});
+  retabSyncOpen(removedTabId, addedTabId).catch(() => {});
+  retabRefreshRecord(removedTabId, addedTabId).catch(() => {});
+  updateWork({ type: 'retab', from: removedTabId, to: addedTabId }).catch(() => {});
 });
 
 // Answered before the agreement was accepted: whether it was (the pages' gate), the agreement page's
@@ -1473,9 +1536,12 @@ const BACKGROUND_MESSAGE_TYPES = new Set([
   MSG.CLEAR_CASE_HISTORY,
   MSG.ENSURE_WRITER,
   MSG.WRITER_STATUS,
+  MSG.FOLDERS_RENEWED,
   MSG.RUN_POSTPROCESS,
   MSG.SAVE_GENERATED_DOWNLOAD,
   MSG.SAVE_HEARINGS_FILE,
+  MSG.HEARINGS_KEPT,
+  MSG.SAVE_CASE_LIST_FILE,
   MSG.SAVE_REFRESH_RECORD,
   MSG.TAKE_REFRESH_RECORD,
   MSG.CLEAR_REFRESH_RECORD,
@@ -1497,6 +1563,7 @@ const BACKGROUND_MESSAGE_TYPES = new Set([
   MSG.SESSION_ENDED_NOTICE,
   MSG.CASE_LIST_ACTION,
   MSG.APPEND_LOG,
+  MSG.LOG_READ,
   MSG.SAVE_CASE_LOG,
   MSG.NAMING_DECISION,
   MSG.CASE_DOWNLOADED,
@@ -1533,6 +1600,16 @@ const BACKGROUND_MESSAGE_TYPES = new Set([
   MSG.HIDE_JOB_CONSENT,
   MSG.HIDE_JOB_STEP,
   MSG.PORTAL_BUSY,
+  MSG.WORK_ASK,
+  MSG.WORK_TURN,
+  MSG.WORK_STEP,
+  MSG.WORK_TICKET,
+  MSG.WORK_RELEASE,
+  MSG.WORK_YIELD,
+  MSG.WORK_GET,
+  MSG.WORK_NOTE,
+  MSG.WORK_DISMISS,
+  MSG.WORK_CANCEL,
   MSG.ACTIVITY_EVENT,
   MSG.ACTIVITY_INFO,
   MSG.ACTIVITY_SET,
@@ -1574,19 +1651,55 @@ function releaseQueueHeld(before, after, action) {
   if (!isQueueActive(before) || !Number.isInteger(before.tabId)) return;
   let filter = null;
   if (!isQueueActive(after)) filter = { owner: before.tabId };
-  else if (action.type === 'skip') filter = { owner: before.tabId, queueCases: [action.h] };
+  else if (['skip', 'drop', 'hidden'].includes(action.type)) filter = { owner: before.tabId, queueCases: action.type === 'drop' ? action.hs : [action.h] };
   if (!filter) return;
   heldOwnerTabs()
     .then((set) => (set.has(before.tabId) ? flushHeldOriginals(filter) : null))
     .catch(() => {});
 }
 
-/* The log of this browser session (shared/session-log.js): lines are added one batch after another. */
+/*
+ * The log of the works (shared/session-log.js), kept sealed in the extension's database: lines are added
+ * one batch after another. The open pages notice new lines by their number, in the session memory.
+ */
+const sessionLog = globalThis.UyapDownloader.sessionLog;
+const workLog = sessionLog.createLog({ store: personalStore, secure: packedSeal });
 let logChain = Promise.resolve();
-function appendLog(entries) {
-  const job = logChain.then(() => globalThis.UyapDownloader.sessionLog.append(chrome.storage.session, entries));
+function changeLog(change) {
+  const job = logChain.then(change);
   logChain = job.catch(() => {});
   return job;
+}
+function appendLog(entries) {
+  return changeLog(async () => {
+    // (After a reset nothing is kept until the agreement is accepted again)
+    if (!(await agreementAccepted())) return null;
+    const meta = await workLog.append(entries);
+    await chrome.storage.session.set({ [sessionLog.LOG_KEY]: { total: meta.total } }).catch(() => {});
+    return meta;
+  });
+}
+/** Lines of the log, after those on their way (from: the number of the first one). */
+async function readLog(from = 0, opts = {}) {
+  await logChain;
+  return workLog.read(from, opts);
+}
+// What has grown too old while nothing was written goes when this worker starts
+changeLog(() => workLog.expire()).catch(() => {});
+
+/**
+ * The log as the pages ask for it: the last lines before one (before), those after one (from), of one case
+ * (c) or all; with cases, the cases in it and the number of their lines.
+ */
+const LOG_PAGE = 20000;
+async function answerLog(m) {
+  await changeLog(() => workLog.expire()).catch(() => {});
+  const limit = Math.min(LOG_PAGE, Math.max(0, Number.isInteger(m.limit) ? m.limit : 1000));
+  const c = typeof m.c === 'string' ? m.c : '';
+  const res = Number.isInteger(m.from)
+    ? await workLog.read(m.from, { limit: limit || 1, c })
+    : limit ? await workLog.readBack({ limit, c, ...(Number.isInteger(m.before) ? { before: m.before } : {}) }) : { lines: [], ...(await workLog.readMeta()) };
+  return { ok: true, ...res, ...(m.cases === true ? await workLog.cases().then((x) => ({ cases: x.cases, count: x.total })) : {}) };
 }
 
 /** New lines of a case's log are written into its folder (after those already on their way). */
@@ -1594,7 +1707,9 @@ let caseLogChain = Promise.resolve();
 function saveCaseLog(target) {
   const job = caseLogChain.then(async () => {
     await logChain;
-    return globalThis.UyapDownloader.sessionLog.saveCase(chrome.storage.session, target, async (file) => {
+    // (Lines of earlier browser sessions, kept as well now, are never told as this run's)
+    const floor = await browserSessionStart();
+    return sessionLog.saveCase(workLog, chrome.storage.session, { ...target, floor }, async (file) => {
       await ensureWriterDocument();
       return chrome.runtime.sendMessage({ target: 'katip-writer', action: 'appendLog', file });
     });
@@ -1687,12 +1802,50 @@ async function readWatchState() {
   const run = ses ? ses[caseWatch.RUN_KEY] : null;
   return {
     list: caseWatch.isValidWatch(list) ? list : null,
-    run: caseWatch.isLiveRun(run, Date.now()) ? run : null
+    run: caseWatch.currentRun(run, Date.now())
   };
 }
 
-/** The list of cases: its record (hashes, counts, choices) and the rows read in this session. */
+/*
+ * The rows of the list of cases: worked with in the session memory (the pages follow them there), kept on
+ * the disk sealed. When this worker starts and the session has none — the browser was opened — the kept ones
+ * are put there, in the watch's chain, before anything else reads or changes them.
+ */
+let caseRowsTaken = null;
+/** Once: a reading that failed is tried again by the next one that asks. Nobody else puts the kept rows there. */
+function takeKeptCaseRows() {
+  if (!caseRowsTaken) {
+    caseRowsTaken = (async () => {
+      const key = caseWatch.CASE_ROWS_KEY;
+      if ((await chrome.storage.session.get(key))[key]) return;
+      const kept = await readLastReading(LAST_READING.CASE_ROWS);
+      if (kept && kept.byType && typeof kept.byType === 'object') await chrome.storage.session.set({ [key]: { byType: kept.byType, titles: kept.titles || {} } });
+    })();
+    caseRowsTaken.catch(() => { caseRowsTaken = null; });
+  }
+  return caseRowsTaken;
+}
+watchChain = watchChain.then(takeKeptCaseRows).catch(() => {});
+
+/**
+ * The rows kept from now on. The disk first: a case taken out must not come back when the browser is opened.
+ * Not while what the disk has could not be read: it would be written over with less (throws).
+ */
+async function saveCaseRows(rows, list) {
+  await takeKeptCaseRows();
+  await insist(() => writeLastReading(LAST_READING.CASE_ROWS, caseWatch.keptRowsOf(rows, list)))
+    .catch((err) => watchLog('warn', `Dava listesinin satırları diske yazılamadı (${(err && err.message) || err}); bir sonraki değişiklikte yeniden yazılır.`));
+  await chrome.storage.session.set({ [caseWatch.CASE_ROWS_KEY]: rows });
+}
+
+async function forgetCaseRows() {
+  await folderStore.personalDelete(LAST_READING.CASE_ROWS);
+  await chrome.storage.session.remove(caseWatch.CASE_ROWS_KEY);
+}
+
+/** The list of cases: its record (hashes, counts, choices) and the rows as last read. */
 async function readCaseListState() {
+  await takeKeptCaseRows().catch(() => {});
   const [loc, ses] = await Promise.all([
     readKept(caseWatch.CASE_LIST_KEY).catch(() => ({})),
     chrome.storage.session.get(caseWatch.CASE_ROWS_KEY).catch(() => ({}))
@@ -1722,7 +1875,7 @@ async function titleIfOf(h, title) {
 
 /**
  * The titles this browser knows of the given cases, each checked against its digest: the rows of the
- * list of cases read in this session, the downloaded cases, the titles of this session's log.
+ * list of cases as last read, the downloaded cases, the titles in the log.
  */
 async function knownTitlesOf(hs) {
   const want = new Set(hs);
@@ -1739,8 +1892,8 @@ async function knownTitlesOf(hs) {
   const { rec } = await readCasesRecord().catch(() => ({ rec: null }));
   if (rec && rec.cases) for (const [h, c] of Object.entries(rec.cases)) await offer(h, c && c.title);
   if (out.size < want.size) {
-    const log = await globalThis.UyapDownloader.sessionLog.read(chrome.storage.session, 0).catch(() => null);
-    for (const title of new Set(((log && log.lines) || []).map((l) => l && l.c).filter(Boolean))) {
+    const log = await workLog.cases().catch(() => null);
+    for (const { c: title } of (log && log.cases) || []) {
       if (out.size >= want.size) break;
       const t = caseWatch.cleanTitle(title);
       if (t) {
@@ -1820,14 +1973,16 @@ function keptRows(cl) {
 
 /**
  * An action on the list of cases. From the UYAP tab running a check: rows { key, rows, more, listed }
- * (kept in the session memory only), finish { keys } (the reading is compared with the last one; the
+ * (kept sealed, the last reading only), finish { keys } (the reading is compared with the last one; the
  * statuses of watched cases go into the watch). From the extension's pages: choices, skip, seen,
- * clear. Gives { ok, diff (with titles), summary }.
+ * clear, forgetRows. Gives { ok, diff (with titles), summary }.
  */
 function updateCaseList(action, from = null) {
   const job = watchChain.then(async () => {
     const a = action || {};
     const now = Date.now();
+    // What is kept is read first, or nothing is changed: an empty list would take its place
+    if (['rows', 'finish', 'seen'].includes(a.type)) await insist(takeKeptCaseRows);
     const { index, rows } = await readCaseListState();
     if (a.type === 'rows') {
       const key = String(a.key || '');
@@ -1844,7 +1999,8 @@ function updateCaseList(action, from = null) {
       // The query that lists the kind (Dosya Sorgulama, every court): a case taken into the watch from the list is found by it.
       const query = a.query && typeof a.query === 'object' && a.query.menu === 'dosya' && a.query.fields && caseWatch.typeKeyOf(a.query) === key ? a.query : null;
       const next = { ...rows, titles, byType: { ...rows.byType, [key]: { rows: clean, more: Boolean(a.more), listed: Number(a.listed) || clean.length, at: now, query } } };
-      await chrome.storage.session.set({ [caseWatch.CASE_ROWS_KEY]: next });
+      if (next.out) next.out = next.out.filter((h) => !clean.some((r) => r.h === h));
+      await saveCaseRows(next, index);
       return { ok: true };
     }
     if (a.type === 'finish') {
@@ -1902,20 +2058,28 @@ function updateCaseList(action, from = null) {
       // Names: the rows of this session, else the titles this browser knows (watch, downloaded cases)
       const unnamed = step && step.diff ? [...step.diff.fresh, ...step.diff.closed, ...step.diff.gone].map((x) => x.h).filter((h) => !rows.titles[h]) : [];
       const known = unnamed.length ? await knownTitlesOf(unnamed).catch(() => new Map()) : new Map();
+      // The names of the cases gone from the list stay as long as the user has not seen that they went
+      if (step) await saveCaseRows(rows, step.list);
       const name = (x) => ({ ...x, title: rows.titles[x.h] || known.get(x.h) || '' });
       const diff = step && step.diff ? { fresh: step.diff.fresh.map(name), closed: step.diff.closed.map(name), gone: step.diff.gone.map(name), baseline: step.diff.baseline } : null;
       refreshWatchBadge(watch).catch(() => {});
       return { ok: true, diff, changed, removed, summary: caseWatch.caseListSummary(step ? step.list : index), watch };
     }
     if (from !== null && from !== undefined && a.type !== 'skip') return { ok: false, error: 'Geçersiz istek.' };
-    if (!['choices', 'skip', 'seen', 'clear'].includes(a.type)) return { ok: false, error: 'Geçersiz istek.' };
+    if (!['choices', 'skip', 'seen', 'clear', 'forgetRows'].includes(a.type)) return { ok: false, error: 'Geçersiz istek.' };
+    // The kept rows deleted by the user; the counts and digests that tell new cases, and the choices, stay
+    if (a.type === 'forgetRows') {
+      await forgetCaseRows();
+      return { ok: true, summary: caseWatch.caseListSummary(index) };
+    }
     const step = caseWatch.applyCaseListAction(index, a, now);
     if (!step) return { ok: false, error: 'Değişiklik yapılmadı.' };
     if (step.list) await writeKept({ [caseWatch.CASE_LIST_KEY]: step.list });
     else {
       await chrome.storage.local.remove(caseWatch.CASE_LIST_KEY);
-      await chrome.storage.session.remove(caseWatch.CASE_ROWS_KEY);
+      await forgetCaseRows();
     }
+    if (a.type === 'seen') await saveCaseRows(rows, step.list);
     refreshWatchBadge().catch(() => {});
     return { ok: true, summary: caseWatch.caseListSummary(step.list) };
   });
@@ -2039,6 +2203,462 @@ function updateWatch(action, from = null) {
   return job;
 }
 
+/*
+ * The order of the works in the UYAP tabs (shared/work-order.js), kept beside the works' own records
+ * and brought in line with them: whenever one of those records changes, whenever a UYAP tab tells its
+ * state, and when this worker starts. One turn for all the UYAP tabs: a work asks for it (WORK_ASK) and
+ * begins, or waits; the one whose turn came is begun from here (callWork). What a waiting work is to do
+ * is kept beside the record, in the session memory as well, until it has begun. A download that gave way
+ * is kept in the record of a page refresh (saveRefreshRecord) until its page is loaded for it again.
+ */
+const workOrder = globalThis.UyapDownloader.workOrder;
+let workChain = Promise.resolve();
+const WORK_SOURCES = {
+  [QUEUE_KEY]: ['queue', (v) => workOrder.fromQueue(v), 'drop'],
+  [caseWatch.RUN_KEY]: ['watch', (v) => workOrder.fromWatch(v)],
+  katip_gizleme_isi: ['hide', (v) => workOrder.fromHide(v), 'drop'],
+  katip_esitleme_acilisi: ['syncOpen', (v) => workOrder.fromSyncOpen(v), 'drop']
+};
+
+/**
+ * One change of the record, after those before it. change(record): { next (falsy: nothing changes),
+ * answer, request: { id: what that waiting work is to do }, loaded (a page load: it sees to the record of a
+ * page refresh itself) }. Gives { changed, answer }.
+ */
+function changeWork(change) {
+  const job = workChain.then(async () => {
+    const got = await chrome.storage.session.get([workOrder.WORK_KEY, workOrder.REQUEST_KEY]);
+    const before = got[workOrder.WORK_KEY];
+    const kept = got[workOrder.REQUEST_KEY] || {};
+    const { next: made, answer, request, loaded } = await change(before, kept);
+    const next = (await downloadsFirst(made || before, { ...kept, ...(request || {}) })) || made;
+    if (!next) return { changed: false, answer };
+    const wanted = new Set(next.jobs.filter((j) => j.state === workOrder.STATE.WAITING || j.starting).map((j) => j.id));
+    const requests = Object.fromEntries(Object.entries({ ...kept, ...(request || {}) }).filter(([id]) => wanted.has(id)));
+    const same = !request && Object.keys(requests).length === Object.keys(kept).length;
+    // Given up while its UYAP tab opened its case: the tab stops, the next work leads the page
+    for (const j of workOrder.isValid(before) ? before.jobs : []) {
+      const left = next.jobs.find((x) => x.id === j.id);
+      if (j.tries && j.starting && !j.begun && !j.ready && !(left && left.starting)) chrome.tabs.sendMessage(j.tabId, { type: MSG.WORK_RUN, id: j.id, stop: true }).catch(() => {});
+    }
+    await chrome.storage.session.set({ [workOrder.WORK_KEY]: next, ...(same ? {} : { [workOrder.REQUEST_KEY]: requests }) });
+    if (!loaded) await letGoOfRuns(before, next);
+    // Nobody may come back to a run whose line stopped: nothing of its list stays
+    for (const j of next.jobs) if (j.kept && j.held && !(workOrder.isValid(before) && before.jobs.some((x) => x.id === j.id && x.held && x.kept))) await leanRecordOf(j.tabId);
+    askOnDesktop(before, next).catch(() => {});
+    watchLine(next);
+    callDue(next);
+    askPaused(next);
+    // The page asked as it was loaded only if nothing went on then
+    if (workOrder.isBusy(before) && !workOrder.isBusy(next) && !next.out) offerLine(next).catch(() => {});
+    return { changed: true, answer };
+  });
+  workChain = job.catch(() => {});
+  return job;
+}
+
+/** The cases of a queue that waits in the line itself: they are in what it is to do. */
+const casesAskedFor = (request) => (request && request.type === MSG.QUEUE_START && request.payload && Array.isArray(request.payload.cases) ? request.payload.cases.map((c) => c && c.h).filter(Boolean) : []);
+
+/** A waiting work that is to begin after the download of a case: how that stands now (null: nothing changed). */
+async function downloadsFirst(state, requests) {
+  if (!workOrder.isValid(state) || !state.jobs.some((j) => j.after && j.after.length)) return null;
+  const waiting = state.jobs.flatMap((j) => casesAskedFor(requests[j.id]));
+  return workOrder.applyAction(state, { type: 'before', ...workOrder.downloadsBefore(state, await readQueue(), waiting) }, Date.now());
+}
+
+/** Runs that were put away and will not come back (stopped, their tab closed or silent): what was kept of them goes. */
+async function letGoOfRuns(before, next) {
+  for (const j of workOrder.isValid(before) ? before.jobs.filter((x) => x.kept) : []) {
+    const now = next.jobs.find((x) => x.id === j.id);
+    if (now && now.kept) continue;
+    await clearRefreshRecord(j.tabId);
+    // Originals of a download that waited for its merged PDF are written, as when it is stopped in its page
+    if (!now && j.kind === workOrder.KIND.DOWNLOAD) heldOwnerTabs().then((set) => (set.has(j.tabId) ? flushHeldOriginals({ owner: j.tabId }) : null)).catch(() => {});
+  }
+}
+
+/** A paused run in the memory of its page stands in the way of a short work: its page is asked to put it away. */
+function askPaused(state) {
+  for (const tabId of workOrder.pausedInTheWay(state)) chrome.tabs.sendMessage(tabId, { type: MSG.WORK_YIELD }).catch(() => {});
+}
+
+/** What a page of this tab asks the user about the line that stopped ({ count, text }). */
+const heldNow = async (state, tabId) => workOrder.heldQuestion(state, tabId, await offPortal(state));
+
+/** The tabs of works that do not go on which are closed or not on the portal. */
+async function offPortal(state) {
+  const off = [];
+  for (const id of new Set(workOrder.isValid(state) ? state.jobs.filter((j) => j.held).map((j) => j.tabId) : [])) {
+    const tab = Number.isInteger(id) ? await chrome.tabs.get(id).catch(() => null) : null;
+    if (!tab || !isPortalAddress(tab.url)) off.push(id);
+  }
+  return off;
+}
+
+/** The question about the line that stopped, in one portal tab: that of a work it is about, else the one last used. */
+async function offerLine(state) {
+  // (A run put away, a check of the watch: asked about when their own tab is on the portal again.)
+  let elsewhere = false;
+  for (const j of workOrder.askedOf(state, null)) {
+    const tab = Number.isInteger(j.tabId) ? await chrome.tabs.get(j.tabId).catch(() => null) : null;
+    if (tab && isPortalAddress(tab.url)) return void (await chrome.tabs.sendMessage(tab.id, { type: MSG.WORK_OFFER }).catch(() => null));
+    if (!workOrder.ownTabOnly(j)) elsewhere = true;
+  }
+  const tab = elsewhere ? await findPortalTab() : null;
+  if (tab) await chrome.tabs.sendMessage(tab.id, { type: MSG.WORK_OFFER }).catch(() => null);
+}
+
+/** One action on the record (or what gives it, asked when its turn comes); whether it changed anything. */
+function updateWork(given) {
+  return changeWork(async (before) => ({ next: workOrder.applyAction(before, typeof given === 'function' ? await given() : given, Date.now()) })).then((r) => r.changed);
+}
+
+/** The record in line with the works' own records as they are now (one that is gone is told by its change). */
+async function withOwnRecords(state) {
+  let next = null;
+  for (const key of Object.keys(WORK_SOURCES)) {
+    const value = (await chrome.storage.session.get(key))[key];
+    if (value) next = workOrder.applyAction(next || state, workSync(key, value, null), Date.now()) || next;
+  }
+  return next;
+}
+
+/** A work is asked for (workOrder.ask); request: what it is to do, kept while it waits. */
+let resetUnderWay = false;
+function askTurn(req, request = null, tabState = null) {
+  return changeWork(async (before) => {
+    if (resetUnderWay) return { answer: { error: 'Tüm veriler sıfırlanıyor; iş başlatılmadı.' } };
+    let own = await withOwnRecords(before);
+    const told = tabState ? tabTold(req.tabId, tabState) : null;
+    if (told) own = workOrder.applyAction(own || before, told, Date.now()) || own;
+    const { state, answer } = workOrder.ask(own || before, req, Date.now());
+    return { next: state || own, answer, request: request && answer.queued ? { [answer.queued.id]: request } : null };
+  }).then((r) => r.answer).catch(() => ({ error: 'İş sıraya alınamadı: Chrome’un oturum belleğine yazılamadı.' }));
+}
+
+/**
+ * A work given the turn is over, goes on by its own record, or could not be begun (error). hold: as the portal
+ * was not there ('session': logged out, 'left': no tab on it, 'closed': no tab): it stays in the line, which stops.
+ */
+function endTurn(id, error = '', hold = '') {
+  if (!id) return Promise.resolve(false);
+  return changeWork(async (before) => {
+    const own = await withOwnRecords(before);
+    return { next: workOrder.applyAction(own || before, { type: 'end', id, failed: Boolean(error), hold, text: String(error || '') }, Date.now()) || own };
+  }).then((r) => r.changed).catch(() => false);
+}
+
+/** A portal page was loaded: what it is to go on with ({ run, id }) and whether a work goes on or waits anywhere. */
+async function turnOnLoad(tabId) {
+  await leanKeptRuns(tabId);
+  const refresh = Boolean(await takeRefreshRecord(tabId));
+  await Promise.all([queueChain, watchChain, hideChain, syncChain]);
+  const r = await changeWork(async (before) => {
+    const own = await withOwnRecords(before);
+    const q = await readQueue();
+    const between = Boolean(q && q.tabId === tabId && q.state === 'running' && !q.current && globalThis.UyapDownloader.caseQueue.nextCase(q));
+    const { run } = await readWatchState();
+    const checkBetween = Boolean(run && run.tabId === tabId && !run.current);
+    const next = workOrder.applyAction(own || before, { type: 'load', tabId, refresh, between, checkBetween }, Date.now()) || own || before || workOrder.empty();
+    const turn = workOrder.turnOf(next, tabId, refresh);
+    // The check's own record tells that it gave way (it does not move meanwhile, another reading may begin) and goes on
+    const check = next.jobs.find((j) => j.source.startsWith('watch') && j.kind === workOrder.KIND.WATCH && j.tabId === tabId);
+    if (check && check.state === workOrder.STATE.YIELDED) await updateWatch({ type: 'away', id: check.base.slice('watch:'.length) });
+    else if (turn.run === 'watch') await updateWatch({ type: 'back' });
+    // Nobody comes back to this record (its queue was stopped meanwhile)
+    if (refresh && turn.run !== 'refresh' && !next.jobs.some((j) => j.kept && j.tabId === tabId)) await clearRefreshRecord(tabId);
+    return { next, loaded: true, answer: { ...turn, busy: workOrder.isBusy(next) } };
+  });
+  return { ok: true, ...r.answer };
+}
+
+/* The works whose turn came and that are being begun now, in this worker's memory. */
+const calling = new Set();
+function callDue(state) {
+  if (resetUnderWay) return;
+  for (const j of state.jobs) {
+    if (j.call !== 'due' || calling.has(j.id)) continue;
+    calling.add(j.id);
+    callWork(j).catch((err) => endTurn(j.id, (err && err.message) || String(err))).finally(() => calling.delete(j.id));
+  }
+}
+
+/**
+ * The work whose turn came is begun: the page of a work that gave way is loaded again (it asks what to
+ * go on with), the others do what they were asked for, in the UYAP tab they were asked for in, else in
+ * another one. A tab that is being loaded meanwhile asks by itself (WORK_TURN).
+ */
+const ANSWER_FIRST_MS = 200;
+async function callWork(job) {
+  // The work before may have been read in that page: its answer is on its way, and the page may be loaded again
+  await new Promise((resolve) => setTimeout(resolve, ANSWER_FIRST_MS));
+  const got = await chrome.storage.session.get(workOrder.REQUEST_KEY);
+  const req = (got[workOrder.REQUEST_KEY] || {})[job.id] || null;
+  const there = Number.isInteger(job.tabId) ? await chrome.tabs.get(job.tabId).catch(() => null) : null;
+  let tab = there;
+  if (!tab || !isPortalAddress(tab.url || tab.pendingUrl)) tab = req ? await freePortalTab() : null;
+  // Nothing of the line can go on now: it is asked about when a UYAP tab is logged in
+  const noTab = () => endTurn(job.id, 'Açık bir UYAP sekmesi yok.', Number.isInteger(job.tabId) && there ? 'left' : 'closed');
+  // A frozen tab does not answer: the work's own time limits see to that
+  const loggedOut = async () => {
+    const page = await askTab(tab.id, { type: MSG.PORTAL_SESSION });
+    return Boolean(page && page.state && page.state.ended);
+  };
+  if (!req) {
+    if (!tab) return void (await noTab());
+    if (await loggedOut()) return void (await endTurn(job.id, 'UYAP oturumu sona ermiş.', 'session'));
+    // Not loaded again (its tab was closed at that moment): the work stands as it stood, the line stops
+    if (await updateWork({ type: 'called', id: job.id, tabId: tab.id })) await chrome.tabs.reload(tab.id).catch(noTab);
+    return;
+  }
+  if (!tab) return void (await noTab());
+  // (A paused run in the memory of that tab's page: loading it again would end the run.)
+  const now = (await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY];
+  if (workOrder.isValid(now) && workOrder.blockerOf(now, job, tab.id)) {
+    await updateWork({ type: 'place', id: job.id, tabId: tab.id });
+    return;
+  }
+  // Taken out of the line meanwhile: nothing is begun
+  if (!(await updateWork({ type: 'called', id: job.id, tabId: tab.id }))) return;
+  if (req.op === 'hide' || req.op === 'syncOpen') {
+    await ensureContentScriptsInjected(tab.id, tab.url || '').catch(() => null);
+    if (await loggedOut()) return void (await endTurn(job.id, 'UYAP oturumu sona ermiş.', 'session'));
+    // The turn may have been taken back while the tab was asked
+    const line = (await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY];
+    if (!line.jobs.some((j) => j.id === job.id && j.starting && line.turn === j.id)) return;
+    const r = req.op === 'hide' ? await beginHideJob(req.kind, req.items, tab) : await beginSyncOpen(req.caseHash, tab);
+    await endTurn(job.id, r.ok ? '' : r.error || 'UYAP sekmesinde başlatılamadı.');
+    return;
+  }
+  await ensureContentScriptsInjected(tab.id, tab.url || '').catch(() => null);
+  await chrome.tabs.sendMessage(tab.id, { type: MSG.WORK_RUN, id: job.id }).catch(() => null);
+}
+
+/**
+ * The user goes on with the line: what was held has its turn again; a queue or a download that paused as the
+ * session ended or its tab left asks for its own. tabId: the portal tab that asked (null: a page of Kâtip).
+ */
+async function releaseLine(tabId) {
+  const work = (await workChain.then(() => chrome.storage.session.get(workOrder.WORK_KEY)))[workOrder.WORK_KEY];
+  const paused = workOrder.isValid(work) ? workOrder.askedOf(work, tabId).filter((j) => !j.held) : [];
+  const freed = await updateWork({ type: 'release' });
+  let error = '';
+  for (const j of paused) {
+    const own = Number.isInteger(j.tabId) ? await chrome.tabs.get(j.tabId).catch(() => null) : null;
+    const tab = own && isPortalAddress(own.url) ? own : await freePortalTab();
+    const resp = tab ? await chrome.tabs.sendMessage(tab.id, { type: j.source === 'queue' ? MSG.QUEUE_RESUME : MSG.RESUME_BATCH }).catch(() => null) : { ok: false, error: 'Açık bir UYAP sekmesi yok; portala giriş yapıldıktan sonra yeniden denenmelidir.' };
+    if (!resp || !resp.ok) error = (resp && resp.error) || 'UYAP sekmesi yanıt vermedi; sekme yenilenip yeniden denenmelidir.';
+  }
+  if (error) return { ok: false, error: freed ? `Bekleyen işler sürdürüldü; duraklatılmış iş sürdürülemedi: ${error}` : `İş sırası sürdürülemedi: ${error}` };
+  // (Nothing left: answered on another page meanwhile)
+  return { ok: true, ...(freed || paused.length ? {} : { none: true }) };
+}
+
+/** A message to a UYAP tab, answered in its time or not at all (null). */
+const TAB_ANSWER_MS = 4000;
+const askTab = (tabId, message) => Promise.race([
+  chrome.tabs.sendMessage(tabId, message).catch(() => null),
+  new Promise((resolve) => setTimeout(() => resolve(null), TAB_ANSWER_MS))
+]);
+
+/** The portal tab to work in, one without a paused run in its page's memory when there is one. */
+async function freePortalTab() {
+  const work = (await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY];
+  const held = workOrder.isValid(work) ? work.jobs.map((j) => j.tabId).filter((id) => workOrder.holderOfTab(work, id)) : [];
+  return (held.length ? await findPortalTab(held) : null) || findPortalTab();
+}
+
+/**
+ * What is not begun in its time gives the turn up. A queue whose page did not load again is paused, a check of
+ * the watch is stopped, each in its own record. Looked at every minute while works wait: the runs put away
+ * for long are made lean, and a page that was not told to give way is told again.
+ */
+async function expireWork() {
+  await leanKeptRuns();
+  await dropStaleReading();
+  const got = await chrome.storage.session.get(workOrder.WORK_KEY);
+  const late = workOrder.lateReturn(got[workOrder.WORK_KEY], Date.now());
+  // (First here: a run of the queue that was put away is not waited for any more.)
+  await updateWork({ type: 'expire' });
+  if (late && late.source === 'queue') await updateQueue({ type: 'pause', reason: globalThis.UyapDownloader.caseQueue.PAUSE.RELOAD, text: 'Sayfa yenilenemediği için kuyruk duraklatıldı.' });
+  if (late && late.source.startsWith('watch')) {
+    await updateWatch({ type: 'stop', id: late.base.slice('watch:'.length) });
+    // Its record may be gone already: the line does not wait for it
+    if (!(await readWatchState()).run) await updateWork({ type: 'sync', source: 'watch', job: null });
+  }
+  askPaused((await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY]);
+}
+
+/** A reading that stopped moving is let go: the check of the watch that gave way to it is the record again. */
+function dropStaleReading() {
+  const job = watchChain.then(async () => {
+    const kept = (await chrome.storage.session.get(caseWatch.RUN_KEY))[caseWatch.RUN_KEY];
+    const now = kept && caseWatch.currentRun(kept, Date.now());
+    if (now && now !== kept) await chrome.storage.session.set({ [caseWatch.RUN_KEY]: now });
+  });
+  watchChain = job.catch(() => {});
+  return watchChain;
+}
+
+/* While works wait, the line is looked at a minute later, again and again, also after this worker stopped and started. */
+const WORK_ALARM = 'katip-is-sirasi';
+let lineWatched = null;
+function watchLine(state) {
+  const { WAITING, YIELDED } = workOrder.STATE;
+  const on = state.jobs.some((j) => j.starting || (!j.held && (j.kept || [WAITING, YIELDED].includes(j.state))));
+  for (const j of state.jobs) if (j.starting && j.startBy) setTimeout(() => expireWork().catch(() => {}), Math.max(0, j.startBy - Date.now()) + 300);
+  if (on === lineWatched || !chrome.alarms) return;
+  lineWatched = on;
+  if (on) chrome.alarms.create(WORK_ALARM, { when: Date.now() + 60 * 1000 });
+  else chrome.alarms.clear(WORK_ALARM).catch(() => {});
+}
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (!alarm || alarm.name !== WORK_ALARM) return;
+    lineWatched = null;
+    expireWork().then(() => chrome.storage.session.get(workOrder.WORK_KEY))
+      .then((got) => (workOrder.isValid(got[workOrder.WORK_KEY]) ? watchLine(got[workOrder.WORK_KEY]) : null)).catch(() => {});
+  });
+}
+
+/** How a page's own waiting work stands: { state: 'waiting' | 'ready' | 'gone', text }. */
+async function ticketState(id) {
+  await workChain;
+  const got = await chrome.storage.session.get(workOrder.WORK_KEY).catch(() => ({}));
+  const work = got[workOrder.WORK_KEY];
+  const job = workOrder.isValid(work) ? work.jobs.find((j) => j.id === id) : null;
+  const over = !job && workOrder.isValid(work) ? work.done.find((d) => d.id === id) : null;
+  if (!job) return { ok: true, state: 'gone', text: over ? over.text : '' };
+  if (job.ready) return { ok: true, state: 'ready', text: '' };
+  return { ok: true, state: 'waiting', text: job.state === workOrder.STATE.WAITING ? workOrder.queuedText(work, job) : '' };
+}
+
+/** How a check of the watch ended: every case and list of it done, or stopped before. */
+function watchOutcome(run) {
+  const listLeft = run && run.list && !run.list.ended;
+  return run && Array.isArray(run.hs) && run.hs.every((h) => run.done.includes(h)) && !listLeft ? 'done' : 'stopped';
+}
+
+function workSync(key, value, old) {
+  const [source, read, gone] = WORK_SOURCES[key];
+  const sync = { type: 'sync', source, job: value ? read(value) : null, outcome: gone || (old ? watchOutcome(old) : 'stopped') };
+  // A reading that began while the check of the watch had given way holds the check in its own record
+  // (one of the two that stopped moving is not told as going on)
+  if (source === 'watch' && value) {
+    const now = caseWatch.currentRun(value, Date.now());
+    if (now && now !== value) return { ...sync, job: read(now), under: null, ended: 'stopped' };
+  }
+  if (source === 'watch' && value) Object.assign(sync, { under: value.before ? read(value.before) : null, ended: old && old.id !== value.id ? watchOutcome(old) : '' });
+  return sync;
+}
+
+chrome.storage.session.onChanged.addListener((changes) => {
+  for (const key of Object.keys(WORK_SOURCES)) if (changes[key]) updateWork(workSync(key, changes[key].newValue, changes[key].oldValue)).catch(() => {});
+});
+
+/** Tabs of works that were closed, or left the portal, while this worker was not there to be told. */
+async function lookAtTabs() {
+  const work = (await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY];
+  for (const tabId of new Set(workOrder.isValid(work) ? work.jobs.map((j) => j.tabId).filter(Number.isInteger) : [])) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) tabClosed(tabId);
+    else if (!isPortalAddress(tab.url || tab.pendingUrl)) await tabLeftPortal(tabId);
+  }
+}
+
+/** The worker started: a work whose own record is gone or has changed meanwhile is put right. */
+async function reconcileWork() {
+  await lookAtTabs();
+  // Each read when its turn comes: one that ended meanwhile is not written as going on
+  for (const key of Object.keys(WORK_SOURCES)) await updateWork(async () => workSync(key, (await chrome.storage.session.get(key))[key], null));
+  await expireWork();
+  // A work whose turn came and that this worker stopped before beginning
+  const got = await chrome.storage.session.get(workOrder.WORK_KEY);
+  if (workOrder.isValid(got[workOrder.WORK_KEY])) callDue(got[workOrder.WORK_KEY]);
+}
+reconcileWork().catch(() => {});
+
+/* What the UYAP tabs told last, by tab, in this worker's memory: the name of the case open there. */
+const openTitles = new Map();
+function workFromTab(tabId, state) {
+  if (state && state.caseHash && state.caseInfo && state.caseInfo.title) openTitles.set(state.caseHash, state.caseInfo.title);
+  const action = tabTold(tabId, state);
+  if (action) updateWork(action).catch(() => {});
+}
+
+/** What a UYAP tab tells of itself, as an action on the record; null: nothing (its work is told by its own record). */
+function tabTold(tabId, state) {
+  const told = workOrder.fromTab(tabId, state);
+  if (!told) return null;
+  return told.docs ? { type: 'docs', ...told.docs, h: told.h, held: told.held, gives: told.gives, asks: told.asks, tabId } : { type: 'sync', source: `tab:${tabId}`, job: told.job, hearingsOver: told.hearingsOver, stopped: told.stopped };
+}
+
+/** The record for the pages, with the names of its cases (names are looked up, never kept in it). */
+async function workState() {
+  await workChain;
+  const got = await chrome.storage.session.get(workOrder.WORK_KEY).catch(() => ({}));
+  const work = workOrder.isValid(got[workOrder.WORK_KEY]) ? got[workOrder.WORK_KEY] : workOrder.empty();
+  const titles = {};
+  const { list } = await readWatchState();
+  for (const j of [...work.jobs, ...work.done]) {
+    if (j.h && titles[j.h] === undefined) titles[j.h] = openTitles.get(j.h) || (await titleOfCase(j.h, list).catch(() => '')) || '';
+  }
+  const hide = await readHideJob().catch(() => null);
+  const item = hide && hide.items[hide.i];
+  return { ok: true, work, titles, hideTitle: item ? [item.no, item.court || item.unit, item.type].filter(Boolean).join(' - ') : '', hideAt: hide ? hide.at : 0 };
+}
+
+/** The portal's question, or Chrome's, waits for the user and no page of Kâtip is in view: told on the desktop, when allowed. */
+async function askOnDesktop(before, next) {
+  const chromeAsks = (j) => j.state === workOrder.STATE.PAUSED && j.reason === workOrder.CHROME_ASKS;
+  const asks = (s) => (workOrder.isValid(s) ? s.jobs.filter((j) => (j.state === 'user' && j.reason === 'question') || chromeAsks(j)) : []);
+  const fresh = asks(next).filter((j) => !asks(before).some((x) => x.id === j.id));
+  if (!fresh.length) return;
+  const tabs = await chrome.tabs.query({ active: true, url: `${chrome.runtime.getURL('src/')}*` }).catch(() => []);
+  for (const t of tabs) {
+    const win = await chrome.windows.get(t.windowId).catch(() => null);
+    if (win && win.state !== 'minimized') return;
+  }
+  await desktopNote(WORK_NOTE_ID, `Kâtip: ${workOrder.NAMES[fresh[0].kind]}`, chromeAsks(fresh[0])
+    ? workOrder.whyText(fresh[0], Date.now())
+    : `Portalın sorusu onayınızı bekliyor. ${minutesText(fresh[0].until - Date.now())} içinde yanıtlanmazsa “İptal” sayılır.`, 1);
+}
+const WORK_NOTE_ID = 'katip-is';
+
+/*
+ * A UYAP tab that goes to another site. The address of a site Kâtip has no permission for is not given,
+ * so a tab without a portal address is off the portal. A page on its way is looked at again a moment
+ * later. A hiding work and the opening of a case for a sync end (left open, their records would hold back
+ * every other work until their time limits). The queue pauses; it, a check of the watch and a download that had
+ * given way are asked about when the tab is on the portal again.
+ */
+const LEFT_CHECK_MS = 1500;
+const isPortalAddress = (url) => isSupportedPortalUrl(url || '');
+async function tabLeftPortal(tabId) {
+  await new Promise((resolve) => setTimeout(resolve, LEFT_CHECK_MS));
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || isPortalAddress(tab.url) || (tab.status !== 'complete' && isPortalAddress(tab.pendingUrl))) return;
+  const job = await readHideJob();
+  if (job && job.state === 'running' && job.tabId === tabId) await hideJobStep('fail', tabId, { error: 'UYAP sekmesi portaldan ayrıldı.' }, job.at);
+  await syncOpenStep('fail', tabId, 'UYAP sekmesi portaldan ayrıldı.');
+  const q = await updateQueue({ type: 'tabLeft', tabId });
+  if (q.ok) appendLog([{ ts: Date.now(), level: 'warn', text: q.queue.pauseText, tab: tabId }]).catch(() => {});
+  // Nobody may come back to a run kept there: nothing of its list stays
+  await leanRecordOf(tabId);
+  // The check does not move meanwhile, which is not taken for one that stopped
+  if ((await updateWatch({ type: 'left', tabId })).ok) await updateWork(async () => workSync(caseWatch.RUN_KEY, (await chrome.storage.session.get(caseWatch.RUN_KEY))[caseWatch.RUN_KEY], null));
+  await updateWork({ type: 'left', tabId });
+}
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status !== 'loading' || isPortalAddress(tab && tab.url)) return;
+  chrome.storage.session.get(workOrder.WORK_KEY).then((got) => {
+    const work = got[workOrder.WORK_KEY];
+    if (workOrder.isValid(work) && work.jobs.some((j) => j.tabId === tabId)) return tabLeftPortal(tabId);
+    return null;
+  }).catch(() => {});
+});
+
 /** The portal tab to work in: the active one of the last focused window, else the last used. */
 /*
  * Long-path decisions (shorter case folder name or shortened document types), per case; kept
@@ -2124,7 +2744,7 @@ const noteBook = notesLib.createNoteBook({
   backend: {
     all: (prefix) => folderStore.personalEntries(prefix),
     get: (key) => folderStore.personalGet(key),
-    put: (key, value) => folderStore.personalPut(key, value),
+    put: async (key, value) => { notWhileWiping(); return folderStore.personalPut(key, value); },
     del: (key) => folderStore.personalDelete(key)
   },
   sealVerified: (value) => secureStore.sealVerified(value),
@@ -2137,8 +2757,8 @@ function notesChanged() {
 }
 
 /**
- * The cases a note can be bound to: the downloaded cases, the watched cases (named from this
- * session's log, otherwise by esas no), the cases notes are bound to and the case open in a UYAP tab.
+ * The cases a note can be bound to: the downloaded cases, the watched cases (named from the
+ * log, otherwise by esas no), the cases notes are bound to and the case open in a UYAP tab.
  */
 async function noteCases() {
   const sources = [];
@@ -2149,8 +2769,8 @@ async function noteCases() {
   const { list } = await readWatchState().catch(() => ({ list: null }));
   if (list && Array.isArray(list.cases)) {
     const named = new Map();
-    const log = await globalThis.UyapDownloader.sessionLog.read(chrome.storage.session, 0).catch(() => null);
-    for (const title of new Set(((log && log.lines) || []).map((l) => l && l.c).filter(Boolean))) {
+    const log = await workLog.cases().catch(() => null);
+    for (const { c: title } of (log && log.cases) || []) {
       const sig = globalThis.UyapDownloader;
       named.set(await sig.sha256Hex(sig.buildCaseSignature(title)), title);
     }
@@ -2183,7 +2803,7 @@ const reminderBook = remindersLib.createReminderBook({
   backend: {
     all: (prefix) => folderStore.personalEntries(prefix),
     get: (key) => folderStore.personalGet(key),
-    put: (key, value) => folderStore.personalPut(key, value),
+    put: async (key, value) => { notWhileWiping(); return folderStore.personalPut(key, value); },
     del: (key) => folderStore.personalDelete(key)
   },
   sealVerified: (value) => secureStore.sealVerified(value),
@@ -2462,19 +3082,34 @@ async function readBackupRaw() {
   for (const prefix of backupLib.ALL_PREFIXES) {
     for (const e of await folderStore.personalEntries(prefix)) personal.push({ key: e.key, value: e.value });
   }
-  return { local: local || {}, personal };
+  return { local: local || {}, personal, known: await knownDocs.raw() };
 }
+
+/** The print of the records (backupLib.printOf), the comparison lists' own among them. */
+const printOfRaw = (raw) => backupLib.printOf({ ...raw, local: { ...raw.local, ...((raw.known || []).length ? { [`${STORAGE_KEYS.KNOWN_DOCS}:kayitlar`]: raw.known } : {}) } });
 
 /**
  * The records opened with the device key: { local, personal: [{ key, rec, secret } | { key, rec,
  * unreadable }], unreadable: { category: count }, unreadableKeys }.
  */
-function openBackupRaw(raw) {
-  return backupLib.openRaw(raw, {
+async function openBackupRaw(raw) {
+  const opened = await backupLib.openRaw(raw, {
     open: (v) => secureStore.open(v),
     isSealed: (v) => secureStore.isSealed(v),
     unpackWatchList: (v) => secureStore.unpackWatchList(v)
   });
+  // The comparison lists are kept in records of their own; a backup holds them as one value, as ever
+  const { lists, lost } = await knownDocs.openAll(raw.known);
+  const key = STORAGE_KEYS.KNOWN_DOCS;
+  const at = (rec) => Number(rec && rec.at) || 0;
+  const all = { ...(opened.local[key] || {}) };
+  for (const [h, rec] of Object.entries(lists)) if (!all[h] || at(rec) >= at(all[h])) all[h] = rec;
+  if (Object.keys(all).length) opened.local[key] = all;
+  if (lost) {
+    opened.unreadable.history = (opened.unreadable.history || 0) + lost;
+    if (!opened.unreadableKeys.includes(key)) opened.unreadableKeys.push(key);
+  }
+  return opened;
 }
 
 const sumOf = (o) => Object.values(o || {}).reduce((a, b) => a + (Number(b) || 0), 0);
@@ -2487,7 +3122,7 @@ const sumOf = (o) => Object.values(o || {}).reduce((a, b) => a + (Number(b) || 0
 async function makeBackup({ kind, password, keyRec, allowUnreadable, raw, withActivity = true }) {
   const read = raw || await readBackupRaw();
   // Told of what goes in, not of what the records are by the time the file is written
-  const print = await backupLib.printOf(read);
+  const print = await printOfRaw(read);
   const opened = await openBackupRaw(read);
   if (sumOf(opened.unreadable) && !allowUnreadable) return { ok: false, code: 'UNREADABLE', unreadable: opened.unreadable };
   const payload = backupLib.buildPayload({ local: opened.local, personal: opened.personal.filter((e) => !e.unreadable) }, { appVersion: katipVersion() });
@@ -2516,6 +3151,7 @@ async function workUnderWay() {
   const { run } = await readWatchState().catch(() => ({ run: null }));
   if (run) return 'Dava takibi denetimi sürüyor. Geri yükleme, denetim bittikten sonra yapılabilir.';
   const hide = await readHideJob().catch(() => null);
+  if ((await runsPutAway()).length) return 'UYAP sekmesinde ara vermiş bir indirme var. Geri yükleme, indirme bittikten ya da durdurulduktan sonra yapılabilir.';
   if (hideJobRunning(hide)) return 'Dava dosyası gizleme işi sürüyor. Geri yükleme, iş bittikten sonra yapılabilir.';
   const tabs = await chrome.tabs.query({ url: ADDRESS.TAB_PATTERN }).catch(() => []);
   for (const t of tabs || []) {
@@ -2550,7 +3186,10 @@ function holdRecordWriters(fn) {
 
 /** Writes the plan of a restore: personal records in one transaction, then the stored values in one call. */
 async function writeRestorePlan(plan) {
-  const { sets, removes, puts, dels } = await backupLib.storedOf(plan, {
+  const { [STORAGE_KEYS.KNOWN_DOCS]: known, ...local } = plan.local || {};
+  notWhileWiping();
+  if (known !== undefined) await knownDocs.replaceAll(known);
+  const { sets, removes, puts, dels } = await backupLib.storedOf({ ...plan, local }, {
     sealVerified: (v) => secureStore.sealVerified(v),
     packWatchList: (v) => secureStore.packWatchList(v)
   });
@@ -2561,12 +3200,15 @@ async function writeRestorePlan(plan) {
 
 /** The records written back as they were before a restore (raw as readBackupRaw read them). */
 async function writeBackRaw(raw) {
+  notWhileWiping();
   const keep = new Set(raw.personal.map((e) => e.key));
   const dels = [];
   for (const prefix of backupLib.ALL_PREFIXES) {
     for (const e of await folderStore.personalEntries(prefix)) if (!keep.has(e.key)) dels.push(e.key);
   }
   await folderStore.personalApply(raw.personal.map((e) => ({ key: e.key, value: e.value })), dels);
+  // (None in what an earlier version read before its restore: its one value is among the local ones)
+  await knownDocs.putBack(raw.known);
   const sets = {};
   const removes = [];
   for (const key of backupLib.ALL_KEYS) {
@@ -2615,7 +3257,18 @@ const restoreRecovery = Promise.resolve().then(() => holdRecordWriters(async () 
 }).catch(() => {});
 
 /** The page's request: the backup's categories it chose, the mode, the password; the safety backup was saved. */
+let restoring = 0;
 async function restoreBackup(m) {
+  if (resetUnderWay || wiping) return { ok: false, code: 'BUSY', error: 'Tüm veriler sıfırlanıyor. Geri yükleme başlatılmadı.' };
+  restoring += 1;
+  try {
+    return await restoreFrom(m);
+  } finally {
+    restoring -= 1;
+  }
+}
+
+async function restoreFrom(m) {
   await restoreRecovery;
   if (m.safetySaved !== true) return { ok: false, error: 'Geri yüklemeden önce güvenlik yedeği kaydedilmelidir.' };
   const busy = await workUnderWay();
@@ -2799,21 +3452,40 @@ function runAutoBackup(opts = {}) {
   return job;
 }
 
-async function autoBackupOnce({ force = false } = {}) {
+/**
+ * A folder's permission was given on a page; Chrome's answer may have opened the others too. What waited
+ * for them is written (an automatic backup that failed for it, the activity log's copy, the reminders'
+ * separate log), and the open pages look at the folders again, before and after.
+ */
+async function foldersRenewed() {
+  const tell = () => chrome.runtime.sendMessage({ type: MSG.FOLDERS_CHANGED }).catch(() => {});
+  tell();
+  await Promise.allSettled([
+    runAutoBackup({ force: true, after: 'FOLDER_PERMISSION' }),
+    flushActivityFolder(),
+    writeReminderLogFile()
+  ]);
+  tell();
+}
+
+async function autoBackupOnce({ force = false, after = '' } = {}) {
   await restoreRecovery;
   if (!(await agreementAccepted())) return { ok: false, needsAgreement: true, error: AGREEMENT_REQUIRED_MESSAGE };
   const { prefs, state } = await readAutoBackup();
   if (!prefs.on) return { ok: false, error: 'Otomatik yedek kapalı.' };
+  // after: only when the last one failed for that (looked at here, in turn: told twice, it is taken once)
+  if (after && (prefs.place !== 'folder' || state.errorCode !== after)) return { ok: true, skipped: 'notDue' };
   const now = Date.now();
   if (!force && !backupLib.isAutoDue(prefs, state, now)) return { ok: true, skipped: 'notDue' };
   const keyRec = await folderStore.idbGet(BACKUP_KEY_RECORD).catch(() => null);
   if (!keyRec || !keyRec.key) {
     await saveAutoState({ ...state, error: 'Otomatik yedeğin anahtarı bu bilgisayarda bulunamadı. Otomatik yedek, parola girilerek yeniden açılmalıdır.', errorCode: 'NO_KEY', errorAt: now });
+    if (!force) updateWork({ type: 'result', tone: 'error', about: 'backup', text: 'Otomatik yedek alınamadı: yedeğin anahtarı bulunamadı; otomatik yedek yeniden açılmalıdır.' }).catch(() => {});
     chrome.runtime.sendMessage({ type: MSG.BACKUP_CHANGED }).catch(() => {});
     return { ok: false, code: 'NO_KEY' };
   }
   const raw = await readBackupRaw();
-  const print = await backupLib.printOf(raw);
+  const print = await printOfRaw(raw);
   if (!force && state.print && print === state.print) {
     await saveAutoState({ ...state, checkedAt: now, error: '', errorCode: '', errorAt: 0 });
     return { ok: true, skipped: 'unchanged' };
@@ -2822,6 +3494,7 @@ async function autoBackupOnce({ force = false } = {}) {
   const wrote = await writeAutoBackupFile(prefs.place, made.name, made.bytes);
   if (!wrote.ok) {
     await saveAutoState({ ...state, error: wrote.error, errorCode: wrote.code, errorAt: now });
+    if (!force) updateWork({ type: 'result', tone: 'error', about: 'backup', text: wrote.code === 'FOLDER_PERMISSION' ? 'Otomatik yedek alınamadı: yedek klasörünün izni yenilenmeli.' : 'Otomatik yedek alınamadı.' }).catch(() => {});
     chrome.runtime.sendMessage({ type: MSG.BACKUP_CHANGED }).catch(() => {});
     logActivity({ y: activityLib.WHO.AUTO, k: 'yedek', o: 'otomatik-yedek-alinamadi', m: 'Otomatik yedek alınamadı', s: 'hata', kod: String(wrote.code || '') });
     return { ok: false, code: wrote.code, error: wrote.error };
@@ -3196,6 +3869,12 @@ async function forgotPassword(m) {
   return { ok: true, password: await passwordState(), segment: res.segment, rekeyed, backups: await knownAutoBackups() };
 }
 
+/** The downloads whose page is another work's now: no UYAP tab tells of them. */
+async function runsPutAway() {
+  const work = (await chrome.storage.session.get(workOrder.WORK_KEY).catch(() => ({})))[workOrder.WORK_KEY];
+  return workOrder.isValid(work) ? work.jobs.filter((j) => j.kept && j.kind === workOrder.KIND.DOWNLOAD) : [];
+}
+
 /* Resetting */
 
 /** What runs now and would be stopped; blocker: what cannot be stopped (the hiding work). */
@@ -3217,6 +3896,7 @@ async function runningWork() {
       break;
     }
   }
+  if (!list.includes('UYAP sekmesinde indirme') && (await runsPutAway()).length) list.push('UYAP sekmesinde indirme');
   const hide = await readHideJob().catch(() => null);
   const blocker = hideJobRunning(hide) ? 'Dosya gizleme işi sürüyor. Portalda yarıda bırakılırsa davalar karışık durumda kalabileceğinden bu iş durdurulmaz; sıfırlama, iş bittikten sonra yapılabilir.' : '';
   return { list, blocker };
@@ -3230,7 +3910,7 @@ async function lastBackupState() {
   const got = await chrome.storage.local.get(LAST_BACKUP_KEY).catch(() => ({}));
   const last = (got && got[LAST_BACKUP_KEY]) || null;
   if (!last || !last.at) return { at: 0, kind: '', changed: null };
-  const print = await backupLib.printOf(await readBackupRaw()).catch(() => '');
+  const print = await readBackupRaw().then(printOfRaw).catch(() => '');
   return { at: last.at, kind: last.kind, changed: last.print ? print !== last.print : null };
 }
 
@@ -3252,7 +3932,8 @@ async function resetInfo() {
 /** Stops what runs (the queue, a watch check, downloads in UYAP tabs) and waits a moment for it. */
 async function stopRunningWork() {
   await updateQueue({ type: 'stop' }).catch(() => {});
-  await updateWatch({ type: 'stop' }).catch(() => {});
+  await updateWatch({ type: 'stop', all: true }).catch(() => {});
+  for (const j of await runsPutAway()) await updateWork({ type: 'cancel', id: j.id }).catch(() => {});
   const tabs = await chrome.tabs.query({ url: ADDRESS.TAB_PATTERN }).catch(() => []);
   // A tab that does not answer (frozen, a question of the page open) is not waited for longer
   await Promise.race([
@@ -3275,7 +3956,9 @@ async function resetAll({ keepLog }) {
   if (keepLog) await activity.append({ y: activityLib.WHO.USER, k: 'guvenlik', o: 'tum-veriler-sifirlandi', m: 'Tüm veriler sıfırlandı; etkinlik kaydı korundu', s: 'tamam' }).catch(() => {});
   await chrome.alarms.clearAll().catch(() => {});
   // A writing into the log's folder under way would put its setting back after it was removed
-  await Promise.race([activityFolderChain, new Promise((resolve) => setTimeout(resolve, 5000))]);
+  // (and a line of the log, a list or a reading on its way would be written after everything was cleared)
+  const writing = Promise.all([activityFolderChain, logChain, caseLogChain, storageWriteLock, watchChain, hearingsChain]);
+  await Promise.race([writing, new Promise((resolve) => setTimeout(resolve, 5000))]);
   await folderStore.clearStores([folderStore.STORE, folderStore.PERSONAL_STORE], [RESET_KEY, ...(keepLog ? [katipPassword.RECORD, secureStore.KEY_RECORD] : [])]);
   await folderStore.clearMergeLeftovers().catch(() => {});
   if (!keepLog) await activity.clear();
@@ -3285,14 +3968,28 @@ async function resetAll({ keepLog }) {
   // What stays is never taken out, not for a moment: cut off here, the log would lose its state
   if (keepLog) await chrome.storage.local.remove(Object.keys(await chrome.storage.local.get(null)).filter((k) => k !== activity.STATE_KEY));
   else await chrome.storage.local.clear();
+  // What was being written when the waiting above ended
+  await folderStore.clearStores([folderStore.PERSONAL_STORE]);
   await folderStore.idbPut(RESET_KEY, { at: Date.now(), keepLog, cleared: true });
   await chrome.permissions.remove({ permissions: ['notifications', 'background'] }).catch(() => false);
   await chrome.action.setBadgeText({ text: '' }).catch(() => {});
   await chrome.action.setTitle({ title: '' }).catch(() => {});
   await folderStore.idbDelete(RESET_KEY);
+  // The agreement pages that open now would take the empty profile for one loaded from another folder
+  await chrome.storage.session.set({ [self.UyapDownloader.updateCheck.RESET_MARK]: true }).catch(() => {});
   chrome.runtime.sendMessage({ type: MSG.KATIP_RESET, phase: 'done' }).catch(() => {});
   chrome.tabs.create({ url: chrome.runtime.getURL(AGREEMENT_PAGE) }).catch(() => {});
   return { ok: true };
+}
+
+/** resetAll, with nothing written into the personal store meanwhile. */
+async function resetWhole(options) {
+  wiping = true;
+  try {
+    return await resetAll(options);
+  } finally {
+    wiping = false;
+  }
 }
 
 // A reset cut off (the worker stopped in the middle) is finished when the worker starts again.
@@ -3300,7 +3997,7 @@ const resetRecovery = (async () => {
   const r = await folderStore.idbGet(RESET_KEY).catch(() => null);
   if (!r) return;
   try {
-    if (!r.cleared) await resetAll({ keepLog: r.keepLog === true });
+    if (!r.cleared) await resetWhole({ keepLog: r.keepLog === true });
     else {
       await chrome.permissions.remove({ permissions: ['notifications', 'background'] }).catch(() => false);
       await folderStore.idbDelete(RESET_KEY);
@@ -3366,7 +4063,8 @@ async function diagnosticsText() {
     'hata kodu': state.errorCode || ''
   };
   const folders = {};
-  for (const [name, key] of Object.entries({ 'İndirme yeri': folderStore.FOLDER_KEYS.ROOT, 'Eşitleme': folderStore.FOLDER_KEYS.SYNC, 'Otomatik yedek': folderStore.FOLDER_KEYS.BACKUP, 'Hatırlatıcı kaydı': folderStore.FOLDER_KEYS.REMINDER_LOG, 'Etkinlik kaydı': folderStore.FOLDER_KEYS.ACTIVITY })) {
+  const lastSync = (await folderStore.syncFolders().catch(() => []))[0];
+  for (const [name, key] of Object.entries({ 'İndirme yeri': folderStore.FOLDER_KEYS.ROOT, 'Eşitleme': lastSync ? lastSync.key : folderStore.FOLDER_KEYS.SYNC, 'Otomatik yedek': folderStore.FOLDER_KEYS.BACKUP, 'Hatırlatıcı kaydı': folderStore.FOLDER_KEYS.REMINDER_LOG, 'Etkinlik kaydı': folderStore.FOLDER_KEYS.ACTIVITY })) {
     folders[name] = await folderPermissionText(key);
   }
   const info = await activity.info().catch(() => null);
@@ -3383,11 +4081,11 @@ async function diagnosticsText() {
     : {};
   const lines = [];
   try {
-    const sessionLog = globalThis.UyapDownloader.sessionLog;
-    const meta = await sessionLog.readMeta(chrome.storage.session);
-    lines.push(...(await sessionLog.read(chrome.storage.session, Math.max(0, meta.total - 5000))).lines);
+    // Of this browser session only, as the file says: the log itself goes back further
+    const since = await browserSessionStart();
+    lines.push(...(await workLog.readBack({ limit: 5000 })).lines.filter((e) => e.ts >= since));
   } catch {
-    // The session's log may be empty
+    // The log may be empty
   }
   const errors = lines.filter((e) => e.level === 'error' || e.level === 'warn').map((e) => ({ ts: e.ts, level: e.level, text: e.text }));
   const portalTexts = errors.filter((e) => /bulunamadı|tanınmadı/.test(e.text) && /Kâtip|öğe|ekran/i.test(e.text)).map((e) => e.text);
@@ -3497,9 +4195,15 @@ function auditMessage(message, sender, res) {
     case M.WATCH_DOWNLOAD_NEW: line('takip', 'takip-yenileri-indir', 'Takipteki davaların yeni evrakları istendi', null); break;
     case M.CASES_REMOVE: line('indirme', 'indirilen-davalardan-cikarildi', 'İndirilen davalar listesinden çıkarıldı', { dava: arr(message.hs) }); break;
     case M.CLEAR_CASE_HISTORY: line('indirme', 'gecmis-sifirlandi', 'Davanın indirme geçmişi sıfırlandı', null); break;
-    case M.HIDE_JOB_START: line('gizleme', `gizleme-${String(message.kind || '').slice(0, 10)}`, 'Dosya gizleme işi başlatıldı', { dava: arr(message.items) }); break;
+    // (Answered with the question about cases that wait in the queue: nothing was begun yet)
+    case M.HIDE_JOB_START: if (!(res && res.clash)) line('gizleme', `gizleme-${String(message.kind || '').slice(0, 10)}`, res && res.queued ? 'Dosya gizleme işi sıraya alındı' : 'Dosya gizleme işi başlatıldı', { dava: arr(message.items) }); break;
+    case M.WORK_RELEASE: if (!message.login) line('indirme', message.later === true ? 'is-sirasi-sonra' : 'is-sirasi-surduruldu', message.later === true ? 'Duran iş sırası sonraya bırakıldı' : 'Duran iş sırası sürdürüldü', null); break;
+    case M.WORK_CANCEL: if (!message.id) line('gizleme', 'gizleme-iptal', 'Dosya gizleme işi iptal edildi', null); break;
     case M.HIDE_JOB_CONSENT: line('gizleme', 'gizleme-onayi', message.yes === true ? 'Portalın sorusu onaylandı' : 'Portalın sorusu reddedildi', null); break;
     case M.SAVE_HEARINGS_FILE: line('durusma', 'ics-kaydedildi', 'Duruşmalar .ics dosyasına kaydedildi', { durusma: arr(message.hearings) || undefined }); break;
+    case M.HEARINGS_KEPT: if (message.op === 'forget') line('durusma', 'durusma-sonucu-silindi', 'Saklanan duruşma sonucu silindi', null); break;
+    case M.SAVE_CASE_LIST_FILE: line('takip', 'dava-listesi-kaydedildi', 'Dava listesi dosyaya kaydedildi', null); break;
+    case M.CASE_LIST_ACTION: if (message.action && message.action.type === 'forgetRows') line('takip', 'dava-listesi-silindi', 'Saklanan dava listesi silindi', null); break;
     case M.NOTE_SAVE: {
       const note = res && res.note;
       const given = message.note || {};
@@ -3632,7 +4336,7 @@ function isOwnPage(sender) {
 /**
  * "Eşitle" of the downloaded cases page: the case is opened in a logged-in UYAP tab (with the
  * query it was downloaded with, as the queue opens its cases) and the folder sync page follows.
- * The portal is never opened by the extension.
+ * The portal is never opened by the extension. While another work has the turn it waits for its own.
  */
 async function openCaseForSync(caseHash) {
   const st = await caseHistoryState(caseHash);
@@ -3640,21 +4344,42 @@ async function openCaseForSync(caseHash) {
   if (!c || !c.query) {
     return { ok: false, error: 'Bu davanın hangi sorguyla açıldığı kayıtlı değil. Davayı UYAP’ta kendiniz açıp eklenti penceresindeki “Eşitle” ile eşitleyebilirsiniz.' };
   }
-  // The case would be opened in the tab that hides cases: the hiding would be left half done
-  if (hideJobRunning(await readHideJob().catch(() => null))) return { ok: false, error: PORTAL_WORK.TEXT.HIDE };
-  const tab = await findPortalTab();
+  const tab = await freePortalTab();
   if (!tab) {
     return { ok: false, error: 'Açık bir UYAP sekmesi yok. Kâtip portalı kendisi açmaz: UYAP Vatandaş Portal’a kendiniz giriş yapıp yeniden deneyin.' };
   }
+  const turn = await askTurn({ kind: workOrder.KIND.SYNC_OPEN, short: true, key: `syncOpen:${caseHash}`, tabId: tab.id, h: caseHash }, { op: 'syncOpen', caseHash });
+  if (turn.error) return { ok: false, error: turn.error };
+  if (turn.queued) return { ok: true, queued: turn.queued };
+  const res = await beginSyncOpen(caseHash, tab);
+  await endTurn(turn.go, res.ok ? '' : res.error || 'Dava UYAP sekmesinde açılamadı.');
+  return res;
+}
+
+/** The case is opened in the UYAP tab; the work has the turn. */
+async function beginSyncOpen(caseHash, tab) {
+  const c = (await caseHistoryState(caseHash)).record;
+  if (!c || !c.query) return { ok: false, error: 'Davanın hangi sorguyla açıldığı artık kayıtlı değil.' };
   // The portal reloads the page when its menu is used: the way to the case is kept in the session
-  // memory and the reloaded page goes on with it (as a queue does).
-  await chrome.storage.session.set({ [SYNC_OPEN_KEY]: { tabId: tab.id, caseHash, query: c.query, esas: c.esas || null, at: Date.now(), tries: 0, state: 'opening' } });
+  // memory and the reloaded page goes on with it (as a queue does). Looked at and written in one turn:
+  // a second request cannot write over an opening under way.
+  const at = Date.now();
+  const taken = await inSyncChain(async () => {
+    if (await syncOpenRunning()) return false;
+    await chrome.storage.session.set({ [SYNC_OPEN_KEY]: { tabId: tab.id, caseHash, query: c.query, esas: c.esas || null, at, tries: 0, state: 'opening' } });
+    return true;
+  });
+  if (!taken) return { ok: false, error: 'Eşitleme için bir dava zaten açılıyor.' };
   await ensureContentScriptsInjected(tab.id, tab.url || '').catch(() => null);
   await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
   const resp = await chrome.tabs.sendMessage(tab.id, { type: MSG.OPEN_CASE_FOR_SYNC })
     .catch((err) => ({ ok: false, error: (err && err.message) || String(err) }));
   if (!resp || !resp.ok) {
-    await chrome.storage.session.remove(SYNC_OPEN_KEY).catch(() => {});
+    // Only the record written here: another opening may have been written since
+    await inSyncChain(async () => {
+      const got = await chrome.storage.session.get(SYNC_OPEN_KEY);
+      if (got[SYNC_OPEN_KEY] && got[SYNC_OPEN_KEY].at === at) await chrome.storage.session.remove(SYNC_OPEN_KEY);
+    }).catch(() => {});
     return { ok: false, error: (resp && resp.error) || 'Dava UYAP sekmesinde açılamadı.' };
   }
   return { ok: true, opening: true };
@@ -3669,6 +4394,14 @@ const SYNC_OPEN_KEY = 'katip_esitleme_acilisi';
 const SYNC_OPEN_TRIES = 4;
 const SYNC_OPEN_MS = 5 * 60 * 1000;
 
+/* The record is read and written in one turn, one change after another. */
+let syncChain = Promise.resolve();
+function inSyncChain(fn) {
+  const job = syncChain.then(fn);
+  syncChain = job.catch(() => {});
+  return job;
+}
+
 /** A case is being opened for a folder sync (in the given tab; in any tab when none is given). */
 async function syncOpenRunning(tabId = null) {
   const got = await chrome.storage.session.get(SYNC_OPEN_KEY).catch(() => ({}));
@@ -3676,7 +4409,15 @@ async function syncOpenRunning(tabId = null) {
   return Boolean(rec && rec.state === 'opening' && Date.now() - Number(rec.at) <= SYNC_OPEN_MS && (tabId === null || rec.tabId === tabId));
 }
 
-async function syncOpenStep(op, tabId, error) {
+/** Chrome gave the tab a new id: the case being opened there follows it (as the hiding work does). */
+const retabSyncOpen = (from, to) => inSyncChain(async () => {
+  const got = await chrome.storage.session.get(SYNC_OPEN_KEY);
+  const rec = got[SYNC_OPEN_KEY];
+  if (rec && rec.state === 'opening' && rec.tabId === from) await chrome.storage.session.set({ [SYNC_OPEN_KEY]: { ...rec, tabId: to } });
+});
+
+const syncOpenStep = (op, tabId, error) => inSyncChain(() => stepSyncOpen(op, tabId, error));
+async function stepSyncOpen(op, tabId, error) {
   const got = await chrome.storage.session.get(SYNC_OPEN_KEY).catch(() => ({}));
   const rec = got && got[SYNC_OPEN_KEY];
   if (!rec || rec.state !== 'opening' || rec.tabId !== tabId) return { ok: false };
@@ -3691,7 +4432,8 @@ async function syncOpenStep(op, tabId, error) {
   }
   if (op === 'done') {
     await chrome.storage.session.set({ [SYNC_OPEN_KEY]: { state: 'done', caseHash: rec.caseHash, at: Date.now() } });
-    await chrome.tabs.create({ url: chrome.runtime.getURL(`src/sync/sync.html?tabId=${tabId}`) });
+    // With the case in its address: a queue that gave way opens other cases in this tab meanwhile
+    await chrome.tabs.create({ url: chrome.runtime.getURL(`src/sync/sync.html?tabId=${tabId}&dava=${await self.UyapDownloader.shell.caseRef(rec.caseHash)}`) });
     return { ok: true };
   }
   await chrome.storage.session.set({ [SYNC_OPEN_KEY]: { state: 'failed', caseHash: rec.caseHash, error: String(error || 'Dava UYAP sekmesinde açılamadı.').slice(0, 600), at: Date.now() } });
@@ -3766,9 +4508,15 @@ const HIDE_JOB_KEY = 'katip_gizleme_isi';
 const HIDDEN_ROWS_KEY = 'katip_gizli_dosyalar';
 const HIDE_JOB_TRIES = 4;
 const HIDE_JOB_MS = 30 * 60 * 1000;
-// How long the user's answer to the portal's first question is awaited (consentUntil, set when it came):
-// after that the answer is no (the UYAP tab answers “İptal”), whichever page asks first.
-const HIDE_CONSENT_MS = 5 * 60 * 1000;
+/**
+ * How long the user's answer to the portal's first question is awaited (consentUntil, set when it came): after
+ * that the answer is no (the UYAP tab answers “İptal”), whichever page asks first. Shorter when another work
+ * waits as the question comes; not made shorter afterwards, as the user was told the time.
+ */
+async function consentTime() {
+  const work = await workChain.then(() => chrome.storage.session.get(workOrder.WORK_KEY)).then((got) => got[workOrder.WORK_KEY]).catch(() => null);
+  return workOrder.othersWait(work, 'hide') ? HIDE_CONSENT.BUSY_MS : HIDE_CONSENT.MS;
+}
 const HIDE_KINDS = ['hide', 'unhide', 'read'];
 
 async function readHideJob() {
@@ -3779,20 +4527,120 @@ async function readHideJob() {
 
 const hideJobRunning = (job) => Boolean(job && job.state === 'running' && Date.now() - Number(job.updatedAt || job.at) < HIDE_JOB_MS);
 
-async function startHideJob(kind, items) {
+/**
+ * The cases to hide that wait in the queue or are being downloaded: [{ h, now (being downloaded), queue, part (paused,
+ * or gave way, in the middle of it) }]. A
+ * hidden case may not be found by the portal's queries any more, so the user is asked first.
+ */
+async function casesInDownload(items) {
+  const hs = [...new Set(items.map((x) => x.h).filter(Boolean))];
+  if (!hs.length) return [];
+  const q = await queueChain.then(readQueue);
+  const got = await workChain.then(() => chrome.storage.session.get([workOrder.WORK_KEY, workOrder.REQUEST_KEY]));
+  const jobs = workOrder.isValid(got[workOrder.WORK_KEY]) ? got[workOrder.WORK_KEY].jobs : [];
+  const inLine = new Set(Object.values(got[workOrder.REQUEST_KEY] || {}).flatMap(casesAskedFor));
+  return hs.map((h) => {
+    const c = q ? globalThis.UyapDownloader.caseQueue.findCase(q, h) : null;
+    if (c && !isCaseFinal(c.status)) return { h, now: c.status === 'running' && q.state === 'running', queue: true };
+    const job = jobs.find((j) => j.kind === workOrder.KIND.DOWNLOAD && j.h === h);
+    if (job) return { h, now: workOrder.isLive(job), queue: false, ...(!workOrder.isLive(job) && !(job.state === workOrder.STATE.WAITING && !job.before) ? { part: true } : {}) };
+    return inLine.has(h) ? { h, now: false, queue: true } : null;
+  }).filter(Boolean);
+}
+
+/** “Kuyruktan çıkar ve gizle”: these cases are not downloaded any more; what was downloaded of them stays. */
+async function takeOutOfDownload(cases) {
+  const hs = cases.map((c) => c.h);
+  const q = await readQueue();
+  // In the memory of its page: the page ends it (a paused queue stays paused). Not there: the record is enough.
+  const under = q && hs.includes(q.current) ? q.current : '';
+  const left = under && Number.isInteger(q.tabId) ? await askTab(q.tabId, { type: MSG.QUEUE_LEAVE_CASE, how: 'skip', stay: true }) : null;
+  await updateQueue({ type: 'drop', hs: left && left.ok ? hs.filter((h) => h !== under) : hs });
+  if (left && left.ok) await dropWhenLeft(under);
+  const work = (await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY];
+  for (const j of workOrder.isValid(work) ? work.jobs.filter((x) => x.kind === workOrder.KIND.DOWNLOAD && hs.includes(x.h)) : []) {
+    if (j.kept || (j.state === workOrder.STATE.WAITING && !j.before)) await updateWork({ type: 'cancel', id: j.id });
+    else await askTab(j.tabId, { type: MSG.STOP_BATCH });
+  }
+  await dropFromAsked(hs);
+}
+
+/** A hiding that waits for a download: the download may be over already, and the hiding refused or begun with it. */
+async function tellAfter(queued) {
+  const work = (await workChain.then(() => chrome.storage.session.get(workOrder.WORK_KEY)))[workOrder.WORK_KEY];
+  const job = work.jobs.find((j) => j.id === queued.id);
+  if (!job) return { ok: false, error: (work.done.find((d) => d.id === queued.id) || {}).text || 'İşlem başlatılmadı.' };
+  return { ok: true, queued: job.state === workOrder.STATE.WAITING ? queued : { ...queued, text: `${workOrder.nameOf(job)} başlıyor.` } };
+}
+
+/** The case under way is left by its page in a moment; if it is not, it is taken out in the record. */
+const LEAVE_CASE_MS = 5000;
+async function dropWhenLeft(h) {
+  const pending = async () => {
+    const q = await queueChain.then(readQueue);
+    const c = q ? globalThis.UyapDownloader.caseQueue.findCase(q, h) : null;
+    return Boolean(c && !isCaseFinal(c.status));
+  };
+  for (const until = Date.now() + LEAVE_CASE_MS; Date.now() < until;) {
+    if (!(await pending())) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  await updateQueue({ type: 'drop', hs: [h] });
+}
+
+/** Cases taken out of a queue that itself waits in the line; one left without a case leaves the line. */
+function dropFromAsked(hs) {
+  return changeWork(async (before, kept) => {
+    let next = null;
+    const request = {};
+    for (const [id, req] of Object.entries(kept)) {
+      const own = casesAskedFor(req);
+      if (!own.some((h) => hs.includes(h))) continue;
+      const cases = req.payload.cases.filter((c) => !hs.includes(c.h));
+      if (cases.length) request[id] = { ...req, payload: { ...req.payload, cases } };
+      else next = workOrder.applyAction(next || before, { type: 'cancel', id }, Date.now()) || next;
+    }
+    return { next: next || (Object.keys(request).length ? before : null), request };
+  }).catch(() => null);
+}
+
+/**
+ * clash: what the user chose for cases that wait in the queue or are being downloaded: 'after' | 'drop'. asked:
+ * { hs, at } the cases the user was asked about, and when: their downloads may have ended meanwhile, complete or not.
+ */
+async function startHideJob(kind, items, clash = '', asked = {}) {
   if (!HIDE_KINDS.includes(kind)) return { ok: false, error: 'Geçersiz istek.' };
   // The cases named in the user's consent are the cases done: none is left out without being told
   const { list: clean, over, dropped } = cleanHideItems(kind, items);
   if (over) return { ok: false, error: `Bir seferde en çok ${LIMITS.MAX_HIDE_ITEMS} dava dosyası ${kind === 'hide' ? 'gizlenebilir' : 'için gizlilik kaldırılabilir'}; ${over} dava dosyası seçildi. Hiçbir işlem yapılmadı; seçim azaltılıp yeniden denenmelidir.` };
   if (!clean.length) return { ok: false, error: kind === 'hide' ? 'Gizlenebilecek dava dosyası seçilmedi (Danıştay dava dosyaları gizlenemez).' : 'Dava dosyası seçilmedi.' };
   if (dropped) return { ok: false, error: `Seçilen dava dosyalarından ${dropped} tanesinin esas numarası, yargı türü ya da mahkemesi okunamadığı için işlem yapılamaz. Hiçbir işlem yapılmadı; bu dava dosyaları seçimden çıkarılıp yeniden denenmelidir.` };
-  const BUSY = { ok: false, error: 'Gizleme işlemi zaten sürüyor; bitmesi beklenmelidir.' };
-  if (hideJobRunning(await readHideJob())) return BUSY;
-  if (await syncOpenRunning()) return { ok: false, error: 'Eşitleme için bir dava açılıyor; dava açıldıktan sonra yeniden denenmelidir.' };
-  const tab = await findPortalTab();
+  const tab = await freePortalTab();
   if (!tab) return { ok: false, error: 'Açık bir UYAP sekmesi yok. Kâtip portalı kendisi açmaz: UYAP Vatandaş Portal’a kendiniz giriş yapıp yeniden deneyin.' };
-  const { run } = await readWatchState();
-  if (run) return { ok: false, error: 'Bir takip denetimi sürüyor; bittikten sonra yeniden denenmelidir.' };
+  const inDownload = kind === 'hide' ? await casesInDownload(clean) : [];
+  if (inDownload.length && !['after', 'drop'].includes(clash)) return { ok: true, clash: inDownload, askedAt: Date.now() };
+  const given = new Set(Array.isArray(asked.hs) ? asked.hs : []);
+  const first = clash === 'after' ? [...new Set([...inDownload.map((c) => c.h), ...clean.map((x) => x.h).filter((h) => given.has(h))])] : [];
+  const workKind = { hide: workOrder.KIND.HIDE, unhide: workOrder.KIND.UNHIDE, read: workOrder.KIND.HIDDEN_LIST }[kind];
+  // The same cases asked for twice are one work (their numbers are not put in the record of the works)
+  const key = `${kind}:${await digestOf(JSON.stringify(clean))}`;
+  const turn = await askTurn({ kind: workKind, short: true, key, tabId: tab.id, after: first, since: Number(asked.at) || 0 }, { op: 'hide', kind, items: clean });
+  if (turn.error) return { ok: false, error: turn.error };
+  if (inDownload.length && clash === 'drop') await takeOutOfDownload(inDownload);
+  if (turn.queued) return first.length ? tellAfter(turn.queued) : { ok: true, queued: turn.queued };
+  const res = await beginHideJob(kind, clean, tab);
+  await endTurn(turn.go, res.ok ? '' : res.error);
+  return res;
+}
+
+async function digestOf(text) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return Array.from(bytes.slice(0, 16), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** The hiding work begins in the UYAP tab; it has the turn. */
+async function beginHideJob(kind, clean, tab) {
+  const BUSY = { ok: false, error: 'Gizleme işlemi zaten sürüyor; bitmesi beklenmelidir.' };
   const now = Date.now();
   // Looked at and written in one turn: two requests at once would write over each other's work
   const taken = hideChain.then(async () => {
@@ -3804,7 +4652,7 @@ async function startHideJob(kind, items) {
   if (!(await taken)) return BUSY;
   await ensureContentScriptsInjected(tab.id, tab.url || '').catch(() => null);
   // The user stays on the extension's page: the portal's question is shown and answered there.
-  const resp = await chrome.tabs.sendMessage(tab.id, { type: MSG.HIDE_JOB_RUN }).catch((err) => ({ ok: false, error: (err && err.message) || String(err) }));
+  const resp = await chrome.tabs.sendMessage(tab.id, { type: MSG.HIDE_JOB_RUN, at: now }).catch((err) => ({ ok: false, error: (err && err.message) || String(err) }));
   if (!resp || !resp.ok) {
     const undo = hideChain.then(async () => {
       const rec = await readHideJob();
@@ -3824,6 +4672,7 @@ function hideResultText(kind, r) {
   switch (r.outcome) {
     case 'done': return `${name}: ${what}.`;
     case 'notfound': return kind === 'hide' ? `${name}: Dosya Gizleme listesinde bulunamadı; gizlenmedi.` : `${name}: gizli dava dosyaları listesinde bulunamadı.`;
+    case 'cancelled': return kind === 'read' ? 'Okuma iptal edildi.' : `${name}: işlem iptal edildiği için ${kind === 'hide' ? 'gizlenmedi' : 'gizliliği kaldırılmadı'}.`;
     case 'declined': return `${name}: onay verilmediği için ${kind === 'hide' ? 'gizlenmedi' : 'gizliliği kaldırılmadı'}.`;
     case 'notdone': return `${name}: portal işlemi yapmadı; ${kind === 'hide' ? 'gizlenmedi' : 'gizliliği kaldırılmadı'}.`;
     default: return `${name}: ${kind === 'hide' ? 'gizlenemedi' : 'gizliliği kaldırılamadı'}${r.error ? ` (${r.error})` : ''}.`;
@@ -3848,11 +4697,26 @@ async function afterHideItem(job, item, result) {
       await updateWatch({ type: 'drop', hs: [item.h] });
       await addRemovedNotes([{ h: item.h, title: [item.no, item.court, item.type].filter(Boolean).join(' - '), no: item.no, why: 'hiddenByUser' }], job.tabId);
     }
-    // The row leaves the list of this session (the portal does not list it any more).
-    const cl = await readCaseListState();
-    const byType = { ...cl.rows.byType };
-    for (const [k, t] of Object.entries(byType)) byType[k] = { ...t, rows: (t.rows || []).filter((x) => !(item.h ? x.h === item.h : hidingSameCase(x, item))) };
-    await chrome.storage.session.set({ [caseWatch.CASE_ROWS_KEY]: { ...cl.rows, byType } });
+    // The row leaves the list (the portal does not list it any more), its name the disk as well.
+    await (watchChain = watchChain.then(async () => {
+      await insist(takeKeptCaseRows);
+      const cl = await readCaseListState();
+      const byType = { ...cl.rows.byType };
+      const out = new Set(cl.rows.out || []);
+      for (const [k, t] of Object.entries(byType)) {
+        const isIt = (x) => (item.h ? x.h === item.h : hidingSameCase(x, item));
+        for (const x of t.rows || []) if (isIt(x)) out.add(x.h);
+        byType[k] = { ...t, rows: (t.rows || []).filter((x) => !isIt(x)) };
+      }
+      if (item.h) out.add(item.h);
+      await saveCaseRows({ ...cl.rows, byType, out: [...out] }, cl.index);
+    }).catch((err) => watchLog('warn', `Gizlenen dava, saklanan dava listesinden çıkarılamadı (${(err && err.message) || err}); liste yenilenince çıkar.`, job.tabId)));
+    // It is not looked for by the queue any more, nor by a download that waits
+    if (item.h) {
+      await updateQueue({ type: 'hidden', h: item.h });
+      const work = (await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY];
+      for (const j of workOrder.isValid(work) ? work.jobs.filter((x) => x.kind === workOrder.KIND.DOWNLOAD && x.h === item.h && (x.kept || (x.state === workOrder.STATE.WAITING && !x.before))) : []) await updateWork({ type: 'cancel', id: j.id });
+    }
     // The list of hidden cases read before does not show it yet: read again on that page.
     await chrome.storage.session.remove(HIDDEN_ROWS_KEY).catch(() => {});
   } else if (Array.isArray(result.rows)) {
@@ -3884,11 +4748,60 @@ function declineRest(rec) {
   return { ...rec, results: [...rec.results, ...rest], i: rec.items.length, tries: 0, state: 'done' };
 }
 
-/** A step of the work from its UYAP tab: begin (the item to do now), item (its result), fail. */
-function hideJobStep(op, tabId, data) {
+/** The user cancelled the work: the cases not done yet are left as they are; the work ends. */
+function cancelRest(rec) {
+  const rest = rec.items.slice(rec.i).map((item) => ({ ...item, outcome: 'cancelled', error: '' }));
+  watchLog('warn', `${hideWorkName(rec.kind)}: iptal edildi${rec.kind === 'read' ? '' : `; ${rest.length} dava dosyasında işlem yapılmadı`}.`, rec.tabId);
+  return { ...rec, results: [...rec.results, ...rest], i: rec.items.length, tries: 0, state: 'done' };
+}
+const hideWorkName = (kind) => ({ hide: 'Dava dosyası gizleme', unhide: 'Gizliliği kaldırma', read: 'Gizli dava dosyaları listesi' })[kind];
+
+/**
+ * The hiding work is cancelled on a page of Kâtip: the step under way in the UYAP tab ends first (a
+ * question open there is answered “İptal”: the consent is 'no' from now on), the cases left are not
+ * touched, those done stay done. jobAt: the work the page showed.
+ */
+function cancelHideJob(jobAt = 0) {
   const job = hideChain.then(async () => {
     const rec = await readHideJob();
-    if (!rec || rec.state !== 'running' || rec.tabId !== tabId) return { ok: false };
+    if (!rec || !hideJobRunning(rec) || (jobAt && rec.at !== jobAt)) return { ok: false, error: 'Süren bir gizleme işlemi yok.' };
+    if (!rec.cancel) await chrome.storage.session.set({ [HIDE_JOB_KEY]: { ...rec, consent: 'no', cancel: true } });
+    return { ok: true, tabId: rec.tabId, at: rec.at };
+  });
+  hideChain = job.catch(() => {});
+  job.then((r) => (r.ok ? endUnansweredCancel(r) : null)).catch(() => {});
+  return job.then(({ ok, error }) => (ok ? { ok } : { ok, error }));
+}
+
+/**
+ * A UYAP tab that does not answer at all ends no step: a cancelled work would hold back every other work
+ * until its time limit. It is closed; how the case under way ended is not known, and said so.
+ */
+const CANCEL_ASKS = 4;
+const CANCEL_ASK_MS = 4000;
+async function endUnansweredCancel({ tabId, at }) {
+  for (let n = 0; n < CANCEL_ASKS; n += 1) {
+    const answer = await Promise.race([
+      chrome.tabs.sendMessage(tabId, { type: MSG.PORTAL_SESSION }).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), CANCEL_ASK_MS))
+    ]);
+    // It answers: its step ends the work, unless its page does not work at it at all (a page loaded before the
+    // record followed the tab to its new id)
+    if (answer && !(answer.state && answer.state.hiding === false)) return;
+    await new Promise((resolve) => setTimeout(resolve, CANCEL_ASK_MS));
+  }
+  const rec = await readHideJob();
+  if (rec && rec.at === at && rec.cancel) await hideJobStep('fail', tabId, { error: 'İptal edildi; UYAP sekmesi yanıt vermediği için o anda işlenen dava dosyasının sonucu bilinmiyor. Kalanlara dokunulmadı.' }, at);
+}
+
+/**
+ * A step of the work from its UYAP tab: begin (the item to do now), item (its result), fail. at: the work the
+ * step belongs to; one that comes after its work ended does nothing to the work begun in that tab since.
+ */
+function hideJobStep(op, tabId, data, at = 0) {
+  const job = hideChain.then(async () => {
+    const rec = await readHideJob();
+    if (!rec || rec.state !== 'running' || rec.tabId !== tabId || (at && rec.at !== at)) return { ok: false };
     const save = (next) => chrome.storage.session.set({ [HIDE_JOB_KEY]: { ...next, updatedAt: Date.now() } }).then(() => ({ ok: true, job: next }));
     if (op === 'consent') {
       if (consentExpired(rec)) return save(expireConsent(rec)).then(() => ({ ok: true, consent: 'no', expired: true }));
@@ -3897,10 +4810,12 @@ function hideJobStep(op, tabId, data) {
     if (op === 'asked') {
       // The first question of the work is the one shown to the user; later ones do not replace it.
       if (rec.question) return { ok: true, job: rec };
-      return save({ ...rec, question: String((data && data.text) || '').slice(0, 2000), consentUntil: Date.now() + HIDE_CONSENT_MS });
+      const time = await consentTime();
+      return save({ ...rec, question: String((data && data.text) || '').slice(0, 2000), consentMs: time, consentUntil: Date.now() + time });
     }
     if (op === 'begin') {
       if (!hideJobRunning(rec)) return save({ ...rec, state: 'failed', error: 'Süre sınırı aşıldı.' });
+      if (rec.cancel) return save(cancelRest(rec));
       if (rec.consent === 'no') return save(declineRest(rec));
       let next = { ...rec, results: rec.results.slice() };
       // An item the reloaded page could not finish in HIDE_JOB_TRIES loads is given up.
@@ -3918,12 +4833,15 @@ function hideJobStep(op, tabId, data) {
       const outcome = ['done', 'notfound', 'notdone', 'declined', 'failed'].includes(result.outcome) ? result.outcome : 'failed';
       const item = rec.items[rec.i];
       if (!item) return save({ ...rec, state: 'done' });
+      // Turned down because of it; any other end of this case is told as it is, the rest is left
+      if (rec.cancel && outcome === 'declined') return save(cancelRest(rec));
       // The portal's question was turned down on the page (or not answered): this case and the rest are not done.
       if (outcome === 'declined') return save(declineRest({ ...rec, consent: 'no' }));
       await afterHideItem(rec, item, { ...result, outcome });
       const results = [...rec.results, { ...item, outcome, error: String(result.error || '').slice(0, 300), ...(rec.kind === 'read' ? { count: Array.isArray(result.rows) ? result.rows.length : 0 } : {}) }];
       const i = rec.i + 1;
-      return save({ ...rec, results, i, tries: 0, state: i >= rec.items.length ? 'done' : 'running' });
+      const next = { ...rec, results, i, tries: 0, state: i >= rec.items.length ? 'done' : 'running' };
+      return save(rec.cancel && next.state === 'running' ? cancelRest(next) : next);
     }
     return save({ ...rec, state: 'failed', error: String((data && data.error) || 'İşlem yarıda kaldı.').slice(0, 600) });
   });
@@ -3947,6 +4865,16 @@ function retabHideJob(from, to) {
   return job;
 }
 
+/** The page of the tab's new id may have been loaded before the record followed it: it is told to go on, once. */
+const RETAB_LOOK_MS = 4000;
+async function goOnHiding(tabId) {
+  await new Promise((resolve) => setTimeout(resolve, RETAB_LOOK_MS));
+  const page = await chrome.tabs.sendMessage(tabId, { type: MSG.PORTAL_SESSION }).catch(() => null);
+  const rec = await readHideJob();
+  if (!page || !page.state || page.state.hiding !== false || !rec || rec.state !== 'running' || rec.tabId !== tabId) return;
+  await chrome.tabs.sendMessage(tabId, { type: MSG.HIDE_JOB_RUN, again: true, at: rec.at }).catch(() => null);
+}
+
 /** No answer came in time to the question shown to the user. */
 const consentExpired = (rec) => rec.consent === 'pending' && Number(rec.consentUntil) > 0 && Date.now() > Number(rec.consentUntil);
 function expireConsent(rec) {
@@ -3963,9 +4891,9 @@ function hideJobConsent(yes, jobAt = 0) {
     if (jobAt && rec.at !== jobAt) return { ok: false, error: 'Bu pencerenin işi sona erdi; şu anda başka bir gizleme işlemi sürüyor. Yanıt ona uygulanmadı.' };
     if (consentExpired(rec)) {
       await chrome.storage.session.set({ [HIDE_JOB_KEY]: { ...expireConsent(rec), updatedAt: Date.now() } });
-      return { ok: true, consent: 'no', expired: true };
+      return { ok: true, consent: 'no', expired: true, consentMs: rec.consentMs || 0 };
     }
-    if (rec.consent !== 'pending') return { ok: true, consent: rec.consent, expired: Boolean(rec.expired) };
+    if (rec.consent !== 'pending') return { ok: true, consent: rec.consent, expired: Boolean(rec.expired), consentMs: rec.consentMs || 0 };
     if (yes && !rec.question) return { ok: false, error: 'Portalın sorusu henüz gelmedi.' };
     await chrome.storage.session.set({ [HIDE_JOB_KEY]: { ...rec, consent: yes ? 'yes' : 'no', updatedAt: Date.now() } });
     watchLog('info', `${rec.kind === 'hide' ? 'Dava dosyası gizleme' : 'Gizliliği kaldırma'}: portalın sorusu Kâtip penceresinde ${yes ? 'onaylandı' : 'onaylanmadı'} (${rec.items.length} dava dosyası).`, rec.tabId);
@@ -3982,7 +4910,7 @@ async function hideJobState() {
   const hidden = got && got[HIDDEN_ROWS_KEY];
   return {
     ok: true,
-    job: job ? { kind: job.kind, state: hideJobRunning(job) ? 'running' : job.state === 'running' ? 'failed' : job.state, error: job.error || '', consent: job.consent || 'pending', expired: Boolean(job.expired), question: job.question || '', total: job.items.length, done: job.i, results: job.results.map((r) => ({ ...r, text: hideResultText(job.kind, r) })), at: job.at } : null,
+    job: job ? { labels: job.items.map((x) => [x.no, x.court || x.unit, x.type].filter(Boolean).join(' - ')).filter(Boolean), kind: job.kind, state: hideJobRunning(job) ? 'running' : job.state === 'running' ? 'failed' : job.state, error: job.error || '', consent: job.consent || 'pending', expired: Boolean(job.expired), consentMs: Number(job.consentMs) || 0, cancel: Boolean(job.cancel), question: job.question || '', total: job.items.length, done: job.i, results: job.results.map((r) => ({ ...r, text: hideResultText(job.kind, r) })), at: job.at } : null,
     hidden: hidden && Array.isArray(hidden.rows) ? hidden : null,
     portalTabId: ((await findPortalTab()) || {}).id || null
   };
@@ -4043,7 +4971,9 @@ function checkUpdate(manual) {
         try {
           const resp = await fetch(updateCheck.RELEASES_API, { method: 'GET', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', headers: { Accept: 'application/vnd.github+json' }, signal: ctl.signal });
           if (!resp.ok) throw new Error(`GitHub yanıtı: ${resp.status}`);
-          next.latest = updateCheck.latestRelease(await resp.json());
+          const releases = await resp.json();
+          next.latest = updateCheck.latestRelease(releases);
+          next.newIds = updateCheck.newIdVersions(releases);
         } finally {
           clearTimeout(timer);
         }
@@ -4080,6 +5010,11 @@ async function openAboutPage() {
   await self.UyapDownloader.shell.openPage('about', { keepOpen: true });
 }
 
+/** The İşler page in the one Kâtip tab. */
+async function openJobsPage() {
+  await self.UyapDownloader.shell.openPage('jobs', { keepOpen: true });
+}
+
 /** Plain records of earlier builds are sealed, each checked before it replaces the plain one. */
 async function sealPlainRecords() {
   await (watchChain = watchChain.then(async () => {
@@ -4107,15 +5042,17 @@ async function sealPlainDigests() {
     if (v && typeof v === 'object' && !secureStore.isSealed(v)) await writeKept({ [key]: v });
   };
   await withStorageLock(async () => {
-    for (const key of [STORAGE_KEYS.COMPLETED_INDEX, STORAGE_KEYS.SESSION_CHECKPOINTS, STORAGE_KEYS.KNOWN_DOCS]) await seal(key);
+    for (const key of [STORAGE_KEYS.COMPLETED_INDEX, STORAGE_KEYS.SESSION_CHECKPOINTS]) await seal(key);
   }).catch(() => {});
+  // The comparison lists of earlier builds go into records of their own (tried again before the next one is kept)
+  await withStorageLock(() => knownDocs.migrate()).catch(() => {});
   await (watchChain = watchChain.then(() => seal(caseWatch.CASE_LIST_KEY)).catch(() => {}));
   await noteBook.sealDigests().catch(() => {});
   await reminderBook.sealDigests().catch(() => {});
 }
 
-async function findPortalTab() {
-  const tabs = (await chrome.tabs.query({}).catch(() => [])).filter((t) => isSupportedPortalUrl(t.url || t.pendingUrl || ''));
+async function findPortalTab(skip = []) {
+  const tabs = (await chrome.tabs.query({}).catch(() => [])).filter((t) => isSupportedPortalUrl(t.url || t.pendingUrl || '') && !skip.includes(t.id));
   if (!tabs.length) return null;
   const win = await chrome.windows.getLastFocused().catch(() => null);
   return tabs.find((t) => t.active && win && t.windowId === win.id) ||
@@ -4164,6 +5101,7 @@ async function watchDone(message) {
   if (!text) return { ok: false, error: 'Geçersiz istek.' };
   const result = { at: Date.now(), text, newDocs: Math.max(0, Number(message.newDocs) || 0) };
   await chrome.storage.session.set({ [caseWatch.RESULT_KEY]: result }).catch(() => {});
+  updateWork({ type: 'result', text: `Denetim bitti: ${text}`, tone: 'info', about: 'watch' }).catch(() => {});
   const prefs = await readWatchPrefs();
   if (message.hidden === true && prefs.desktop) await desktopNote(WATCH_NOTE_ID, 'Kâtip: dava takibi', text);
   return { ok: true };
@@ -4226,6 +5164,7 @@ function bindWatchNotifications() {
     chrome.notifications.clear(id, () => void chrome.runtime.lastError);
     if (String(id).split(':')[0] === WATCH_NOTE_ID) openWatchPage().catch(() => {});
     if (String(id).split(':')[0] === UPDATE_NOTE_ID) openAboutPage().catch(() => {});
+    if (String(id).split(':')[0] === WORK_NOTE_ID) openJobsPage().catch(() => {});
     if (String(id).split(':')[0] === REMINDER_NOTE_ID) openRemindersPage(String(id).split(':')[1]).catch(() => {});
   });
   if (chrome.notifications.onButtonClicked) {
@@ -4241,6 +5180,7 @@ self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   if (e.notification.data && e.notification.data.kind === WATCH_NOTE_ID) e.waitUntil(openWatchPage().catch(() => {}));
   if (e.notification.data && e.notification.data.kind === UPDATE_NOTE_ID) e.waitUntil(openAboutPage().catch(() => {}));
+  if (e.notification.data && e.notification.data.kind === WORK_NOTE_ID) e.waitUntil(openJobsPage().catch(() => {}));
   const kind = String((e.notification.data && e.notification.data.kind) || '');
   if (kind.split(':')[0] === REMINDER_NOTE_ID) {
     const remId = kind.split(':')[1];
@@ -4263,12 +5203,18 @@ async function openWatchPage() {
  * session, and later in it only about what fell due after the last question; not while a
  * check goes on, and only when the page is free for it (idle).
  */
-function watchPortalLoad(message) {
+function watchPortalLoad(message, tabId = null) {
   const job = watchChain.then(async () => {
     const now = Date.now();
     const got = await chrome.storage.session.get(caseWatch.PORTAL_KEY).catch(() => ({}));
     const marks = (got && got[caseWatch.PORTAL_KEY]) || {};
+    // The question was never shown (a work began before the tab was looked at): it is asked again
+    if (message.unasked === true) {
+      await chrome.storage.session.set({ [caseWatch.PORTAL_KEY]: { ...marks, asked: 0, askedAt: 0 } });
+      return { ok: true };
+    }
     if (message.ended === true) {
+      updateWork({ type: 'session', tabId }).catch(() => {});
       // Once for a session that was seen open (the login page may be loaded many times)
       if (marks.lastLoadAt && marks.ended !== true) logActivity({ y: activityLib.WHO.KATIP, k: 'portal', o: 'portal-oturumu-kapandi', m: 'UYAP oturumunun kapandığı görüldü', yer: 'portal' });
       await chrome.storage.session.set({ [caseWatch.PORTAL_KEY]: { ...marks, ended: true } });
@@ -4308,14 +5254,13 @@ async function startWatchCheck(hs, list, types) {
   const resp = await chrome.tabs.sendMessage(tab.id, { type: MSG.WATCH_CHECK, hs: Array.isArray(hs) ? hs : null, list: list === 'only' || list === true ? list : null, ...(Array.isArray(types) ? { types: types.map(String) } : {}) }).catch(() => null);
   if (!resp) return { ok: false, error: 'UYAP sekmesi yanıt vermedi. Sekme yenilenip yeniden denenmelidir.' };
   if (!resp.ok) return { ok: false, error: resp.error || 'Denetim başlatılamadı.' };
-  return { ok: true, tabId: tab.id };
+  return { ok: true, tabId: tab.id, ...(resp.queued ? { queued: resp.queued } : {}) };
 }
 
 /** “Yenileri indir”: the watched cases with new documents are downloaded by a queue, new ones only. */
 async function downloadWatchedNew(hs) {
   await watchChain;
-  const { list, run } = await readWatchState();
-  if (run) return { ok: false, error: 'Takip denetimi sürüyor; bittikten sonra yeniden denenmelidir.' };
+  const { list } = await readWatchState();
   const want = Array.isArray(hs) ? new Set(hs) : null;
   const cases = list ? list.cases.filter((c) => c.newCount > 0 && (!want || want.has(c.h))) : [];
   if (!cases.length) return { ok: false, error: 'Yeni evrakı bulunan takip edilen dava yok.' };
@@ -4330,7 +5275,7 @@ async function downloadWatchedNew(hs) {
   if (!resp) return { ok: false, error: 'UYAP sekmesi yanıt vermedi. Sekme yenilenip yeniden denenmelidir.' };
   if (!resp.ok) return { ok: false, error: resp.error || 'Dava kuyruğu başlatılamadı.' };
   await chrome.tabs.create({ url: chrome.runtime.getURL(`src/queue/queue.html?tabId=${tab.id}`), windowId: tab.windowId, index: tab.index + 1 }).catch(() => {});
-  return { ok: true, tabId: tab.id, cases: cases.length };
+  return { ok: true, tabId: tab.id, cases: cases.length, told: (resp.state && resp.state.told) || '', ...(resp.queued ? { queued: resp.queued } : {}) };
 }
 
 // Every start of the browser: due cases are recalled (no tab is opened). Records of earlier builds
@@ -4369,8 +5314,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
  * reloaded page needs to find the case and go on is kept in chrome.storage.session (memory only,
  * never written to disk, cleared when the browser closes; only the extension's own pages and this
  * worker can read it). It belongs to one tab, is cleared when the download goes on, ends or is
- * stopped, or the tab is closed, and is not used after SESSION_REFRESH.RECORD_TTL_MS.
+ * stopped, or the tab is closed, and is not used after SESSION_REFRESH.RECORD_TTL_MS (one kept while a short
+ * work is done is made lean before that: leanKeptRuns).
  */
+const refreshRecord = globalThis.UyapDownloader.refreshRecord;
 function refreshRecordKey(tabId) {
   return `${SESSION_REFRESH.STORAGE_PREFIX}${tabId}`;
 }
@@ -4384,10 +5331,43 @@ async function saveRefreshRecord(tabId, record) {
   } catch {
     // Too large for the session memory (1 MB before Chrome 112): only what is needed to find the
     // case again is kept; the reloaded page reads the case's pages once more.
-    const slim = { ...value, items: null, rescan: true };
-    await chrome.storage.session.set({ [key]: slim });
+    await chrome.storage.session.set({ [key]: { ...refreshRecord.leanRecord(value), lean: false } });
     return { ok: true, rescan: true };
   }
+}
+
+/**
+ * The runs put away for a short work: none of UYAP's evrak ids is kept for longer than RECORD_TTL_MS. What is
+ * left is enough to find the case, to read its list again and to leave what was downloaded alone. Looked at
+ * every minute (expireWork), so a little before the time is up. loaded: the tab whose page was just loaded:
+ * its run needs the record until its case is open again, which may take a while and load the page once more.
+ */
+const LEAN_BEFORE_MS = 90 * 1000;
+async function leanKeptRuns(loaded = null) {
+  const work = (await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY];
+  const { QUEUE, DOWNLOAD } = workOrder.KIND;
+  for (const j of workOrder.isValid(work) ? work.jobs.filter((x) => x.kept || (x.tabId === loaded && [QUEUE, DOWNLOAD].includes(x.kind))) : []) {
+    const key = refreshRecordKey(j.tabId);
+    const record = (await chrome.storage.session.get(key))[key];
+    const before = LEAN_BEFORE_MS + (j.tabId === loaded ? SESSION_REFRESH.NAV_TIMEOUT_MS : 0);
+    if (!record || record.lean || Date.now() - Number(record.savedAt) < SESSION_REFRESH.RECORD_TTL_MS - before) continue;
+    await chrome.storage.session.set({ [key]: refreshRecord.leanRecord(record) });
+  }
+}
+
+async function leanRecordOf(tabId) {
+  const key = refreshRecordKey(tabId);
+  const record = (await chrome.storage.session.get(key))[key];
+  if (record && !record.lean) await chrome.storage.session.set({ [key]: refreshRecord.leanRecord(record) });
+}
+
+/** Chrome gave the tab a new id: the run put away in it goes with it. */
+async function retabRefreshRecord(from, to) {
+  const key = refreshRecordKey(from);
+  const record = (await chrome.storage.session.get(key))[key];
+  if (!record) return;
+  await chrome.storage.session.set({ [refreshRecordKey(to)]: { ...record, tabId: to } });
+  await chrome.storage.session.remove(key);
 }
 
 async function takeRefreshRecord(tabId) {
@@ -4395,7 +5375,7 @@ async function takeRefreshRecord(tabId) {
   const stored = await chrome.storage.session.get(key).catch(() => ({}));
   const record = stored ? stored[key] : null;
   if (!record) return null;
-  if (record.tabId !== tabId || !(Date.now() - Number(record.savedAt) <= SESSION_REFRESH.RECORD_TTL_MS)) {
+  if (record.tabId !== tabId || !(record.lean === true || Date.now() - Number(record.savedAt) <= SESSION_REFRESH.RECORD_TTL_MS)) {
     await chrome.storage.session.remove(key).catch(() => {});
     return null;
   }
@@ -4409,6 +5389,41 @@ async function clearRefreshRecord(tabId) {
 const WRITER_URL = 'src/writer/writer.html';
 const HEARINGS_URL = 'src/hearings/hearings.html';
 const HEARINGS_FILE_NAME = /^durusmalar-\d{8}-\d{8}\.(ics|xlsx|csv|txt)$/;
+
+/** Whether a message came from this page of the extension, open in a tab. */
+function isPage(sender, page) {
+  return Boolean(sender && sender.id === chrome.runtime.id && sender.tab != null && String(sender.url || '').split(/[?#]/)[0] === chrome.runtime.getURL(page));
+}
+
+/**
+ * A file a page made, into the root folder of Chrome's download folder; an earlier file of the same name
+ * is kept (the new one is numbered).
+ */
+async function savePageFile(message, allowed) {
+  if (!allowed.test(String(message.name || ''))) return { ok: false, error: 'Geçersiz dosya adı.' };
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS).catch(() => ({}));
+  const rootFolder = formatRootFolderName(sanitizeSettings(stored && stored[STORAGE_KEYS.SETTINGS]).rootFolderName);
+  return saveGeneratedDownload(message.url, `${rootFolder}/${message.name}`, 'uniquify');
+}
+
+/** The last finished reading of the hearings: given, kept (in the place of the one before) or deleted. */
+let hearingsChain = Promise.resolve();
+function keptHearings(message) {
+  const job = hearingsChain.then(async () => {
+    const hl = globalThis.UyapDownloader.hearings;
+    if (message.op === 'get') return { ok: true, kept: hl.cleanKept(await readLastReading(LAST_READING.HEARINGS)) };
+    if (message.op === 'forget') {
+      await folderStore.personalDelete(LAST_READING.HEARINGS);
+      return { ok: true };
+    }
+    const kept = message.op === 'save' ? hl.cleanKept(message.kept) : null;
+    if (!kept) return { ok: false, error: 'Geçersiz istek.' };
+    await writeLastReading(LAST_READING.HEARINGS, kept);
+    return { ok: true };
+  });
+  hearingsChain = job.catch(() => {});
+  return job;
+}
 let writerCreation = null;
 
 /** Creates the offscreen writer document once; it writes files into the folder chosen by the user. */
@@ -4541,6 +5556,7 @@ async function findSavedCaseFiles(rootFolderName, caseFolderName) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Only claim the response channel for messages this worker actually answers
   // (STATE_PUSH etc. are meant for the popup / sync page).
+  if (message && message.type === MSG.STATE_PUSH && sender && sender.id === chrome.runtime.id && sender.tab && isSupportedPortalUrl(sender.tab.url || '')) workFromTab(sender.tab.id, message.state);
   if (!message || !message.type || !BACKGROUND_MESSAGE_TYPES.has(message.type)) return false;
 
   const senderTabId = sender && sender.tab ? sender.tab.id : null;
@@ -4663,6 +5679,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return { ok: false, error: 'Geçersiz sekme.' };
         }
         const saved = await saveRefreshRecord(senderTabId, message.record || {});
+        // Kept beside a run that goes on in its page (the portal's menu may load the page on the way to the case)
+        if (message.stay === true) return saved;
         // The answer reaches the tab first; then the tab is reloaded.
         setTimeout(() => {
           chrome.tabs.reload(senderTabId).catch(() => clearRefreshRecord(senderTabId));
@@ -4683,8 +5701,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case MSG.GET_KNOWN_TIMES: {
         // When each case was last downloaded or synced here, for the queue and the watch pages
         if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
-        const known = (await readKept(STORAGE_KEYS.KNOWN_DOCS))[STORAGE_KEYS.KNOWN_DOCS] || {};
-        return { ok: true, times: Object.fromEntries(Object.entries(known).map(([h, r]) => [h, Number(r && r.at) || 0]).filter(([, at]) => at > 0)) };
+        return { ok: true, times: Object.fromEntries(Object.entries(await knownDocs.times()).filter(([, at]) => at > 0)) };
       }
 
       case MSG.GET_KNOWN_DOCS: {
@@ -4704,6 +5721,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case MSG.ENSURE_WRITER: {
         await ensureWriterDocument();
+        return { ok: true };
+      }
+
+      case MSG.FOLDERS_RENEWED: {
+        if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
+        await ensureWriterDocument();
+        // Not waited for: the page has its answer at once
+        foldersRenewed().catch(() => {});
         return { ok: true };
       }
 
@@ -4743,12 +5768,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { ok: true };
       }
 
+      case MSG.LOG_READ: {
+        if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
+        return answerLog(message);
+      }
+
       case MSG.SAVE_CASE_LOG: {
         const t = message.file && typeof message.file === 'object' ? message.file : {};
         if (!t.title) return { ok: false, error: 'Dava bilgisi eksik.' };
         return saveCaseLog({
           title: String(t.title).slice(0, 300),
-          key: t.key === 'sync' ? 'sync' : t.key ? 'root' : '',
+          key: self.UyapDownloader.isSyncFolderKey(t.key) ? t.key : t.key ? 'root' : '',
           downloads: t.downloads === true && !t.key,
           rootFolderName: String(t.rootFolderName || ''),
           caseFolderName: String(t.caseFolderName || ''),
@@ -4871,7 +5901,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case MSG.HIDE_JOB_START: {
         if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
-        return startHideJob(String(message.kind || ''), message.items);
+        return startHideJob(String(message.kind || ''), message.items, String(message.clash || ''), { hs: message.askedAbout, at: message.askedAt });
       }
 
       case MSG.HIDE_JOB_CONSENT: {
@@ -4904,17 +5934,98 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case MSG.HIDE_JOB_STEP: {
         if (typeof senderTabId !== 'number' || !isSupportedPortalUrl(senderTabUrl)) return { ok: false, error: 'Geçersiz sekme.' };
-        return hideJobStep(String(message.op || ''), senderTabId, message.result || message);
+        return hideJobStep(String(message.op || ''), senderTabId, message.result || message, Number(message.at) || 0);
+      }
+
+      case MSG.WORK_GET: {
+        if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
+        return workState();
+      }
+
+      case MSG.WORK_NOTE: {
+        if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
+        await updateWork({ type: 'note', tone: message.tone, text: message.text });
+        return { ok: true };
+      }
+
+      case MSG.WORK_DISMISS: {
+        if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
+        // The page shows a work whose time is over as ended: here it may not have been ended yet
+        await updateWork({ type: 'expire' });
+        return { ok: await updateWork({ type: 'dismiss', id: String(message.id || '') }) };
+      }
+
+      case MSG.WORK_CANCEL: {
+        if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
+        // A waiting work (nothing of it was done), or a download whose page is another work's now
+        if (message.id) return (await updateWork({ type: 'cancel', id: String(message.id) })) ? { ok: true } : { ok: false, error: 'Bu iş artık sırada değil.' };
+        return cancelHideJob(Number(message.jobAt) || 0);
       }
 
       case MSG.PORTAL_BUSY: {
         if (typeof senderTabId !== 'number' || !isSupportedPortalUrl(senderTabUrl)) return { ok: false, error: 'Geçersiz sekme.' };
-        return { ok: true, hide: hideJobRunning(await readHideJob().catch(() => null)), syncOpen: await syncOpenRunning(senderTabId) };
+        const got = await workChain.then(() => chrome.storage.session.get(workOrder.WORK_KEY));
+        return { ok: true, busy: workOrder.isBusy(got[workOrder.WORK_KEY]), held: await heldNow(got[workOrder.WORK_KEY], senderTabId) };
+      }
+
+      case MSG.WORK_RELEASE: {
+        const fromPortal = typeof senderTabId === 'number' && isSupportedPortalUrl(senderTabUrl);
+        if (!fromPortal && !isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
+        if (message.login === true) return { ok: fromPortal && (await updateWork({ type: 'login', tabId: senderTabId })) };
+        if (message.later === true) {
+          const off = await offPortal((await chrome.storage.session.get(workOrder.WORK_KEY))[workOrder.WORK_KEY]);
+          return { ok: await updateWork({ type: 'later', tabId: fromPortal ? senderTabId : null, off }) };
+        }
+        return releaseLine(fromPortal ? senderTabId : null);
+      }
+
+      case MSG.WORK_TURN: {
+        if (typeof senderTabId !== 'number' || !isSupportedPortalUrl(senderTabUrl)) return { ok: false, error: 'Geçersiz sekme.' };
+        return turnOnLoad(senderTabId);
+      }
+
+      case MSG.WORK_ASK: {
+        if (typeof senderTabId !== 'number' || !isSupportedPortalUrl(senderTabUrl)) return { ok: false, error: 'Geçersiz sekme.' };
+        const r = message.req && typeof message.req === 'object' ? message.req : {};
+        if (!Object.values(workOrder.KIND).includes(r.kind)) return { ok: false, error: 'Geçersiz istek.' };
+        const source = r.source === 'queue' ? 'queue' : r.source ? `tab:${senderTabId}` : '';
+        const answer = await askTurn({
+          id: String(r.id || '').slice(0, 64), kind: r.kind, short: r.short === true, what: String(r.what || ''), key: String(r.key || '').slice(0, 200),
+          h: String(r.h || ''), page: r.page === true, needs: r.needs === true, later: r.later === true, source, tabId: senderTabId
+        }, message.request || null, message.state || null);
+        return { ok: true, ...answer };
+      }
+
+      case MSG.WORK_STEP: {
+        if (typeof senderTabId !== 'number' || !isSupportedPortalUrl(senderTabUrl)) return { ok: false, error: 'Geçersiz sekme.' };
+        const id = String(message.id || '');
+        if (message.op === 'begin') {
+          const { changed, answer } = await changeWork(async (before, kept) => {
+            const next = workOrder.applyAction(before, { type: 'begin', id, tabId: senderTabId }, Date.now());
+            const job = next && next.jobs.find((j) => j.id === id);
+            return { next, answer: { request: kept[id] || null, page: Boolean(job && job.page) } };
+          });
+          return changed && answer.request ? { ok: true, ...answer } : { ok: false };
+        }
+        if (message.op === 'ready') return { ok: await updateWork({ type: 'ready', id }) };
+        if (message.op === 'done' || message.op === 'fail') return { ok: await endTurn(id, message.op === 'fail' ? message.error || 'İş başlatılamadı.' : '', message.op === 'fail' && message.session === true ? 'session' : '') };
+        return { ok: false, error: 'Geçersiz istek.' };
+      }
+
+      case MSG.WORK_YIELD: {
+        if (typeof senderTabId !== 'number' || !isSupportedPortalUrl(senderTabUrl)) return { ok: false, error: 'Geçersiz sekme.' };
+        const got = await workChain.then(() => chrome.storage.session.get(workOrder.WORK_KEY));
+        return { ok: true, yield: workOrder.mustYield(got[workOrder.WORK_KEY], senderTabId) };
+      }
+
+      case MSG.WORK_TICKET: {
+        if (!isOwnPage(sender)) return { ok: false, error: 'Geçersiz istek.' };
+        return ticketState(String(message.id || ''));
       }
 
       case MSG.WATCH_ACTION: {
         const action = message.action && typeof message.action === 'object' ? { ...message.action } : {};
-        if (['tabClosed', 'retab'].includes(action.type)) return { ok: false, error: 'Geçersiz istek.' };
+        if (['tabClosed', 'retab', 'away', 'back', 'left'].includes(action.type)) return { ok: false, error: 'Geçersiz istek.' };
         const fromPortal = typeof senderTabId === 'number' && isSupportedPortalUrl(senderTabUrl);
         // The portal tab that begins a check is the one that runs it.
         if (action.type === 'begin') {
@@ -4948,7 +6059,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case MSG.WATCH_PORTAL: {
         if (typeof senderTabId !== 'number' || !isSupportedPortalUrl(senderTabUrl)) return { ok: false, error: 'Geçersiz sekme.' };
-        return watchPortalLoad(message);
+        return watchPortalLoad(message, senderTabId);
       }
 
       case MSG.WATCH_CHECK_NOW:
@@ -4989,16 +6100,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case MSG.SAVE_HEARINGS_FILE: {
-        // A file of the hearings page, into the root folder of Chrome's download folder; an earlier
-        // file of the same name is kept (the new one is numbered).
-        const pageUrl = chrome.runtime.getURL(HEARINGS_URL);
-        if (!sender || sender.id !== chrome.runtime.id || sender.tab == null || String(sender.url || '').split('?')[0] !== pageUrl) {
-          return { ok: false, error: 'Bu istek yalnızca eklentinin duruşmalar sayfasından gelebilir.' };
-        }
-        if (!HEARINGS_FILE_NAME.test(String(message.name || ''))) return { ok: false, error: 'Geçersiz dosya adı.' };
-        const stored = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS).catch(() => ({}));
-        const rootFolder = formatRootFolderName(sanitizeSettings(stored && stored[STORAGE_KEYS.SETTINGS]).rootFolderName);
-        return saveGeneratedDownload(message.url, `${rootFolder}/${message.name}`, 'uniquify');
+        if (!isPage(sender, HEARINGS_URL)) return { ok: false, error: 'Bu istek yalnızca eklentinin duruşmalar sayfasından gelebilir.' };
+        return savePageFile(message, HEARINGS_FILE_NAME);
+      }
+
+      case MSG.SAVE_CASE_LIST_FILE: {
+        if (!isPage(sender, WATCH_PAGE)) return { ok: false, error: 'Bu istek yalnızca eklentinin dava takibi sayfasından gelebilir.' };
+        return savePageFile(message, globalThis.UyapDownloader.caseListFiles.FILE_NAME);
+      }
+
+      case MSG.HEARINGS_KEPT: {
+        if (!isPage(sender, HEARINGS_URL)) return { ok: false, error: 'Bu istek yalnızca eklentinin duruşmalar sayfasından gelebilir.' };
+        return keptHearings(message);
       }
 
       case MSG.NAMING_DECISION: {
@@ -5320,8 +6433,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (String(message.confirm || '').trim().toLocaleLowerCase('tr') !== 'sıfırla') return { ok: false, error: 'Onay için kutuya “sıfırla” yazılmalıdır.' };
         const blocker = (await runningWork()).blocker;
         if (blocker) return { ok: false, code: 'BUSY', error: blocker };
-        await stopRunningWork();
-        return resetAll({ keepLog: message.deleteLog === false });
+        // (What a restore still has to write would be left behind)
+        if (restoring) return { ok: false, code: 'BUSY', error: 'Yedek geri yükleniyor. Sıfırlama, geri yükleme bittikten sonra yapılabilir.' };
+        // No work is taken in or begun from now on (one that waited for the stopped one either)
+        resetUnderWay = true;
+        try {
+          await stopRunningWork();
+          await restoreRecovery;
+          return await resetWhole({ keepLog: message.deleteLog === false });
+        } finally {
+          resetUnderWay = false;
+        }
       }
 
       case MSG.DIAGNOSTICS: {

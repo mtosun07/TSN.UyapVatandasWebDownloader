@@ -12,14 +12,31 @@
   const { MSG } = ns;
   const $ = (id) => document.getElementById(id);
   const els = {};
-  for (const id of ['errorBox', 'statusBox', 'readBtn', 'readText', 'tableBox', 'allChk', 'rows', 'emptyText', 'unhideBtn',
-    'listBtn', 'listText', 'hideBox', 'hideSearch', 'hideAllChk', 'hideRows', 'hideShown', 'hideBtn']) els[id] = $(id);
+  for (const id of ['errorBox', 'statusBox', 'readBtn', 'readText', 'tableBox', 'tableToggle', 'allChk', 'rows', 'emptyText', 'unhideBtn',
+    'hiddenTable', 'hiddenFilters', 'hiddenSearch', 'hiddenUnit', 'hiddenType', 'hiddenShown',
+    'listBtn', 'listText', 'hideBox', 'hideTable', 'hideFilters', 'hideSearch', 'hideKind', 'hideCourt', 'hideType', 'hideStatus', 'hideAllChk', 'hideRows', 'hideShown', 'hideBtn']) els[id] = $(id);
   const show = (el, on) => { el.hidden = !on; };
   // fromPortal: the rows chosen on the portal's list (“Seçilenleri gizle…”), shown and ticked here
-  const state = { info: null, watch: null, picked: new Set(), toHide: new Set(), shownHide: [], busy: false, signature: '', fromPortal: [] };
+  const state = { info: null, watch: null, picked: new Set(), shown: [], toHide: new Set(), shownHide: [], busy: false, signature: '', fromPortal: [], listShown: false };
   const fmt = (n) => Number(n || 0).toLocaleString('tr-TR');
   const typeNames = (ns.portal && ns.portal.definitions && ns.portal.definitions.QUERY.TYPE_NAMES) || {};
   const typeName = (key) => typeNames[key] || `Yargı türü ${key}`;
+  const { dateKey, noKey, statusGroup, sorted, sortByHeadings, linkFilters, wordsIn } = ns.tableTools;
+  // The order the portal gave until a heading is pressed; kept only while the page is open
+  const hiddenSort = { key: '', dir: 1 };
+  const hideSort = { key: '', dir: 1 };
+  function sortValue(r, key) {
+    if (key === 'kind') return typeName(r.key);
+    if (key === 'no') return noKey(r.no);
+    if (key === 'opened') return dateKey(r.opened);
+    return String(r[key] || '');
+  }
+  /** How many are shown, and how many of the chosen are not: those are worked on too. */
+  function shownLine(all, shown, away) {
+    return `${shown === all ? `${fmt(all)} dava gösteriliyor.` : `${fmt(all)} davadan ${fmt(shown)} dava gösteriliyor.`}${away ? ` Seçilenlerden ${fmt(away)} dava süzgeç nedeniyle görünmüyor.` : ''}`;
+  }
+  // Written only when it changes: a screen reader tells each writing
+  const tell = (el, text) => { if (el.textContent !== text) el.textContent = text; };
   let noticeOfPage = null;
   const pageNotice = () => (noticeOfPage = noticeOfPage || ns.createWatchNotice());
   // The portal may list one case in two rows that differ only in the opening date: each row is its own.
@@ -28,14 +45,17 @@
   const labelOf = (r) => [r.no, r.unit, r.type, dateOf(r) ? `açılış ${dateOf(r)}` : ''].filter(Boolean).join(' - ');
 
   function showError(text) {
-    els.errorBox.textContent = text || '';
-    show(els.errorBox, Boolean(text));
+    ns.notify.result(els.errorBox, text, 'error', { away: true });
   }
 
   async function send(message, failText) {
     const resp = await chrome.runtime.sendMessage(message).catch(() => null);
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || failText);
     return resp;
+  }
+
+  function tellQueued(resp) {
+    if (resp.queued) ns.notify.show({ tone: 'info', key: 'sira', text: resp.queued.text });
   }
 
   async function run(button, fn) {
@@ -58,7 +78,7 @@
   // A check of the watch or a reading of the list of cases goes on in the UYAP tab
   const checking = () => Boolean(state.watch && state.watch.run);
 
-  // ---------- Hiding: the cases of the list of this browser session ----------
+  // ---------- Hiding: the cases of the list as last read ----------
 
   /** The rows of the list of cases that can be hidden: not Danıştay (Dosya Gizleme has no Danıştay). */
   function hideableRows() {
@@ -81,20 +101,23 @@
     // Rows chosen on the portal's own list may be here before Kâtip has read a list
     const taken = had && Number(w.caseList.at) > 0 ? `Son alınış: ${new Date(w.caseList.at).toLocaleString('tr-TR')}` : '';
     els.listBtn.textContent = all.length ? 'Listeyi yenile' : 'Dava listesini al';
-    els.listBtn.disabled = noTab || running() || checking();
+    // (Another work in the UYAP tab: what is asked for here waits in the line.)
+    els.listBtn.disabled = noTab || checking();
     els.listText.textContent = checking()
       ? 'UYAP sekmesinde dava listesi alınıyor ya da takip denetimi sürüyor; bitince liste burada görünür.'
       : noTab ? 'Açık bir UYAP sekmesi yok: Kâtip portalı açmaz; portala kendiniz giriş yapın.'
         : all.length ? taken || 'Portalda seçilen davalar gösteriliyor.'
-          : had ? 'Dava listesinin satırları bu tarayıcı oturumunda henüz alınmadı (Chrome kapanınca silinir).' : '';
+          : had ? 'Dava listesinin satırları bu bilgisayarda yok; liste yeniden alınmalıdır.' : '';
     show(els.hideBox, all.length > 0);
     for (const h of [...state.toHide]) if (!all.some((r) => r.h === h)) state.toHide.delete(h);
-    const words = String(els.hideSearch.value || '').toLocaleLowerCase('tr-TR').split(/\s+/).filter(Boolean);
-    const shown = all.filter((r) => {
-      if (!words.length) return true;
-      const hay = [typeName(r.key), r.court, r.no, r.type, r.status].join(' ').toLocaleLowerCase('tr-TR');
-      return words.every((x) => hay.includes(x));
-    });
+    const chosen = linkFilters([
+      { select: els.hideKind, of: (r) => r.key, label: typeName },
+      { select: els.hideCourt, of: (r) => r.court, under: [els.hideKind] },
+      { select: els.hideType, of: (r) => r.type, under: [els.hideKind, els.hideCourt] },
+      { select: els.hideStatus, of: (r) => statusGroup(r.status), under: [els.hideKind, els.hideCourt, els.hideType] }
+    ], all, { keep: true });
+    const found = wordsIn(els.hideSearch.value);
+    const shown = sorted(all.filter((r) => chosen(r) && found([typeName(r.key), r.court, r.no, r.type, r.status])), hideSort, sortValue, (r) => r.no);
     state.shownHide = shown;
     const cell = (text) => {
       const td = document.createElement('td');
@@ -118,7 +141,6 @@
       tr.append(pick, cell(typeName(r.key)), cell(r.court), cell(r.no), cell(r.type), cell(r.status));
       return tr;
     }));
-    els.hideShown.textContent = shown.length === all.length ? `${fmt(all.length)} dava gösteriliyor.` : `${fmt(all.length)} davadan ${fmt(shown.length)} dava gösteriliyor.`;
     updateHidePicked();
   }
 
@@ -126,9 +148,10 @@
     const all = hideableRows();
     const n = all.filter((r) => state.toHide.has(r.h)).length;
     const seen = state.shownHide.filter((r) => state.toHide.has(r.h)).length;
+    tell(els.hideShown, shownLine(all.length, state.shownHide.length, n - seen));
     els.hideAllChk.checked = state.shownHide.length > 0 && seen === state.shownHide.length;
     els.hideAllChk.indeterminate = seen > 0 && seen < state.shownHide.length;
-    els.hideBtn.disabled = n === 0 || running() || checking() || !(state.watch && state.watch.portalTabId);
+    els.hideBtn.disabled = n === 0 || !(state.watch && state.watch.portalTabId);
     els.hideBtn.textContent = n ? `Seçilenleri gizle (${fmt(n)})…` : 'Seçilenleri gizle…';
   }
 
@@ -151,28 +174,40 @@
       } else {
         text = [`${what} ${job.state === 'failed' ? `yarıda kaldı${job.error ? ` (${job.error})` : ''}` : 'bitti'}:`, ...job.results.map((r) => r.text)].join('\n');
       }
-      els.statusBox.textContent = text;
+      tell(els.statusBox, text);
       els.statusBox.dataset.tone = job.state === 'running' || (job.state === 'done' && job.results.every((r) => r.outcome === 'done')) ? 'info' : 'warn';
       show(els.statusBox, true);
     } else {
       show(els.statusBox, false);
     }
     const noTab = !info.portalTabId;
-    els.readBtn.disabled = running() || noTab;
+    els.readBtn.disabled = (running() && state.info.job.kind === 'read') || noTab;
     els.readText.textContent = noTab ? 'Açık bir UYAP sekmesi yok: Kâtip portalı açmaz; portala kendiniz giriş yapın.' : info.hidden ? `Son okuma: ${new Date(info.hidden.at).toLocaleString('tr-TR')}` : '';
 
     renderHideList();
     const rows = info.hidden ? info.hidden.rows : null;
-    show(els.tableBox, Boolean(rows));
+    // The list is closed until it is asked for: a glance at the page does not show what is hidden
+    show(els.tableToggle, Boolean(rows));
+    els.tableToggle.textContent = state.listShown ? 'Listeyi gizle' : `Listeyi göster (${fmt(rows ? rows.length : 0)})`;
+    els.tableToggle.setAttribute('aria-expanded', String(state.listShown));
+    show(els.tableBox, Boolean(rows) && state.listShown);
     if (!rows) return;
     for (const k of [...state.picked]) if (!rows.some((r) => keyOf(r) === k)) state.picked.delete(k);
+    const chosen = linkFilters([
+      { select: els.hiddenUnit, of: (r) => r.unit },
+      { select: els.hiddenType, of: (r) => r.type, under: [els.hiddenUnit] }
+    ], rows, { keep: true });
+    const found = wordsIn(els.hiddenSearch.value);
+    const shown = sorted(rows.filter((r) => chosen(r) && found([r.unit, r.no, r.type, dateOf(r)])), hiddenSort, sortValue, (r) => r.no);
+    state.shown = shown;
+    show(els.hiddenFilters, rows.length > 0);
     show(els.emptyText, rows.length === 0);
     const cell = (text) => {
       const td = document.createElement('td');
       td.textContent = text || '';
       return td;
     };
-    els.rows.replaceChildren(...rows.map((r) => {
+    els.rows.replaceChildren(...shown.map((r) => {
       const tr = document.createElement('tr');
       const pick = document.createElement('td');
       pick.className = 'pick';
@@ -195,9 +230,11 @@
   function updatePicked() {
     const rows = (state.info && state.info.hidden && state.info.hidden.rows) || [];
     const n = rows.filter((r) => state.picked.has(keyOf(r))).length;
-    els.allChk.checked = rows.length > 0 && n === rows.length;
-    els.allChk.indeterminate = n > 0 && n < rows.length;
-    els.unhideBtn.disabled = n === 0 || running() || !(state.info && state.info.portalTabId);
+    const seen = state.shown.filter((r) => state.picked.has(keyOf(r))).length;
+    tell(els.hiddenShown, shownLine(rows.length, state.shown.length, n - seen));
+    els.allChk.checked = state.shown.length > 0 && seen === state.shown.length;
+    els.allChk.indeterminate = seen > 0 && seen < state.shown.length;
+    els.unhideBtn.disabled = n === 0 || !(state.info && state.info.portalTabId);
     els.unhideBtn.textContent = n ? `Seçilenlerin gizliliğini kaldır (${n})…` : 'Seçilenlerin gizliliğini kaldır…';
   }
 
@@ -213,10 +250,17 @@
     }
   }
 
-  els.readBtn.addEventListener('click', () => run(els.readBtn, () => send({ type: MSG.HIDE_JOB_START, kind: 'read', items: [] }, 'Liste okunamadı.')));
+  els.tableToggle.addEventListener('click', () => {
+    state.listShown = !state.listShown;
+    render();
+  });
+  els.readBtn.addEventListener('click', () => run(els.readBtn, async () => {
+    tellQueued(await send({ type: MSG.HIDE_JOB_START, kind: 'read', items: [] }, 'Liste okunamadı.'));
+    // Asked for on this page: shown when it is in
+    state.listShown = true;
+  }));
   els.allChk.addEventListener('change', () => {
-    const rows = (state.info && state.info.hidden && state.info.hidden.rows) || [];
-    for (const r of rows) {
+    for (const r of state.shown) {
       if (els.allChk.checked) state.picked.add(keyOf(r));
       else state.picked.delete(keyOf(r));
     }
@@ -232,9 +276,15 @@
 
   els.listBtn.addEventListener('click', () => run(els.listBtn, async () => {
     if (!(await ns.pageRefreshUi.beforeLongRun(pageNotice()).catch(() => false))) return;
-    await send({ type: MSG.WATCH_CHECK_NOW, list: 'only' }, 'Dava listesi alınamadı.');
+    tellQueued(await send({ type: MSG.WATCH_CHECK_NOW, list: 'only' }, 'Dava listesi alınamadı.'));
   }));
-  els.hideSearch.addEventListener('input', () => renderHideList());
+  for (const [form, draw] of [[els.hiddenFilters, render], [els.hideFilters, renderHideList]]) {
+    form.addEventListener('input', () => draw());
+    // Enter in the search box must not send the form: the page would load again and lose the choice
+    form.addEventListener('submit', (event) => event.preventDefault());
+  }
+  sortByHeadings(els.hiddenTable, hiddenSort, render);
+  sortByHeadings(els.hideTable, hideSort, renderHideList);
   els.hideAllChk.addEventListener('change', () => {
     for (const r of state.shownHide) {
       if (els.hideAllChk.checked) state.toHide.add(r.h);
@@ -262,6 +312,8 @@
     ns.shell.takePortalDraft('hidden', (d) => {
       state.fromPortal = (d.rows || []).map((r) => ({ ...r }));
       for (const r of state.fromPortal) state.toHide.add(r.h);
+      // They are seen whatever was filtered before
+      for (const el of [els.hideSearch, els.hideKind, els.hideCourt, els.hideType, els.hideStatus]) el.value = '';
       renderHideList();
       els.hideBox.scrollIntoView({ block: 'start' });
     });

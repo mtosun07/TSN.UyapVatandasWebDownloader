@@ -71,8 +71,12 @@
       <p id="updateText" class="update-text" role="status"></p>
       <div id="newerBox" class="newer" hidden>
         <p><strong id="newerTitle"></strong></p>
+        <p id="newerId" class="notice" data-tone="warn" hidden></p>
+        <p id="newerWork" class="notice" data-tone="warn" role="status" hidden></p>
+        <ol id="newerSteps" class="newer-steps" hidden></ol>
         <div class="button-row">
-          <a id="newerPage" class="btn btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Sürüm sayfasını aç</a>
+          <button id="newerBackup" class="btn btn-primary btn-sm" type="button">Önce yedek al</button>
+          <a id="newerPage" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Sürüm sayfasını aç</a>
           <a id="newerLicence" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Yeni sürümün lisansı</a>
           <a id="newerAgreement" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Yeni sürümün kullanıcı sözleşmesi</a>
         </div>
@@ -107,6 +111,11 @@
   <script src="../shared/update-check.js"></script>
   <script src="../ui/update-ui.js"></script>
   <script src="../ui/shell.js"></script>
+  <script src="../shared/folder-store.js"></script>
+  <script src="../ui/hide-confirm.js"></script>
+  <script src="../shared/work-order.js"></script>
+  <script src="../ui/notify.js"></script>
+  <script src="../ui/work-ui.js"></script>
   <script src="about.js"></script>
 </body>
 </html>

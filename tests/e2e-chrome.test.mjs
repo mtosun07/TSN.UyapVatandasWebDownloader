@@ -478,7 +478,7 @@ async function runE2E() {
       `chrome.storage.local.get('katip_sozlesme_onayi').then((s) => s.katip_sozlesme_onayi || null)`
     ), 5000, 150, 'consent stored');
     const agreementVersion = await cdp.evalInSession(swSession, `UyapDownloader.AGREEMENT_VERSION`);
-    assert.equal(agreementVersion, '2.1');
+    assert.equal(agreementVersion, '2.2');
     assert.equal(consentRecord.version, agreementVersion);
     assert.ok(consentRecord.acceptedAt > 0);
     const portalChoice = await cdp.evalInSession(swSession, `chrome.storage.local.get('katip_portal_eklemeleri_v1').then((s) => s.katip_portal_eklemeleri_v1 || null)`);
@@ -811,7 +811,12 @@ async function runE2E() {
         `chrome.tabs.sendMessage(${uyapTabId}, { type: 'GET_STATE' }).then(r => r?.state)`
       );
       return st && st.runStatus === 'COMPLETED' ? st : null;
-    }, 25000, 250, 'retry completion');
+    }, 25000, 250, 'retry completion').catch(async (err) => {
+      const st = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${uyapTabId}, { type: 'GET_STATE' }).then((r) => r?.state)`).catch(() => null);
+      const line = await cdp.evalInSession(swSession, `chrome.storage.session.get('katip_is_sirasi').then((s) => s.katip_is_sirasi)`).catch(() => null);
+      const banner = await cdp.evalInSession(popupSession, `document.getElementById('errorBanner')?.textContent || ''`).catch(() => '');
+      throw new Error(`${err.message}\n${JSON.stringify({ status: st && st.runStatus, now: st && st.currentActionText, progress: st && st.progress, failed: st && st.failedCount, banner, line, logs: st && st.recentLogs.slice(0, 10).map((l) => l.text) }, null, 1)}`);
+    });
 
     assert.equal(retryResult.progress.completed, 9);
     assert.equal(retryResult.failedCount, 0);
@@ -1185,7 +1190,7 @@ async function runE2E() {
 
     assert.equal(badDomUi.startHidden, true, 'Start button must be hidden on unexpected DOM');
     // The log names the screen and the part that was not found, without the case.
-    const mismatchLines = () => cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => l.text.startsWith('UYAP sayfası beklenen yapıda değil')))`);
+    const mismatchLines = () => cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => l.text.startsWith('UYAP sayfası beklenen yapıda değil')))`);
     const mismatch = await waitForCondition(async () => {
       const l = await mismatchLines();
       return l.length > 0 ? l : null;
@@ -1219,7 +1224,8 @@ async function runE2E() {
     // =========================================================================
     console.log('8. Testing Scenario 6: Session timeout (Hata.html) detection, auto-pause and confirmed resume...');
     await cdp.send('Target.createTarget', {
-      url: `${baseUrl}?singlePage=1&sessionExpireAfter=2`
+      // (The page UYAP gives once the session is over that only its title tells; Scenario 24 has the one with a cell)
+      url: `${baseUrl}?singlePage=1&sessionExpireAfter=2&sessionError=timeout`
     });
     await sleep(700);
     const seTabId = await cdp.evalInSession(
@@ -1249,6 +1255,8 @@ async function runE2E() {
     assert.equal(sePaused.progress.completed, 2, 'Exactly the 2 pre-timeout documents must be completed');
     assert.equal(sePaused.progress.failed, 0, 'Timeout must not be counted as failed documents');
     assert.ok(sePaused.sessionCheckpoint && sePaused.sessionCheckpoint.reason === 'SESSION_EXPIRED');
+    const seSession = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${seTabId}, { type: 'PORTAL_SESSION' }).then((r) => r.state)`);
+    assert.equal(seSession.loggedIn, false, 'the page still has its menu, but its session is over');
 
     const resumeLabel = await waitForCondition(async () => cdp.evalInSession(
       sePopupSession,
@@ -2342,13 +2350,15 @@ async function runE2E() {
     assert.equal(kcPaused.runStatus, 'PAUSED', JSON.stringify({ st: kcPaused.runStatus, logs: kcPaused.recentLogs.slice(0, 8) }));
     assert.equal(kcPaused.pauseReason, 'REFRESH_FAILED');
     assert.ok(kcPaused.warningBanner.includes('sorgu sonucunda bulunamadı') && kcPaused.warningBanner.includes('“Devam et”'), kcPaused.warningBanner);
-    await kaC.inPage(`window.__mockShowCase(); true`);
+    // (No second reload: the mock would hide the case again after it. On a slow computer its time could come here.)
+    await kaC.inPage(`document.documentElement.setAttribute('data-katip-test-yenileme-ms', '600000'); window.__mockShowCase(); true`);
     await sleep(600);
     await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${kaC.tabId}, { type: 'RESUME_BATCH' })`);
     const kcDone = await waitForCondition(async () => {
       const st = await getTabState(kaC.tabId);
       return st && (st.runStatus === 'COMPLETED' || st.runStatus === 'ERROR' || st.runStatus === 'COMPLETED_WITH_ERRORS') ? st : null;
-    }, 90000, 300, 'resumed after opening the case by hand');
+    }, 90000, 300, 'resumed after opening the case by hand')
+      .catch(async (err) => { const st = await getTabState(kaC.tabId); throw new Error(`${err.message} ${JSON.stringify(st && { status: st.runStatus, why: st.pauseReason, progress: st.progress, action: st.currentActionText, logs: st.recentLogs.slice(0, 25).map((l) => `${new Date(l.ts).toISOString().slice(14, 19)} ${l.text}`) }, null, 1)}`); });
     assert.equal(kcDone.runStatus, 'COMPLETED', JSON.stringify({ err: kcDone.lastError, logs: kcDone.recentLogs.slice(0, 10) }));
     assert.equal(kcDone.progress.completed + kcDone.progress.skipped, 9, JSON.stringify(kcDone.progress));
     assert.deepEqual(await sessionRecords(), []);
@@ -2526,9 +2536,9 @@ async function runE2E() {
     const badgeC = await waitForCondition(async () => (await badgeOf(selA.tabId)) || null, 15000, 250, 'badge after the list changed');
     assert.equal(badgeC, '+2');
     // The known record holds identities only (no titles, no evrak ids).
-    const knownText = JSON.stringify(await cdp.evalInSession(swSession, `readKept('katip_bilinen_evraklar_v1')`));
+    const knownText = JSON.stringify(await cdp.evalInSession(swSession, `knownDocs.raw().then((e) => knownDocs.openAll(e))`));
     assert.ok(knownText.length > 100, 'the record is read');
-    assert.equal(await cdp.evalInSession(swSession, `chrome.storage.local.get(['katip_bilinen_evraklar_v1', 'uyap_dl_completed_hashes_v1']).then((s) => Object.values(s).every((v) => v.enc === 1 && !/[0-9a-f]{64}/.test(JSON.stringify(v))))`), true, 'sealed on disk');
+    assert.equal(await cdp.evalInSession(swSession, `Promise.all([chrome.storage.local.get(null), knownDocs.raw()]).then(([s, e]) => !s.katip_bilinen_evraklar_v1 && e.length > 1 && [s.uyap_dl_completed_hashes_v1, ...e.map((x) => x.value)].every((v) => v.enc === 1) && !/[0-9a-f]{64}/.test(JSON.stringify([s.uyap_dl_completed_hashes_v1, e])))`), true, 'sealed on disk, a record per case');
     assert.ok(!knownText.includes('MOCK_') && !knownText.includes('2024/999') && !knownText.includes('Müzekkere'), 'Only identities are kept');
 
     // d) A selective run over a page reload keeps its selection.
@@ -2924,11 +2934,12 @@ async function runE2E() {
       await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${tab.tabId}, { type: 'START_BATCH', settings: { skipCompleted: true } })`);
       return waitRun(tab.tabId, label);
     };
-    const readyCase = async (tab) => {
+    const readyCase = async (tab, { clear = true } = {}) => {
       await waitForCondition(async () => {
         const st = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${tab.tabId}, { type: 'SCAN_CURRENT_PAGE' }).then(r => r?.state).catch(() => null)`);
         return st && st.scanSummary && st.scanSummary.uniqueCount === 9 ? st : null;
       }, 30000, 300, 'same-name case ready');
+      if (!clear) return;
       await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${tab.tabId}, { type: 'CLEAR_CASE_HISTORY' })`);
       await sleep(300);
     };
@@ -2963,10 +2974,12 @@ async function runE2E() {
     })()`);
     const { targetId: sdSyncId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/sync/sync.html?tabId=${sd.tabId}` });
     const { sessionId: sdSync } = await cdp.send('Target.attachToTarget', { targetId: sdSyncId, flatten: true });
-    await sleep(600);
+    // (A press before the page has read the tab begins nothing.)
+    await waitForCondition(async () => /Asliye/.test(await cdp.evalInSession(sdSync, `(document.getElementById('caseTitle') || {}).textContent || ''`)), 30000, 200, 'the sync page has read the tab');
     await bringToFront(cdp, 'sel=same');
     await cdp.evalInSession(sdSync, `document.getElementById('scanBtn').click()`);
-    await waitForCondition(async () => cdp.evalInSession(sdSync, `document.getElementById('pickBtn').disabled === false`), 30000, 200, 'same-name manifest ready');
+    await waitForCondition(async () => cdp.evalInSession(sdSync, `document.getElementById('pickBtn').disabled === false`), 30000, 200, 'same-name manifest ready')
+      .catch(async (err) => { throw new Error(`${err.message}\n${JSON.stringify({ page: await cdp.evalInSession(sdSync, `document.querySelector('main').innerText.slice(0, 900)`), order: await cdp.evalInSession(swSession, `chrome.storage.session.get('katip_is_sirasi').then((s) => s.katip_is_sirasi)`), logs: ((await getTabState(sd.tabId).catch(() => null)) || { recentLogs: [] }).recentLogs.slice(0, 15).map((l) => l.text) }, null, 1)}`); });
     await cdp.evalInSession(sdSync, `(async () => {
       let c = await (await navigator.storage.getDirectory()).getDirectoryHandle('AyniEvrak');
       for (const seg of ${JSON.stringify(keps[0].split('/').slice(0, 1))}) c = await c.getDirectoryHandle(seg);
@@ -3010,6 +3023,27 @@ async function runE2E() {
     assert.equal(wkeps.length, 2, `No copy of another row's document: ${wkeps.join(', ')}`);
     const wIdle = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${wd.tabId}, { type: 'SCAN_CURRENT_PAGE' }).then(r => r?.state)`);
     assert.equal(wIdle.scanSummary.alreadyCompletedCount, 8, 'The failed entry is still to be downloaded');
+
+    // c2) Everything asked for again (“Daha önce indirilen evrakları atla” off) by the click menu: a document
+    //     whose row no other one resembles is saved already; of the rows that share a name and date nothing is sure.
+    await useFolder('MenuTekrar');
+    const mt = await openSelCase('menut', '&sameDoc=1');
+    await readyCase(mt);
+    const mt1 = await runCase(mt, 'menut', 'click menu, first run');
+    assert.deepEqual([mt1.progress.completed, mt1.progress.failed], [9, 0], JSON.stringify(mt1.progress));
+    const mtFiles = (await cdp.evalInSession(sdPg, opfsList('MenuTekrar'))).map((f) => f.path).filter((p) => !isRunLog(p) && !/dizin\.|butunluk|log\.txt/.test(p)).sort();
+    const mtSettings = await cdp.evalInSession(swSession, `chrome.storage.local.get('uyap_dl_settings_v1').then((s) => s.uyap_dl_settings_v1)`);
+    // (The history stays: without one the files found in the folder are skipped whatever the setting)
+    const mt2tab = await openSelCase('menuu', '&sameDoc=1');
+    await readyCase(mt2tab, { clear: false });
+    await bringToFront(cdp, 'sel=menuu');
+    await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${mt2tab.tabId}, { type: 'START_BATCH', settings: { skipCompleted: false } })`);
+    const mt2 = await waitRun(mt2tab.tabId, 'click menu, everything again');
+    assert.ok(await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.some((l) => l.tab === ${mt2tab.tabId} && l.text.includes('“Kaydet” menüsüyle indiriliyor')))`), `the click menu: ${JSON.stringify([mt2.runStatus, mt2.progress, await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => l.tab === ${mt2tab.tabId}).map((l) => l.text))`)])}`);
+    assert.deepEqual([mt2.progress.completed, mt2.progress.skipped, mt2.progress.failed], [0, 6, 3], JSON.stringify([mt2.progress, mt2.recentLogs.slice(0, 20)]));
+    const mtAfter = (await cdp.evalInSession(sdPg, opfsList('MenuTekrar'))).map((f) => f.path).filter((p) => !isRunLog(p) && !/dizin\.|butunluk|log\.txt/.test(p)).sort();
+    assert.deepEqual(mtAfter, mtFiles, 'no copy is written');
+    await cdp.evalInSession(swSession, `chrome.storage.local.set({ uyap_dl_settings_v1: ${JSON.stringify(mtSettings)} }).then(() => true)`);
 
     // d) Same-name entries whose files cannot be told apart by name, one of them missing: every entry
     //    of the group is asked again by double click; the files already there are not written twice
@@ -3072,6 +3106,10 @@ async function runE2E() {
     const amPaused = await waitForCondition(async () => { const s = await amState(); return s && s.runStatus === 'PAUSED' ? s : null; }, 90000, 300, 'paused at Chrome’s question');
     assert.deepEqual({ c: amPaused.progress.completed, f: amPaused.progress.failed }, { c: 1, f: 0 }, JSON.stringify(amPaused.recentLogs.slice(0, 8)));
     assert.match(amPaused.warningBanner, /izin soruyor olabilir.*“İzin ver”.*“Devam et”/);
+    // The line of the works and what is told on the pages of Kâtip say so too
+    const amWork = await waitForCondition(() => cdp.evalInSession(swSession, `chrome.storage.session.get('katip_is_sirasi').then(({ katip_is_sirasi: s }) => { const j = s && s.jobs.find((x) => x.tabId === ${am.tabId} && x.state === 'paused'); return j ? { label: UyapDownloader.workOrder.stateOf(j, Date.now()).label, note: s.notes.find((n) => n.jobId === j.id)?.text || '' } : null; })`), 10000, 100, 'the paused work in the line');
+    assert.equal(amWork.label, 'Chrome’un sorusu bekleniyor');
+    assert.match(amWork.note, /^Dava indirme duraklatıldı: Chrome, UYAP sekmesinde birden çok dosya indirmek için izin soruyor olabilir\./);
     await am.inPage('window.__allowMulti()');
     await sleep(1500);
     await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${am.tabId}, { type: 'RESUME_BATCH' })`);
@@ -3309,7 +3347,7 @@ async function runE2E() {
       // The UDF holds two values for one field: the first is in the PDF; the log names the field, the
       // summary counts the documents, the index holds the other value.
       assert.equal(r1.finishSummary.outputs.variants, 2, JSON.stringify(r1.finishSummary.outputs));
-      const r1Log = await cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => l.tab === ${udfTab.tabId}).map((l) => l.text))`);
+      const r1Log = await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => l.tab === ${udfTab.tabId}).map((l) => l.text))`);
       assert.equal(r1Log.filter((t) => t.includes('“tarih” alanı için birbirinden farklı değerler var; PDF’e ilk değer yazıldı')).length, 2, r1Log.slice(-30).join('\n'));
       assert.ok(!r1Log.some((t) => t.includes('03/04/2026')), 'The values themselves are not logged');
       const csv1 = await cdp.evalInSession(up, `(async () => {
@@ -3746,7 +3784,7 @@ async function runE2E() {
       // Its originals wait for it; closing it writes them into the folder.
       assert.ok(await heldCount() > 0, 'Originals wait for the case merge');
       {
-        const log = await cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => l.tab === ${tab.tabId}).map((l) => l.text))`);
+        const log = await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => l.tab === ${tab.tabId}).map((l) => l.text))`);
         assert.ok(log.some((t) => t.includes('birleşik PDF’i oluşturulana kadar eklentide bekler')), log.slice(-30).join('\n'));
         assert.ok(log.some((t) => /^İndirildi: .*\(birleşik PDF için bekliyor\)$/.test(t)), log.slice(-30).join('\n'));
       }
@@ -3799,7 +3837,9 @@ async function runE2E() {
       const pdfBefore = await pdfNow();
       const goneNo = N('MOCK_DOC_P1_1');
       assert.ok(pdfBefore.titles.some((t) => t.includes(goneNo)), pdfBefore.titles.join(' | '));
-      await tab.inPage("window.__mockRevise(['MOCK_DOC_P1_1', 'MOCK_REC_ONLY']), location.reload(), true");
+      // (The page before the reload may still answer for a moment: the new one is waited for.)
+      await tab.inPage("window.__mockRevise(['MOCK_DOC_P1_1', 'MOCK_REC_ONLY']), window.__beforeReload = true, location.reload(), true");
+      await waitForCondition(() => tab.inPage("typeof window.__beforeReload === 'undefined' && document.readyState === 'complete'").catch(() => false), 15000, 100, 'the page loaded again');
       await waitForCondition(async () => {
         const st = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${tab.tabId}, { type: 'SCAN_CURRENT_PAGE' }).then(r => r?.state).catch(() => null)`);
         return st && st.portalStatus === 'READY' && st.scanSummary && st.scanSummary.uniqueCount > 0 ? st : null;
@@ -4202,7 +4242,7 @@ async function runE2E() {
       assert.ok(done.cases.find((c) => c.status === 'failed').error.includes('bulunamadı'), kqText);
       // A case whose Evrak tab the portal hides: told under its name, not as a changed portal, and
       // the hidden tab was never pressed.
-      const lockedLog = await cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => l.c.startsWith('2023/109 - ') || (l.tab === ${kqTab} && /beklenen yapıda değil|Dava kuyruğu bitti/.test(l.text))).map((l) => l.text))`);
+      const lockedLog = await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => l.c.startsWith('2023/109 - ') || (l.tab === ${kqTab} && /beklenen yapıda değil|Dava kuyruğu bitti/.test(l.text))).map((l) => l.text))`);
       assert.ok(lockedLog.some((t) => t.startsWith('UYAP bu davada Evrak sekmesini göstermiyor')), lockedLog.join('\n'));
       assert.ok(!lockedLog.some((t) => t.includes('beklenen yapıda değil')), lockedLog.join('\n'));
       assert.ok(lockedLog.some((t) => t.includes('1 tanesinin evraklarını UYAP göstermiyor')), lockedLog.join('\n'));
@@ -4217,10 +4257,16 @@ async function runE2E() {
       await ui(`document.getElementById('retryBtn').click(); true`);
       await queueWhen((q) => q.state === 'running' && q.cases.some((c) => c.status === 'running'), 'retry under way');
       await waitForCondition(() => ui(`!document.getElementById('stopBtn').hidden`), 10000, 100, '“Kuyruğu durdur”');
+      // The work is told in the menu; stopping is asked about first, with “Vazgeç” in focus
+      await waitForCondition(() => ui(`(() => { const s = document.getElementById('katipWorkStrip'); return !s.hidden && s.textContent.includes('Birden çok dava'); })()`), 5000, 100, 'the queue in the strip of the menu');
       await ui(`document.getElementById('stopBtn').click(); true`);
+      const stopAsk = await waitForCondition(() => ui(`(() => { const d = document.querySelector('dialog.work-dialog[open]'); return d ? { title: d.querySelector('h2').textContent, focus: document.activeElement.textContent } : null; })()`), 5000, 50, 'the question before stopping');
+      assert.deepEqual(stopAsk, { title: 'Kuyruk durdurulsun mu?', focus: 'Vazgeç' });
+      assert.notEqual((await queueOf()).state, 'stopped', 'nothing is stopped before the answer');
+      await ui(`document.querySelector('dialog.work-dialog [data-answer="yes"]').click(); true`);
       const stopped = await queueWhen((q) => q.state === 'stopped', 'queue stopped');
       assert.equal(stopped.cases.filter((c) => c.status === 'waiting').length, 1);
-      await waitForCondition(() => cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.some((l) => l.text === 'Dava kuyruğu durduruldu; 1 dava bekliyor.'))`), 10000, 100, 'the stop in the log');
+      await waitForCondition(() => cdp.evalInSession(swSession, `readLog().then((r) => r.lines.some((l) => l.text === 'Dava kuyruğu durduruldu; 1 dava bekliyor.'))`), 10000, 100, 'the stop in the log');
       await waitForCondition(() => ui(`!document.getElementById('resumeBtn').hidden && document.getElementById('resumeBtn').textContent.startsWith('Kalan 1')`), 10000, 100, 'remaining case can be gone on with');
       await ui(`document.getElementById('resumeBtn').click(); true`);
       const again = await queueWhen((q) => q.state === 'done', 'queue finished again', 90000);
@@ -4286,7 +4332,7 @@ async function runE2E() {
       const kqMerged = (await kqFiles()).filter((p) => /birle[sş]ik/i.test(p) && p.endsWith('.pdf'));
       assert.equal(kqMerged.length, 2, (await kqFiles()).join('\n'));
       await waitForCondition(async () => !(await cdp.send('Target.getTargets')).targetInfos.some((t) => t.url.includes('/merge/merge.html') && t.url.includes('kuyruk=')), 10000, 200, 'merge pages closed');
-      const toldSettings = await cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => /^2023\\/10[67] - /.test(l.c) && l.text.includes('yarlar')).map((l) => l.text))`);
+      const toldSettings = await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => /^2023\\/10[67] - /.test(l.c) && l.text.includes('yarlar')).map((l) => l.text))`);
       assert.deepEqual([toldSettings.filter((t) => t.startsWith('Bu indirmede uygulanan ayarlar (kuyruğun başladığı ayarlar): ')).length, toldSettings.filter((t) => t.startsWith('Dava dosyasının birleşik PDF’i oluşturuluyor. Uygulanan ayarlar: ')).length], [2, 2], toldSettings.join('\n'));
       assert.ok(toldSettings.every((t) => t.includes('arşiv içeriği: yalnızca PDF’e eklenemeyenler çıkarılır')), toldSettings.join('\n'));
       await putSetting({ extractArchives: 'unmerged' });
@@ -4334,11 +4380,16 @@ async function runE2E() {
         for (const esas of ['2023/101', '2023/103', '2021/6', '2023/106', '2023/107']) assert.ok(cases.some((c) => c.startsWith(`${esas} - `)), `${esas} in ${cases.join(', ')}`);
         const one = cases.find((c) => c.startsWith('2023/106'));
         await cdp.evalInSession(logPg, `(() => { const s = document.getElementById('caseSelect'); s.value = ${JSON.stringify(one)}; s.dispatchEvent(new Event('change')); return true; })()`);
+        await waitForCondition(() => cdp.evalInSession(logPg, `(() => { const r = Array.from(document.querySelectorAll('#logList tr')); return r.length > 0 && r.every((x) => x.cells[1].textContent === ${JSON.stringify(one)}); })()`), 10000, 100, 'the lines of the chosen case');
         const linesOf = await cdp.evalInSession(logPg, `Array.from(document.querySelectorAll('#logList tr')).map((l) => l.textContent)`);
         const row = await cdp.evalInSession(logPg, `({ head: Array.from(document.querySelectorAll('.log th')).map((x) => x.textContent), cells: Array.from(document.querySelector('#logList tr').cells).map((x) => x.textContent) })`);
         assert.deepEqual(row.head, ['Tarih ve saat', 'Dava', 'Açıklama']);
         assert.ok(row.cells.length === 3 && /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/.test(row.cells[0]) && row.cells[1] === one, JSON.stringify(row));
         assert.ok(linesOf.length > 2 && linesOf.some((t) => t.includes('Toplu indirme başlatıldı: 2023/106')) && !linesOf.some((t) => t.includes('2023/107')), linesOf.join('\n'));
+        // Nothing of it can be read on the disk; a line added comes to the open page
+        assert.equal(await cdp.evalInSession(swSession, `folderStore.personalEntries('isl:').then((e) => e.length > 0 && e.every((x) => x.value.e.enc === 1) && !/Asliye|başlatıldı|2023/.test(JSON.stringify(e)))`), true, 'the log is sealed on the disk');
+        await cdp.evalInSession(swSession, `appendLog([{ ts: Date.now(), level: 'info', text: 'sonradan gelen satır', c: ${JSON.stringify(one)} }]).then(() => true)`);
+        await waitForCondition(() => cdp.evalInSession(logPg, `document.querySelector('#logList tr:last-child').textContent.includes('sonradan gelen satır')`), 10000, 100, 'the new line on the page');
         await cdp.send('Target.closeTarget', { targetId: logId });
       }
 
@@ -4353,7 +4404,7 @@ async function runE2E() {
         await cardWhen((x) => x.card && x.summary, 'summary of the last case');
         await inPortal(`document.getElementById('mainModalCloseBtn').click(); true`);
         // Resetting the history asks first, and is there for an open case only.
-        const histories = () => cdp.evalInSession(swSession, `chrome.storage.local.get([UyapDownloader.STORAGE_KEYS.KNOWN_DOCS, UyapDownloader.STORAGE_KEYS.COMPLETED_INDEX]).then((s) => JSON.stringify(s))`);
+        const histories = () => cdp.evalInSession(swSession, `Promise.all([knownDocs.raw(), chrome.storage.local.get(UyapDownloader.STORAGE_KEYS.COMPLETED_INDEX)]).then((s) => JSON.stringify(s))`);
         const history = await histories();
         const gone = await cardWhen((x) => !x.card && !x.summary, 'no card once the case window is closed');
         assert.equal(await cdp.evalInSession(card, `document.getElementById('historyBlock').hidden`), true);
@@ -4414,7 +4465,7 @@ async function runE2E() {
         await bringToFront(cdp, 'kq=1');
         await queueWhen((q) => q.state === 'paused' && q.pauseReason === 'SESSION_EXPIRED', 'session ended during the case');
         assert.equal(await held(), 1);
-        const told = await cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.slice(-12).map((l) => l.text))`);
+        const told = await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.slice(-12).map((l) => l.text))`);
         assert.ok(told.some((t) => t.startsWith('Portalın o andaki durumu (oturum sona erdi): adres: /main/vatandas/index.jsp')), told.join('\n'));
         await cdp.send('Page.navigate', { url: again2('') }, kqPage);
         await sleep(1500);
@@ -4484,7 +4535,7 @@ async function runE2E() {
       assert.ok(asks.namingDecision && asks.namingDecision.overflowCount > 0);
       const { targetId: kqPop2Id } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/popup/popup.html?tabId=${kqTab2}` });
       const { sessionId: kqPop2 } = await cdp.send('Target.attachToTarget', { targetId: kqPop2Id, flatten: true });
-      await waitForCondition(async () => cdp.evalInSession(kqPop2, `document.getElementById('namingCard')?.hidden === false && document.getElementById('queueStrip').hidden === false && document.getElementById('stopBtn').textContent === 'Kuyruğu durdur'`), 10000, 150, 'the choice and the queue in the popup');
+      await waitForCondition(async () => cdp.evalInSession(kqPop2, `document.getElementById('namingCard')?.hidden === false && (document.querySelector('#workStrips [data-kind="queue"]')?.textContent || '').includes('Birden çok dava') && document.getElementById('stopBtn').textContent === 'Kuyruğu durdur'`), 10000, 150, 'the choice and the queue in the popup');
       await cdp.evalInSession(kqPop2, `(() => {
         document.querySelector('input[name="namingMode"][value="caseFolder"]').click();
         document.getElementById('namingCaseFolderInput').value = '2024-999 Deniz İhtisas';
@@ -4533,7 +4584,7 @@ async function runE2E() {
     await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${uyapTabId}, { type: 'UPDATE_SETTINGS', settings: { skipCompleted: true } })`);
     await sleep(1500);
 
-    // Log page: the whole log since the browser was opened (more than the popup's last lines), oldest first.
+    // Log page: the whole log (more than the popup's last lines), oldest first.
     {
       const st = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${uyapTabId}, { type: 'GET_STATE' }).then(r => r?.state)`);
       assert.ok(st.logCount >= st.recentLogs.length && st.logCount > 0, `logCount ${st.logCount}`);
@@ -4604,13 +4655,14 @@ async function runE2E() {
       assert.deepEqual(await inPortal(`window.__mockHearingQueries || []`), []);
       await ui(`document.getElementById('rangeBtn').click(); document.getElementById('confirmBtn').click(); true`);
       const runShown = () => ui(`({ status: document.getElementById('runStatus').textContent, now: document.getElementById('runNow').textContent })`);
-      // While the queries run, a download cannot be started in that tab. (The menu link loads the
+      // While the queries run, a download asked for in that tab waits for them. (The menu link loads the
       // portal page anew, as on the portal; the run goes on from this page.)
       await waitForCondition(async () => / sorgulanıyor/.test((await runShown()).now), 20000, 100, 'queries under way')
         .catch(async (err) => { throw new Error(`${err.message}: ${JSON.stringify(await runShown())}`); });
       assert.equal(await inPortal(`new URLSearchParams(location.search).get('menuId')`), '12577', 'the portal page was loaded anew');
-      const refused = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${drTab}, { type: 'START_BATCH' })`);
-      assert.ok(refused && refused.ok === false && /duruşmalar sorgulanıyor/i.test(refused.error), JSON.stringify(refused));
+      const waits = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${drTab}, { type: 'START_BATCH' })`);
+      assert.equal(waits && waits.ok && waits.queued && waits.queued.text, 'Dava indirme sıraya alındı: Duruşma sorgusu bitince başlayacak.', JSON.stringify(waits));
+      assert.equal((await ui(`chrome.runtime.sendMessage({ type: 'WORK_CANCEL', id: ${JSON.stringify(waits.queued.id)} })`)).ok, true, 'taken out of the line');
       await waitForCondition(async () => (await runShown()).status === 'Tamamlandı', 120000, 300, 'queries done')
         .catch(async (err) => { throw new Error(`${err.message}: ${JSON.stringify(await runShown())}`); });
       const asked = await inPortal(`window.__mockHearingQueries`);
@@ -4634,6 +4686,10 @@ async function runE2E() {
       await ui(`(() => { document.getElementById('fUpcoming').click(); Array.from(document.querySelectorAll('#fResults input')).forEach((b) => { if (!b.checked) b.click(); }); return true; })()`);
       rows = await shown();
       assert.equal(rows.length, 4, rows.join('\n'));
+      // In a narrow page too no word of the table is cut in two
+      assert.deepEqual(JSON.parse(await ui(`(() => { const main = document.querySelector('.main'); main.style.maxWidth = '700px'; const cut = [];
+        for (const td of document.querySelectorAll('#hearingRows td')) for (const n of td.childNodes) if (n.nodeType === 3) for (const m of n.data.matchAll(/[^\\s-]+/g)) { const r = document.createRange(); r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length); if (new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > 1) cut.push(m[0]); }
+        main.style.maxWidth = ''; return JSON.stringify(cut); })()`)), []);
       // One taken out by hand
       await ui(`(() => { Array.from(document.querySelectorAll('#hearingRows tr')).find((tr) => tr.textContent.includes('2023/102')).querySelector('input').click(); return true; })()`);
       assert.equal(await ui(`document.getElementById('selectedText').textContent`), '3 duruşma kaydedilecek');
@@ -4662,14 +4718,43 @@ async function runE2E() {
       await ui(`document.getElementById('aheadBtn').click(); document.getElementById('confirmBtn').click(); true`);
       await waitForCondition(async () => / sorgulanıyor/.test((await runShown()).now), 20000, 100, 'second run under way');
       await ui(`document.getElementById('stopBtn').click(); true`);
+      await waitForCondition(() => ui(`document.querySelector('dialog.work-dialog[open] h2')?.textContent === 'Duruşma sorgusu durdurulsun mu?'`), 5000, 50, 'the question before stopping');
+      await ui(`document.querySelector('dialog.work-dialog [data-answer="yes"]').click(); true`);
       await waitForCondition(async () => (await runShown()).status === 'Durduruldu', 5000, 100, 'run stopped')
-        .catch(async (err) => { throw new Error(`${err.message}: ${JSON.stringify(await runShown())}`); });
+        .catch(async (err) => { const then = await runShown(); await sleep(15000); throw new Error(`${err.message}: ${JSON.stringify([then, await runShown()])}`); });
       assert.equal(await ui(`document.getElementById('stopBtn').hidden`), true);
       await sleep(500);
       const afterStop = await cdp.evalInSession(swSession, `chrome.tabs.sendMessage(${drTab}, { type: 'START_BATCH' })`);
       assert.ok(!(afterStop && /duruşmalar sorgulanıyor/i.test(afterStop.error || '')), JSON.stringify(afterStop));
 
-      // The page's choices are kept; no hearing is stored anywhere.
+      // The finished reading is kept, sealed; the one stopped did not take its place. The page opens with it.
+      const keptNow = () => ui(`chrome.runtime.sendMessage({ type: 'HEARINGS_KEPT', op: 'get' }).then((r) => r.kept)`);
+      const kept = await keptNow();
+      assert.deepEqual([kept.rows.length, kept.queries], [4, 3], JSON.stringify(kept));
+      assert.equal(await cdp.evalInSession(swSession, `folderStore.personalEntries('son:durusmalar').then((e) => e.length === 1 && e[0].value.enc === 1 && !/2024|Asliye|Verildi/.test(JSON.stringify(e)))`), true, 'sealed on the disk');
+      // (One of the upcoming hearings is taken out of what is kept: the next look has it as new)
+      const less = { ...kept, rows: kept.rows.filter((r) => r.no !== '2024/999') };
+      assert.equal((await ui(`chrome.runtime.sendMessage({ type: 'HEARINGS_KEPT', op: 'save', kept: ${JSON.stringify(less)} })`)).ok, true);
+      await ui(`document.getElementById('aheadUnit').value = 'day', document.getElementById('aheadAmount').value = '29', document.getElementById('aheadAmount').dispatchEvent(new Event('change')), true`);
+      await cdp.send('Page.reload', {}, drUi);
+      await waitForCondition(() => ui(`document.querySelectorAll('#hearingRows tr').length === 3`).catch(() => false), 15000, 150, 'the page opens with the reading kept');
+      assert.equal(await ui(`document.getElementById('runBlock').hidden`), true, 'nothing was asked of the portal');
+      assert.match(await ui(`document.getElementById('keptText').textContent`), /^Okuma tarihi: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}\. Bu bilgisayarda şifreli saklanır/);
+      assert.match(await ui(`document.getElementById('againText').textContent`), /^Gelecek duruşmalar, .*\(30 gün\): 1 sorgu/);
+      // One press: the hearings ahead are asked again and what is new is marked
+      await ui(`document.getElementById('againBtn').click(); true`);
+      await waitForCondition(async () => (await runShown()).status === 'Tamamlandı', 60000, 200, 'the look for new hearings')
+        .catch(async (err) => { throw new Error(`${err.message}: ${JSON.stringify(await runShown())}`); });
+      assert.match((await runShown()).now, /tarihli okumaya göre 1 yeni duruşma var/);
+      const marked = await ui(`Array.from(document.querySelectorAll('#hearingRows tr')).filter((tr) => tr.querySelector('.fresh')).map((tr) => tr.textContent)`);
+      assert.ok(marked.length === 1 && marked[0].includes('2024/999'), JSON.stringify(marked));
+      const again = await waitForCondition(async () => { const k = await keptNow(); return k.at > kept.at ? k : null; }, 10000, 100, 'the new reading in the place of the one before');
+      assert.deepEqual(again.rows.filter((r) => r.fresh).map((r) => r.no), ['2024/999']);
+      await ui(`document.getElementById('forgetBtn').click(); true`);
+      await waitForCondition(async () => (await keptNow()) === null, 10000, 100, 'deleted');
+      assert.equal(await ui(`document.getElementById('resultBlock').hidden`), true);
+
+      // The page's choices are kept in plain; no hearing is.
       const stored = await cdp.evalInSession(swSession, `Promise.all([chrome.storage.local.get(null), chrome.storage.session.get(null)]).then((a) => JSON.stringify(a))`);
       // (Case names are in the session log of the earlier scenarios; a hearing's result is in no record.)
       assert.ok(!stored.includes('Günü Verildi') && !stored.includes('Düştü'), 'no hearing in storage');
@@ -4677,7 +4762,7 @@ async function runE2E() {
 
       await cdp.evalInSession(drHelp, `UyapDownloader.folderStore.clearFolderRecord('root').then(() => true)`);
       for (const id of [drUiId, drHelpId]) await cdp.send('Target.closeTarget', { targetId: id });
-      console.log('   ok: Hearings are queried in pieces of at most 30 days after the approval, filtered, chosen and saved as .ics, .xlsx, .csv and .txt.');
+      console.log('   ok: Hearings are queried in pieces of at most 30 days after the approval, filtered, chosen and saved as .ics, .xlsx, .csv and .txt; the last reading is kept sealed, and one press tells what is new.');
     }
 
     console.log('28. Testing Scenario 26: watched cases are checked when the user says so, at the start of a UYAP session...');
@@ -4705,7 +4790,7 @@ async function runE2E() {
       const runOf = () => cdp.evalInSession(swSession, `chrome.storage.session.get('katip_takip_denetimi').then((s) => s.katip_takip_denetimi || null)`);
       const listWhen = (test, label, ms = 150000) => waitForCondition(async () => { const w = await listOf(); return w && test(w) ? w : null; }, ms, 300, label)
         .catch(async (err) => { throw new Error(`${err.message}\n${JSON.stringify(await listOf())}\n${JSON.stringify(await runOf())}`); });
-      const watchLines = () => cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => /takip/i.test(l.text)).slice(-12).map((l) => l.text))`);
+      const watchLines = () => cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => /takip/i.test(l.text)).slice(-12).map((l) => l.text))`);
       const checkStarted = (label) => waitForCondition(async () => (await runOf()) !== null, 15000, 100, label)
         .catch(async (err) => { throw new Error(`${err.message}\n${(await watchLines()).join('\n')}`); });
       const checkOver = (label, ms = 180000) => waitForCondition(async () => (await runOf()) === null, ms, 300, label)
@@ -4781,7 +4866,7 @@ async function runE2E() {
       assert.deepEqual(w.cases.map((c) => [c.state, c.stateChange]), [['Açık', null], ['Açık', null], ['Kapalı', null]], JSON.stringify(w.cases));
       const asked = JSON.parse(await inPortal(`JSON.stringify(window.__mockQueries || [])`));
       assert.ok(asked.some((x) => x.esas === '2023/108' && x.durum === '0'), JSON.stringify(asked));
-      const known = await cdp.evalInSession(swSession, `chrome.storage.local.get('katip_bilinen_evraklar_v1').then((s) => readKept('katip_bilinen_evraklar_v1')).then((s) => Object.keys(s.katip_bilinen_evraklar_v1 || {}).length)`);
+      const known = await cdp.evalInSession(swSession, `knownDocs.times().then((s) => Object.keys(s).length)`);
       assert.ok(known >= 3, 'the baselines are kept as known documents');
       await waitForCondition(async () => /3 dava denetlendi; yeni evrak yok/.test(await noticeText()), 15000, 200, 'what the check found, on the page');
       await press('close');
@@ -4895,7 +4980,7 @@ async function runE2E() {
       await cdp.send('Target.closeTarget', { targetId: kwTarget });
       await sleep(1000);
       assert.equal((await listOf()).cases.length, 2, 'the list is kept on this computer');
-      const lines = await cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => /takib/i.test(l.text)).map((l) => l.text))`);
+      const lines = await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => /takib/i.test(l.text)).map((l) => l.text))`);
       assert.ok(lines.some((l) => l.includes('1 yeni evrak var')), lines.join('\n'));
       assert.ok(lines.some((l) => l.includes('esas numarasıyla yapılan aramada bulundu')), lines.join('\n'));
 
@@ -4923,8 +5008,8 @@ async function runE2E() {
       const recordOf = () => cdp.evalInSession(swSession, `readKept('katip_dava_listesi_v1').then((s) => s.katip_dava_listesi_v1 || null)`);
       const rowsOf = () => cdp.evalInSession(swSession, `chrome.storage.session.get('katip_dava_listesi_satirlari').then((s) => s.katip_dava_listesi_satirlari || null)`);
       // The list read by the queue pages of the earlier scenarios is removed: this one starts with none.
-      await cdp.evalInSession(swSession, `Promise.all([chrome.storage.local.remove('katip_dava_listesi_v1'), chrome.storage.session.remove('katip_dava_listesi_satirlari')]).then(() => true)`);
-      const listLines = () => cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => /Dava listesi|dava listesi|durumu değişti/.test(l.text)).map((l) => l.text))`);
+      await cdp.evalInSession(swSession, `Promise.all([chrome.storage.local.remove('katip_dava_listesi_v1'), forgetCaseRows()]).then(() => true)`);
+      const listLines = () => cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => /Dava listesi|dava listesi|durumu değişti/.test(l.text)).map((l) => l.text))`);
       const readingOver = (label) => waitForCondition(async () => {
         const r = await runOf();
         return r === null ? true : null;
@@ -4971,9 +5056,15 @@ async function runE2E() {
       assert.ok(await page(`document.querySelectorAll('#listRows td[data-closed="true"]').length > 0`), 'every status by default');
       await page(`(() => { const s = document.getElementById('listStatusSel'); s.value = 'open'; s.dispatchEvent(new Event('change')); return true; })()`);
       assert.equal(await page(`document.querySelectorAll('#listRows td[data-closed="true"]').length`), 0, 'open cases only when asked');
-      await page(`(() => { const s = document.getElementById('listStatusSel'); s.value = 'all'; s.dispatchEvent(new Event('change')); return true; })()`);
+      await page(`(() => { const s = document.getElementById('listStatusSel'); s.value = ''; s.dispatchEvent(new Event('change')); return true; })()`);
       await page(`(() => { const s = document.getElementById('listKindSel'); s.value = 'danistay'; s.dispatchEvent(new Event('change')); return true; })()`);
       assert.deepEqual(JSON.parse(await page(`JSON.stringify(Array.from(document.querySelectorAll('#listRows tr')).map((tr) => tr.children[3].textContent).sort())`)), ['2023/77', '2024/999']);
+      // Durum follows the yargı türü: what it offers, with its counts, is what the table has
+      const byKind = JSON.parse(await page(`(() => { const k = document.getElementById('listKindSel'); const s = document.getElementById('listStatusSel');
+        const out = [...k.options].map((o) => o.value).map((v) => { k.value = v; k.dispatchEvent(new Event('change')); const tds = [...document.querySelectorAll('#listRows tr')].map((tr) => tr.children[6].dataset.closed); return { v, offered: [...s.options].slice(1).map((o) => o.textContent.replace(/\\./g, '')).sort(), had: [['Açık', 'false'], ['Kapalı', 'true']].map(([n, c]) => [n, tds.filter((x) => x === c).length]).filter(([, n]) => n).map(([a, n]) => a + ' (' + n + ')').sort() }; });
+        return JSON.stringify(out); })()`));
+      assert.ok(byKind.length > 2 && new Set(byKind.map((x) => x.offered.join())).size > 1, JSON.stringify(byKind));
+      for (const x of byKind) assert.deepEqual(x.offered, x.had, x.v);
       await page(`(() => { const s = document.getElementById('listKindSel'); s.value = ''; s.dispatchEvent(new Event('change')); const q = document.getElementById('listSearch'); q.value = '2023/103'; q.dispatchEvent(new Event('input')); return true; })()`);
       assert.equal(await page(`document.querySelectorAll('#listRows tr').length`), 1);
       await page(`(() => { const q = document.getElementById('listSearch'); q.value = ''; q.dispatchEvent(new Event('input')); const s = document.getElementById('listStatusSel'); s.value = 'open'; s.dispatchEvent(new Event('change')); document.querySelector('[data-sort="no"]').click(); return true; })()`);
@@ -5005,6 +5096,29 @@ async function runE2E() {
       await page(`document.getElementById('listSeenBtn').click(); true`);
       await waitForCondition(async () => { const r = await recordOf(); return r && r.changes.fresh.length === 0 && r.changes.closed.length === 0; }, 10000, 200, 'changes seen');
 
+      // The rows are kept on the disk, sealed; the shown ones are saved as files, in the order shown.
+      const onDisk = () => cdp.evalInSession(swSession, `folderStore.personalGet('son:dava-listesi').then(async (v) => (v ? { sealed: v.enc === 1 && !/Asliye|2023/.test(JSON.stringify(v)), rows: await secureStore.open(v) } : null))`);
+      let disk = await onDisk();
+      assert.equal(disk.sealed, true);
+      assert.deepEqual(disk.rows.byType, (await rowsOf()).byType);
+      assert.equal(Object.keys(disk.rows.titles).length, Object.values(disk.rows.byType).reduce((n, t) => n + t.rows.length, 0), 'the names of the listed cases, no other');
+      await page(`(async () => { const o = await navigator.storage.getDirectory(); await o.removeEntry('DavaListesi', { recursive: true }).catch(() => {}); await UyapDownloader.folderStore.saveFolderRecord('root', { handle: await o.getDirectoryHandle('DavaListesi', { create: true }) }); return true; })()`);
+      await page(`(() => { const s = document.getElementById('listStatusSel'); s.value = ''; s.dispatchEvent(new Event('change')); const k = document.getElementById('listKindSel'); k.value = '1'; k.dispatchEvent(new Event('change')); for (const b of document.querySelectorAll('#listFormats input')) if (!b.checked) b.click(); return true; })()`);
+      const shownNos = JSON.parse(await page(`JSON.stringify(Array.from(document.querySelectorAll('#listRows tr')).map((tr) => tr.children[3].textContent))`));
+      await waitForCondition(() => page(`document.getElementById('listSaveBtn').disabled === false`), 10000, 100, '“Gösterilenleri kaydet”');
+      await page(`document.getElementById('listSaveBtn').click(); true`);
+      const savedList = await waitForCondition(() => page(`!document.getElementById('listSaved').hidden && document.getElementById('listSaved').textContent`), 15000, 150, 'the list saved').catch(async (err) => { throw new Error(`${err.message} ${await page(`document.getElementById('globalError').textContent`)}`); });
+      assert.match(savedList, new RegExp(`^${shownNos.length} dava “DavaListesi” klasörüne kaydedildi: dava-listesi-\\d{8}\\.xlsx, dava-listesi-\\d{8}\\.csv, dava-listesi-\\d{8}\\.txt\\.$`));
+      const listCsv = await page(`(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('DavaListesi'); for await (const [n, h] of d.entries()) if (n.endsWith('.csv')) return (await h.getFile()).text(); return ''; })()`);
+      assert.deepEqual(listCsv.trim().split('\r\n').slice(1).map((l) => l.split(';')[2]), shownNos);
+      await waitForCondition(() => cdp.evalInSession(swSession, `chrome.storage.local.get('katip_takip_tercihleri_v2').then((s) => (s.katip_takip_tercihleri_v2.listFiles || []).length === 3)`), 5000, 100, 'the kinds of file are remembered');
+      await page(`UyapDownloader.folderStore.clearFolderRecord('root').then(() => true)`);
+      // Deleted by the user: the rows go from the disk too, the counts that tell new cases stay
+      await page(`document.getElementById('listForgetBtn').click(); true`);
+      await waitForCondition(async () => (await onDisk()) === null && (await rowsOf()) === null, 10000, 100, 'the kept list deleted');
+      assert.equal((await recordOf()).byType['1'].open.length > 0, true);
+      await waitForCondition(() => page(`document.getElementById('listRowsBox').hidden`), 10000, 200, 'the table goes');
+
       // The queue page lists every case: “Tüm davaları listele” reads the list of cases again and shows it.
       const { targetId: klUiId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/queue/queue.html?tabId=${klTab}` });
       const { sessionId: klUi } = await cdp.send('Target.attachToTarget', { targetId: klUiId, flatten: true });
@@ -5018,6 +5132,28 @@ async function runE2E() {
       await waitForCondition(() => ui(`document.getElementById('listSummary').textContent.startsWith('Dava listesi (bütün yargı türleri;')`), 20000, 200, 'the whole list on the queue page');
       assert.equal(await ui(`document.getElementById('fStatus').value`), '', 'every status by default');
       assert.ok(await ui(`Array.from(document.querySelectorAll('#caseList tr')).some((tr) => tr.children[1].textContent === 'Danıştay')`), 'Danıştay rows too');
+      // The filters follow one another: a court leaves only its kinds, roles and statuses
+      const linked = JSON.parse(await ui(`(() => {
+        const [court, type, role, status] = ['fCourt', 'fType', 'fRole', 'fStatus'].map((id) => document.getElementById(id));
+        const values = (s) => [...s.options].slice(1).map((o) => o.value).sort();
+        const shown = () => [...document.querySelectorAll('#caseList tr')].filter((tr) => !tr.hidden).map((tr) => [...tr.children].map((td) => td.textContent));
+        const set = (s, v) => { s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); };
+        const own = (rows, i) => [...new Set(rows.map((r) => (i === 6 ? r[i].replace(/\\s*\\(.*$/, '') : r[i]) || 'Belirtilmemiş'))].sort();
+        const all = { types: values(type).length, rows: shown().length };
+        const out = [...court.options].slice(1).map((o) => { set(court, o.value); const rows = shown(); return { rows: rows.length, courts: own(rows, 2), court: o.value, types: [values(type), own(rows, 4)], roles: [values(role), own(rows, 7)], statuses: [values(status), own(rows, 6)] }; });
+        set(court, '');
+        const kinds = [...type.options].slice(1).map((o) => { set(type, o.value); const rows = shown(); return { type: o.value, roles: [values(role), own(rows, 7)], statuses: [values(status), own(rows, 6)] }; });
+        set(type, '');
+        return JSON.stringify({ all, out, kinds, after: { types: values(type).length, rows: shown().length } });
+      })()`));
+      assert.ok(linked.out.length > 1 && linked.out.some((x) => x.types[0].length < linked.all.types), JSON.stringify(linked.all));
+      for (const x of linked.out) {
+        assert.deepEqual(x.courts, [x.court]);
+        for (const k of ['types', 'roles', 'statuses']) assert.deepEqual(x[k][0], x[k][1], `${x.court}: ${k}`);
+      }
+      assert.ok(linked.kinds.length > 1);
+      for (const x of linked.kinds) for (const k of ['roles', 'statuses']) assert.deepEqual(x[k][0], x[k][1], `${x.type}: ${k}`);
+      assert.deepEqual(linked.after, linked.all, 'every choice is back');
       assert.match(await ui(`document.getElementById('listWarn').textContent`), /İcra: 1\.000 dava dosyası listelendi/);
 
       // A live pager: the rest of the list is read (here through the queue page's reading of the list on screen).
@@ -5040,6 +5176,501 @@ async function runE2E() {
 
       for (const id of [klUiId, klWatchId, klTarget, kpTarget]) await cdp.send('Target.closeTarget', { targetId: id }).catch(() => {});
       console.log('   ok: The list of cases is read for every kind, kept as hashes, compared (new, closed, status change), shown on the watch and queue pages; the limit of 1.000 is told.');
+    }
+
+    // =========================================================================
+    // SCENARIO 33: one line for all the works — a queue gives way to the short works that wait between two
+    // documents of its case and goes on by itself; a long work waits for its end; more cases go to its end
+    // =========================================================================
+    console.log('27b. Testing Scenario 33: short works asked for while a queue runs are done between two documents, the queue goes on by itself...');
+    {
+      const { targetId: srHelpId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/jobs/jobs.html` });
+      const { sessionId: srJobs } = await cdp.send('Target.attachToTarget', { targetId: srHelpId, flatten: true });
+      const jp = (expr) => cdp.evalInSession(srJobs, expr);
+      const { targetId: srFolderId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/sync/sync.html?tabId=1` });
+      const { sessionId: srFolder } = await cdp.send('Target.attachToTarget', { targetId: srFolderId, flatten: true });
+      await waitForCondition(async () => cdp.evalInSession(srFolder, `Boolean(globalThis.UyapDownloader && UyapDownloader.folderStore)`), 10000, 150, 'extension page');
+      await cdp.evalInSession(srFolder, `(async () => {
+        const opfs = await navigator.storage.getDirectory();
+        await opfs.removeEntry('Sira', { recursive: true }).catch(() => {});
+        await UyapDownloader.folderStore.saveFolderRecord('root', { handle: await opfs.getDirectoryHandle('Sira', { create: true }) });
+        return true;
+      })()`);
+      const srDocs = async (esas) => (await cdp.evalInSession(srFolder, opfsList('Sira'))).map((x) => x.path).filter((p) => p.includes(`${esas.replace('/', '-')} - `) && !isCaseOutput(p) && !/birle[sş]ik/i.test(p)).sort();
+
+      const openPortal = async (mark) => {
+        await cdp.send('Target.createTarget', { url: `${baseUrl}?portal=1&multi=1&esas=1&menuReload=1&${mark}=1` });
+        await sleep(900);
+        const info = (await cdp.send('Target.getTargets')).targetInfos.find((t) => t.type === 'page' && t.url.includes(`${mark}=1`));
+        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: info.targetId, flatten: true });
+        const tab = await cdp.evalInSession(swSession, `chrome.tabs.query({ url: '*://vatandas.uyap.gov.tr/*${mark}=1*' }).then((t) => t[0]?.id)`);
+        const run = (expr) => cdp.evalInSession(sessionId, expr).catch(() => null);
+        await waitForCondition(() => run(`Boolean(document.getElementById('a_12573'))`), 10000, 100, 'portal menu');
+        return { tab, targetId: info.targetId, run };
+      };
+      const sr = await openPortal('sira');
+      const other = await openPortal('sirb');
+      const COURT = 'Örnek 1. Asliye Hukuk Mahkemesi';
+      const H = {};
+      for (const no of ['2023/101', '2023/103', '2023/107']) H[no] = await cdp.evalInSession(swSession, `UyapDownloader.sha256Hex(UyapDownloader.buildCaseSignature('${no} - ${COURT} - Hukuk Dava Dosyası'))`);
+      const q1 = { button: 'btnQueryDoc', menu: 'dosya', fields: { yargiTuru: '1', yargiBirimi: '', mahkeme: '' }, radios: {} };
+      const order = () => jp(`chrome.storage.session.get('katip_is_sirasi').then((s) => s.katip_is_sirasi || { jobs: [], done: [], turn: '' })`);
+      const queueOf = () => jp(`chrome.storage.session.get('katip_dava_kuyrugu').then((s) => s.katip_dava_kuyrugu || null)`);
+      const told = async (label) => { const st = await getTabState(sr.tab).catch(() => null); return `${label}\n${JSON.stringify({ order: await order(), queue: await queueOf(), action: st && st.currentActionText, logs: st && st.recentLogs.slice(0, 12).map((l) => l.text) }, null, 1)}`; };
+      const when = (test, label, ms = 90000) => waitForCondition(async () => { const o = await order(); return test(o) ? o : null; }, ms, 100, label).catch(async (err) => { throw new Error(await told(err.message)); });
+      const jobOf = (o, kind) => o.jobs.find((j) => j.kind === kind);
+      const toTab = (tab, message) => jp(`chrome.tabs.sendMessage(${tab}, ${JSON.stringify(message)})`);
+
+      await toTab(sr.tab, { type: 'UPDATE_SETTINGS', settings: { skipCompleted: true, delayMs: 2500, maxConcurrency: 1, pageRefresh: false, convertMode: 'none' } });
+      await bringToFront(cdp, 'sira=1');
+      const began = await toTab(sr.tab, { type: 'QUEUE_START', cases: [{ h: H['2023/101'], q: 0 }, { h: H['2023/103'], q: 0 }], queries: [q1] });
+      assert.ok(began && began.ok && !began.queued, JSON.stringify(began).slice(0, 400));
+      await waitForCondition(async () => { const q = await queueOf(); const st = await getTabState(sr.tab); return q && q.cases[0].status === 'running' && st && st.progress && st.progress.total > 0; }, 60000, 100, 'the first case under way').catch(async (err) => { throw new Error(await told(err.message)); });
+
+      // a) Asked for while the first case is downloaded: a case is to be hidden. The queue gives way between
+      //    two documents, and the portal's question comes while the user is still there.
+      const hide = await jp(`chrome.runtime.sendMessage({ type: 'HIDE_JOB_START', kind: 'hide', items: [{ key: '1', no: '2023/109', court: '${COURT}', type: 'Hukuk Dava Dosyası', opened: '01/02/2024' }] })`);
+      assert.equal(hide.queued && hide.queued.text, 'Dava dosyası gizleme sıraya alındı: Birden çok dava, süren evrak bitince ara verecek.', JSON.stringify(hide));
+      const asks = await when((o) => jobOf(o, 'hide') && jobOf(o, 'hide').state === 'user', 'the portal’s question');
+      assert.deepEqual([jobOf(asks, 'queue').state, jobOf(asks, 'queue').kept], ['yielded', true]);
+      const qThen = await queueOf();
+      assert.deepEqual([qThen.cases[0].status, qThen.current, qThen.state], ['running', H['2023/101'], 'running'], 'in the middle of the first case');
+      assert.ok((await srDocs('2023/101')).length < 2, 'not after its last document');
+
+      //    Meanwhile: a reading of the hidden cases, a hearings query on its page, and, in the other UYAP tab,
+      //    a reading of the list wait for the question. A download is long: it waits for the end of the queue.
+      const read = await jp(`chrome.runtime.sendMessage({ type: 'HIDE_JOB_START', kind: 'read', items: [] })`);
+      assert.equal(read.queued && read.queued.text, 'Gizli dava dosyaları listesinin okunması sıraya alındı: Dava dosyası gizleme bitince başlayacak.', JSON.stringify(read));
+      const { targetId: srHearId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/hearings/hearings.html?tabId=${sr.tab}` });
+      const { sessionId: srHear } = await cdp.send('Target.attachToTarget', { targetId: srHearId, flatten: true });
+      const hp = (expr) => cdp.evalInSession(srHear, expr);
+      await waitForCondition(() => hp(`Boolean(document.getElementById('aheadBtn')) && Boolean(UyapDownloader.workTurn)`), 10000, 100, 'the hearings page');
+      await hp(`(() => { document.getElementById('fromDay').value = new Date().toISOString().slice(0, 10); document.getElementById('toDay').value = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10); document.getElementById('toDay').dispatchEvent(new Event('input')); document.getElementById('rangeBtn').click(); document.getElementById('confirmBtn').click(); return true; })()`);
+      await waitForCondition(() => hp(`document.getElementById('runNow').textContent.includes('Duruşma sorgusu sıraya alındı: Dava dosyası gizleme bitince başlayacak.')`), 10000, 100, 'the hearings page tells what it waits for')
+        .catch(async (err) => { throw new Error(await told(`${err.message} ${await hp(`document.getElementById('runNow').textContent`)}`)); });
+      const list = await toTab(other.tab, { type: 'WATCH_CHECK', list: 'only', types: ['1'] });
+      assert.match(list.queued && list.queued.text, /^Dava listesinin okunması sıraya alındı: /, JSON.stringify(list).slice(0, 300));
+      const scan = await toTab(other.tab, { type: 'SCAN_ALL_PAGES' });
+      const dl = await toTab(other.tab, { type: 'START_BATCH', caseHash: H['2023/107'], query: q1 });
+      assert.equal(dl.queued && dl.queued.text, 'Dava indirme sıraya alındı: Birden çok dava bitince başlayacak.', JSON.stringify(dl).slice(0, 300));
+      // The İşler page: the works that wait, each with why; one is taken out of the line, nothing asked
+      const waitingCards = () => jp(`[...document.querySelectorAll('[data-section="waiting"] .job')].map((c) => [c.querySelector('strong').textContent, c.querySelector('.job-state').textContent, [...c.querySelectorAll('button')].map((b) => b.textContent).join()])`);
+      await waitForCondition(async () => (await waitingCards()).length === 5, 10000, 100, 'the waiting works on the İşler page').catch(async (err) => { throw new Error(await told(`${err.message} ${JSON.stringify(await waitingCards())}`)); });
+      assert.deepEqual((await waitingCards()).map((c) => c[0]), ['Gizli dava dosyaları listesinin okunması', 'Duruşma sorgusu', 'Dava listesinin okunması', 'Evrakların sayılması', 'Dava indirme']);
+      assert.ok((await waitingCards()).every((c) => c[1] === 'Bekliyor' && c[2] === 'Sıradan çıkar'), JSON.stringify(await waitingCards()));
+      assert.match(await jp(`document.getElementById('katipWorkStrip').textContent`), /Dava dosyası gizleme.*5 iş bekliyor/);
+      await jp(`document.querySelector('.job[data-id="${scan.queued.id}"] [data-act="leave"]').click(); true`);
+      await waitForCondition(async () => (await waitingCards()).length === 4, 5000, 100, 'taken out of the line');
+      // More cases go to the end of the queue under way
+      const more = await toTab(sr.tab, { type: 'QUEUE_START', cases: [{ h: H['2023/107'], q: 0 }], queries: [q1] });
+      assert.equal(more.ok && more.state.told, '1 dava süren dava kuyruğunun sonuna eklendi.', JSON.stringify(more).slice(0, 300));
+      assert.equal(jobOf(await order(), 'queue').state, 'yielded', 'it waits on');
+
+      // b) Answered: the short works are done one after another, in the order asked for
+      const jobAt = (await jp(`chrome.runtime.sendMessage({ type: 'HIDE_JOB_GET' })`)).job.at;
+      await jp(`chrome.runtime.sendMessage({ type: 'HIDE_JOB_CONSENT', yes: false, jobAt: ${jobAt} })`);
+      await waitForCondition(() => jp(`document.querySelector('.job[data-kind="queue"] .job-state').textContent === 'Ara verdi'`), 5000, 50, 'told on the İşler page');
+      await waitForCondition(() => hp(`document.getElementById('runStatus').textContent === 'Tamamlandı'`), 90000, 200, 'the hearings are queried').catch(async (err) => { throw new Error(await told(`${err.message} ${await hp(`document.getElementById('runNow').textContent`)}`)); });
+      const back = await when((o) => { const q = jobOf(o, 'queue'); return q && q.state === 'running' && !q.starting; }, 'the queue goes on by itself');
+      assert.deepEqual(back.done.slice(0, 4).map((j) => [j.kind, j.state]), [['list', 'done'], ['hearings', 'done'], ['hiddenList', 'done'], ['hide', 'done']], await told('the short works'));
+      assert.deepEqual(back.jobs.filter((j) => j.state === 'waiting').map((j) => j.kind), ['download'], 'the long one waits on');
+
+      // c) The queue ends with every case; then the download that waited: its case is opened in its own tab
+      await when((o) => !jobOf(o, 'queue'), 'the queue ended', 150000);
+      const qEnd = await queueOf();
+      assert.deepEqual(qEnd.cases.map((c) => [c.h === H['2023/101'] ? 1 : c.h === H['2023/103'] ? 2 : 3, c.status]), [[1, 'done'], [2, 'done'], [3, 'done']], JSON.stringify(qEnd.cases));
+      assert.equal(qEnd.cases[0].tries, qThen.cases[0].tries, 'the case that gave way was gone on with, not begun again');
+      await when((o) => !o.jobs.length && o.done.some((j) => j.kind === 'download' && j.state === 'done'), 'the download that waited', 120000);
+      const dlState = await getTabState(other.tab);
+      assert.equal(dlState.caseHash, H['2023/107'], 'the case it was asked for');
+      assert.ok(dlState.progress.skipped > 0 && dlState.progress.completed === 0, `downloaded by the queue already: ${JSON.stringify(dlState.progress)}`);
+      assert.deepEqual([(await srDocs('2023/101')).length, (await srDocs('2023/103')).length], [2, 3], 'nothing is missing, nothing twice');
+      assert.ok((await srDocs('2023/107')).length > 0);
+
+      // d) A page that names its case is given that case, whichever is open in the tab by then
+      const manifest = await jp(`(async () => {
+        const id = crypto.randomUUID();
+        const ask = () => chrome.tabs.sendMessage(${other.tab}, { type: 'BUILD_SYNC_MANIFEST', ticket: id, caseHash: '${H['2023/101']}', query: ${JSON.stringify(q1)} });
+        const first = await ask();
+        if (!first.queued) return { first };
+        for (let i = 0; i < 200; i += 1) {
+          const t = await chrome.runtime.sendMessage({ type: 'WORK_TICKET', id });
+          if (t.state === 'ready') return ask();
+          if (t.state === 'gone') return { gone: t.text };
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        return { late: true };
+      })()`);
+      assert.equal(manifest.ok && manifest.state.caseHash, H['2023/101'], JSON.stringify(manifest).slice(0, 400));
+      await when((o) => !o.jobs.length, 'the line is empty', 10000);
+      const text = JSON.stringify([await order(), await jp(`chrome.storage.session.get('katip_is_istekleri').then((s) => s.katip_is_istekleri || {})`)]);
+      assert.ok(!/Asliye|2023\/1/.test(text), `no name of a case is kept: ${text}`);
+      await jp(`chrome.runtime.sendMessage({ type: 'QUEUE_ACTION', action: { type: 'clear' } })`);
+      for (const id of [srHelpId, srFolderId, srHearId, sr.targetId, other.targetId]) await cdp.send('Target.closeTarget', { targetId: id }).catch(() => {});
+      console.log('   ok: Works asked for meanwhile wait in one line; the queue gives way to the short ones between two documents and goes on by itself, the long ones follow it; every document is there once.');
+    }
+
+    // =========================================================================
+    // SCENARIO 34: giving way in the middle of a case — a download, running or paused, and a check of the watch
+    // let short works before them; what is saved is the same as without them
+    // =========================================================================
+    console.log('27c. Testing Scenario 34: a download that gives way (running, paused, for longer than its list may be kept) saves the same files; a check of the watch gives way to a reading of the list...');
+    {
+      const { targetId: arJobsId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/jobs/jobs.html` });
+      const { sessionId: arJobs } = await cdp.send('Target.attachToTarget', { targetId: arJobsId, flatten: true });
+      const jp = (expr) => cdp.evalInSession(arJobs, expr);
+      const { targetId: arFolderId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/sync/sync.html?tabId=1` });
+      const { sessionId: arFolder } = await cdp.send('Target.attachToTarget', { targetId: arFolderId, flatten: true });
+      const fp = (expr) => cdp.evalInSession(arFolder, expr);
+      await waitForCondition(() => fp(`Boolean(globalThis.UyapDownloader && UyapDownloader.folderStore)`), 10000, 150, 'extension page');
+      await cdp.send('Target.createTarget', { url: `${baseUrl}?portal=1&multi=1&esas=1&menuReload=1&dblclick=1&archiveDoc=MOCK_ATT_P1_2_3:repeat&ara=1` });
+      await sleep(900);
+      const arInfo = (await cdp.send('Target.getTargets')).targetInfos.find((t) => t.type === 'page' && t.url.includes('ara=1'));
+      const { sessionId: arPage } = await cdp.send('Target.attachToTarget', { targetId: arInfo.targetId, flatten: true });
+      const inPage = (expr) => cdp.evalInSession(arPage, expr).catch(() => null);
+      const tab = await cdp.evalInSession(swSession, `chrome.tabs.query({ url: '*://vatandas.uyap.gov.tr/*ara=1*' }).then((t) => t[0]?.id)`);
+      await waitForCondition(() => inPage(`Boolean(document.getElementById('a_12573'))`), 10000, 100, 'portal menu');
+      const COURT = 'Örnek 1. Asliye Hukuk Mahkemesi';
+      const H = {};
+      for (const no of ['2024/999', '2023/101', '2023/103', '2023/107']) H[no] = await cdp.evalInSession(swSession, `UyapDownloader.sha256Hex(UyapDownloader.buildCaseSignature('${no} - ${COURT} - Hukuk Dava Dosyası'))`);
+      const q1 = { button: 'btnQueryDoc', menu: 'dosya', fields: { yargiTuru: '1', yargiBirimi: '', mahkeme: '' }, radios: {} };
+      const toTab = (message) => jp(`chrome.tabs.sendMessage(${tab}, ${JSON.stringify(message)})`);
+      const toBg = (message) => jp(`chrome.runtime.sendMessage(${JSON.stringify(message)})`);
+      const session = (key) => jp(`chrome.storage.session.get('${key}').then((s) => s['${key}'] || null)`);
+      const RECORD = `katip_yenile_surdur_${tab}`;
+      const order = async () => (await session('katip_is_sirasi')) || { jobs: [], done: [], turn: '' };
+      const told = async (label) => { const st = await getTabState(tab).catch(() => null); return `${label}\n${JSON.stringify({ order: await order(), run: await session('katip_takip_denetimi'), status: st && st.runStatus, progress: st && st.progress, error: st && st.lastError, action: st && st.currentActionText, logs: st && st.recentLogs.slice(0, 25).map((l) => l.text) }, null, 1)}`; };
+      const when = (test, label, ms = 90000) => waitForCondition(async () => { const o = await order(); return test(o) ? o : null; }, ms, 60, label).catch(async (err) => { throw new Error(await told(err.message)); });
+      const jobOf = (o, kind) => o.jobs.find((j) => j.kind === kind);
+      const loads = async () => Number(await inPage(`window.__mockLoads`)) || 0;
+      const settings = { skipCompleted: false, delayMs: 700, maxConcurrency: 2, pageRefresh: false, convertMode: 'pdf', keepOriginals: true, extractArchives: 'unmerged', skipRepeatingArchives: true };
+
+      /** The files of the folder with their digests; those that tell the time of the run apart. */
+      const saved = async (name) => fp(`(async () => {
+        let out = {};
+        const hex = async (f) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        const walk = async (dir, prefix) => {
+          for await (const [n, h] of dir.entries()) {
+            if (h.kind === 'directory') await walk(h, prefix + n + '/');
+            else out[prefix + n] = await hex(await h.getFile());
+          }
+        };
+        // (log.txt is written again after the end: a file of that writing may go while the folder is listed)
+        for (let i = 1; ; i += 1) {
+          out = {};
+          try {
+            await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle('${name}'), '');
+            return out;
+          } catch (err) {
+            if (err.name !== 'NotFoundError' || i === 5) throw err;
+            await new Promise((r) => setTimeout(r, 300));
+          }
+        }
+      })()`);
+      const docsOf = (files) => Object.fromEntries(Object.entries(files).filter(([p]) => !isCaseOutput(p)).sort());
+      const start = async (name) => {
+        await fp(`(async () => {
+          const opfs = await navigator.storage.getDirectory();
+          await opfs.removeEntry('${name}', { recursive: true }).catch(() => {});
+          await UyapDownloader.folderStore.saveFolderRecord('root', { handle: await opfs.getDirectoryHandle('${name}', { create: true }) });
+          return true;
+        })()`);
+        await bringToFront(cdp, 'ara=1');
+        const r = await toTab({ type: 'START_BATCH', caseHash: H['2024/999'], query: q1, settings });
+        assert.ok(r && r.ok, JSON.stringify(r).slice(0, 300));
+      };
+      const partWay = (n) => waitForCondition(async () => { const st = await getTabState(tab); return st && st.runStatus === 'RUNNING' && st.progress && st.progress.completed >= n ? st : null; }, 60000, 60, `${n} documents saved`).catch(async (err) => { throw new Error(await told(err.message)); });
+      const ended = async (label) => {
+        await when((o) => !o.jobs.length && o.done[0] && o.done[0].kind === 'download', label, 150000);
+        const st = await getTabState(tab);
+        assert.equal(st.runStatus, 'COMPLETED', await told(label));
+        return st;
+      };
+
+      // a) Without a break: what the others are compared with
+      await start('AraYok');
+      const plain = await ended('the download without a break');
+      const files = await saved('AraYok');
+      const docs = docsOf(files);
+      assert.equal(plain.progress.completed, 9, JSON.stringify(plain.progress));
+      assert.ok(Object.keys(docs).some((p) => /\.txt$/.test(p)) && !Object.keys(docs).some((p) => /\.zip$/.test(p)), `the archive that repeats its document’s files is a note: ${Object.keys(docs).join('\n')}`);
+      const same = async (name, st, label) => {
+        assert.deepEqual(docsOf(await saved(name)), docs, `${label}: the same files with the same content`);
+        assert.deepEqual(Object.keys(await saved(name)).filter((p) => !/log/.test(p)).sort(), Object.keys(files).filter((p) => !/log/.test(p)).sort(), `${label}: index and report as well`);
+        assert.deepEqual([st.progress.completed, st.progress.skipped, st.progress.failed], [9, 0, 0], `${label}: ${JSON.stringify(st.progress)}`);
+        assert.deepEqual([st.finishSummary.main.downloaded, st.finishSummary.attachments.downloaded], [plain.finishSummary.main.downloaded, plain.finishSummary.attachments.downloaded]);
+        assert.equal(await session(RECORD), null, `${label}: nothing is kept of the run`);
+      };
+
+      // b) Running: a short work asked for is done after the documents under way, then the download goes on. The
+      //    page refresh setting is off all along.
+      await start('AraVar');
+      await partWay(4);
+      const read = await toBg({ type: 'HIDE_JOB_START', kind: 'read', items: [] });
+      assert.equal(read.queued && read.queued.text, 'Gizli dava dosyaları listesinin okunması sıraya alındı: Dava indirme, süren evrak bitince ara verecek.', JSON.stringify(read));
+      await when((o) => jobOf(o, 'download') && jobOf(o, 'download').state === 'yielded', 'the download gave way');
+      const kept = await session(RECORD);
+      assert.ok(kept && Array.isArray(kept.items) && kept.items.filter((x) => x.runOutcome).length < 9, 'in the middle of the case');
+      assert.ok(!JSON.stringify(kept).includes(`2024/999 - ${COURT}`) && !JSON.stringify(kept).includes('UYAP_Evraklar/'), 'no title of the case, no planned path');
+      await waitForCondition(() => jp(`document.querySelector('.job[data-kind="download"] .job-state')?.textContent === 'Ara verdi'`), 5000, 50, 'told on the İşler page');
+      await same('AraVar', await ended('the download that gave way'), 'gave way');
+      const o1 = await order();
+      assert.deepEqual(o1.done.slice(0, 2).map((j) => [j.kind, j.state]), [['download', 'done'], ['hiddenList', 'done']]);
+      assert.equal((await getTabState(tab)).sessionRefresh.count, 0, 'not a page refresh of the setting');
+
+      // c) Paused, its page given to a hearings query (which leaves the portal on another page), paused again; gone
+      //    on with there: the portal's menu loads the page on the way to the case.
+      await start('AraSurdur');
+      await partWay(3);
+      await toTab({ type: 'PAUSE_BATCH' });
+      await when((o) => jobOf(o, 'download') && jobOf(o, 'download').state === 'paused', 'paused');
+      const open = { type: 'HEARINGS_STEP', action: 'open', ticket: 'ara-sorgu' };
+      assert.ok((await toTab(open)).queued);
+      await waitForCondition(async () => (await toBg({ type: 'WORK_TICKET', id: 'ara-sorgu' })).state === 'ready', 60000, 100, 'the turn of the query').catch(async (err) => { throw new Error(await told(err.message)); });
+      await waitForCondition(async () => { const r = await jp(`chrome.tabs.sendMessage(${tab}, ${JSON.stringify(open)}).catch(() => null)`); return r && r.ok && r.state && r.state.ready; }, 60000, 300, 'the page of the hearings').catch(async (err) => { throw new Error(await told(err.message)); });
+      await toTab({ type: 'HEARINGS_STOP', end: true });
+      await when((o) => jobOf(o, 'download') && jobOf(o, 'download').state === 'paused' && !jobOf(o, 'download').kept, 'paused again after the query');
+      await waitForCondition(async () => { const r = await session(RECORD); return r && r.lean && r.paused; }, 15000, 100, 'only the lean record while it waits').catch(async (err) => { throw new Error(await told(err.message)); });
+      assert.ok(!JSON.stringify(await session(RECORD)).includes('MOCK_DOC'));
+      const resumed = await toTab({ type: 'RESUME_BATCH' });
+      assert.ok(resumed && resumed.ok && !resumed.queued, JSON.stringify(resumed).slice(0, 300));
+      await same('AraSurdur', await ended('the download gone on with after it was put back'), 'gone on with');
+
+      // d) Paused by the user: the page is given to the short work and the run is paused again after it; nothing is
+      //    done on the portal for it. A second one takes longer than the list may be kept.
+      await start('AraDurak');
+      await partWay(3);
+      await toTab({ type: 'PAUSE_BATCH' });
+      await when((o) => jobOf(o, 'download') && jobOf(o, 'download').state === 'paused', 'paused');
+      // (A work asked for in this tab: one that names no tab is done in another UYAP tab, when there is one.)
+      const again = await toTab({ type: 'WATCH_CHECK', list: 'only', types: ['1'] });
+      assert.match(again.queued && again.queued.text, /: Dava indirme duraklatıldı; sekmesini bırakınca başlayacak\.$/, JSON.stringify(again));
+      const paused = await when((o) => jobOf(o, 'download') && jobOf(o, 'download').state === 'paused' && !jobOf(o, 'download').kept && o.done[0].kind === 'list', 'paused again');
+      assert.equal(paused.turn, '', 'it holds nothing up');
+      const stPaused = await waitForCondition(async () => { const st = await getTabState(tab); return st && st.runStatus === 'PAUSED' ? st : null; }, 15000, 100, 'the page shows it paused').catch(async (err) => { throw new Error(await told(err.message)); });
+      assert.deepEqual([stPaused.pauseReason, stPaused.progress.total], ['USER', 9]);
+      await sleep(1500);
+      assert.equal((await getTabState(tab)).runStatus, 'PAUSED');
+      assert.ok(!JSON.stringify(await session(RECORD)).includes('MOCK_DOC'), 'its list is in the memory of its page again');
+      const doneThen = Object.keys(docsOf(await saved('AraDurak'))).length;
+      const step = { type: 'HEARINGS_STEP', action: 'open', ticket: 'ara-bilet' };
+      const hearing = await toTab(step);
+      assert.match(hearing.queued && hearing.queued.text, /sekmesini bırakınca başlayacak/, JSON.stringify(hearing).slice(0, 300));
+      await waitForCondition(async () => (await toBg({ type: 'WORK_TICKET', id: 'ara-bilet' })).state === 'ready', 60000, 100, 'the turn of the second one').catch(async (err) => { throw new Error(await told(err.message)); });
+      await jp(`chrome.storage.session.get('${RECORD}').then((s) => chrome.storage.session.set({ '${RECORD}': { ...s['${RECORD}'], savedAt: Date.now() - 20 * 60 * 1000 } }))`);
+      assert.ok((await session(RECORD)).items.some((x) => x.inMemoryEvrakId));
+      // Resumed meanwhile: it goes on by itself after the short work
+      const on = await toTab({ type: 'RESUME_BATCH' });
+      assert.match(on.queued && on.queued.text, /^Dava indirme sürdürülecek: Duruşma sorgusu bittikten sonra kendiliğinden sürecek\.$/, JSON.stringify(on).slice(0, 300));
+      const loadsBefore = await loads();
+      await toBg({ type: 'WORK_CANCEL', id: 'ara-bilet' });
+      const lean = await waitForCondition(async () => { const r = await session(RECORD); return r && r.lean ? r : null; }, 20000, 20, 'the kept list is let go').catch(async (err) => { throw new Error(await told(err.message)); });
+      assert.ok(lean.items === null && !JSON.stringify(lean).includes('MOCK_DOC'), 'no evrak id is left');
+      const stEnd = await ended('the download that was paused');
+      assert.ok(doneThen > 0 && loadsBefore >= 0);
+      await same('AraDurak', stEnd, 'paused');
+
+      // e) A check of the watch gives way between two cases, to a reading of the list (kept in the same record)
+      await toBg({ type: 'WATCH_ACTION', action: { type: 'clear' } });
+      await toBg({ type: 'WATCH_ACTION', action: { type: 'add', cases: ['2023/101', '2023/103', '2023/107'].map((no) => ({ h: H[no], q: 0, no })), queries: [q1], every: 1 } });
+      const check = await toTab({ type: 'WATCH_CHECK', hs: ['2023/101', '2023/103', '2023/107'].map((no) => H[no]), list: false });
+      assert.ok(check && check.ok && !check.queued, JSON.stringify(check).slice(0, 300));
+      const first = await waitForCondition(async () => { const r = await session('katip_takip_denetimi'); return r && r.current ? r : null; }, 60000, 50, 'the first case of the check').catch(async (err) => { throw new Error(await told(err.message)); });
+      const list = await toTab({ type: 'WATCH_CHECK', list: 'only', types: ['1'] });
+      assert.equal(list.queued && list.queued.text, 'Dava listesinin okunması sıraya alındı: Takip denetimi, süren adım bitince ara verecek.', JSON.stringify(list).slice(0, 300));
+      const gave = await waitForCondition(async () => { const r = await session('katip_takip_denetimi'); return r && r.before ? r : null; }, 90000, 50, 'the reading of the list in between').catch(async (err) => { throw new Error(await told(err.message)); });
+      assert.deepEqual([gave.before.id, gave.before.away, gave.before.current, gave.before.done.length < 3], [first.id, true, '', true]);
+      await when((o) => !o.jobs.length && o.done[0] && o.done[0].kind === 'watch', 'the check is over', 150000);
+      const o2 = await order();
+      assert.deepEqual(o2.done.slice(0, 2).map((j) => [j.kind, j.state]), [['watch', 'done'], ['list', 'done']], await told('the check and the reading'));
+      assert.deepEqual([o2.done[0].progress.done, o2.done[0].progress.total], [3, 3], 'every case was looked at');
+      await toBg({ type: 'WATCH_ACTION', action: { type: 'clear' } });
+      for (const id of [arJobsId, arFolderId, arInfo.targetId]) await cdp.send('Target.closeTarget', { targetId: id }).catch(() => {});
+      console.log('   ok: A download that gave way between two documents, while running and while paused, saved the same files with the same content; nothing of it was kept past its time; the check of the watch went on after the reading of the list.');
+    }
+
+    // =========================================================================
+    // SCENARIO 35: special cases of the line — a case to hide that waits in the queue or is being downloaded,
+    // the UYAP session that ends while works wait, a UYAP tab that leaves the portal
+    // =========================================================================
+    console.log('27d. Testing Scenario 35: a case to hide that is in the queue is asked about; the line stops when the session ends or the tab leaves the portal, and goes on once the user says so...');
+    {
+      const openPage = async (path) => {
+        const { targetId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/${path}` });
+        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+        return { targetId, run: (expr) => cdp.evalInSession(sessionId, expr) };
+      };
+      const jobs = await openPage('src/jobs/jobs.html');
+      const folder = await openPage('src/sync/sync.html?tabId=1');
+      const hidden = await openPage('src/hidden/hidden.html');
+      const jp = jobs.run;
+      await waitForCondition(() => folder.run(`Boolean(globalThis.UyapDownloader && UyapDownloader.folderStore)`), 10000, 150, 'extension page');
+      await waitForCondition(() => hidden.run(`Boolean(globalThis.UyapDownloader && UyapDownloader.startHideWork)`), 10000, 150, 'the page of the hidden cases');
+      const useOwn = (name) => folder.run(`(async () => {
+        const opfs = await navigator.storage.getDirectory();
+        await opfs.removeEntry('${name}', { recursive: true }).catch(() => {});
+        await UyapDownloader.folderStore.saveFolderRecord('root', { handle: await opfs.getDirectoryHandle('${name}', { create: true }) });
+        return true;
+      })()`);
+      const docsIn = async (name, esas) => (await folder.run(opfsList(name))).map((x) => x.path).filter((p) => p.includes(`${esas.replace('/', '-')} - `) && !isCaseOutput(p) && !/birle[sş]ik/i.test(p)).sort();
+      const portalUrl = `${baseUrl}?portal=1&multi=1&esas=1&menuReload=1&ozel=1`;
+      await cdp.send('Target.createTarget', { url: portalUrl });
+      await sleep(900);
+      const info = (await cdp.send('Target.getTargets')).targetInfos.find((t) => t.type === 'page' && t.url.includes('ozel=1'));
+      const { sessionId: page } = await cdp.send('Target.attachToTarget', { targetId: info.targetId, flatten: true });
+      const inPage = (expr) => cdp.evalInSession(page, expr).catch(() => null);
+      const tab = await cdp.evalInSession(swSession, `chrome.tabs.query({ url: '*://vatandas.uyap.gov.tr/*ozel=1*' }).then((t) => t[0]?.id)`);
+      await waitForCondition(() => inPage(`Boolean(document.getElementById('a_12573'))`), 10000, 100, 'portal menu');
+      const COURT = 'Örnek 1. Asliye Hukuk Mahkemesi';
+      const titleOf = (no) => `${no} - ${COURT} - Hukuk Dava Dosyası`;
+      const H = {};
+      for (const no of ['2023/101', '2023/103', '2023/107', '2023/109']) H[no] = await cdp.evalInSession(swSession, `UyapDownloader.sha256Hex(UyapDownloader.buildCaseSignature('${titleOf(no)}'))`);
+      const q1 = { button: 'btnQueryDoc', menu: 'dosya', fields: { yargiTuru: '1', yargiBirimi: '', mahkeme: '' }, radios: {} };
+      const session = (key) => jp(`chrome.storage.session.get('${key}').then((s) => s['${key}'] || null)`);
+      const order = async () => (await session('katip_is_sirasi')) || { jobs: [], done: [], notes: [], turn: '' };
+      const queueOf = () => session('katip_dava_kuyrugu');
+      const toTab = (message) => jp(`chrome.tabs.sendMessage(${tab}, ${JSON.stringify(message)})`);
+      const toBg = (message) => jp(`chrome.runtime.sendMessage(${JSON.stringify(message)})`);
+      const told = async (label) => { const st = await getTabState(tab).catch(() => null); return `${label}\n${JSON.stringify({ order: await order(), queue: await queueOf(), hide: (await toBg({ type: 'HIDE_JOB_GET' })).job, status: st && st.runStatus, action: st && st.currentActionText, logs: st && st.recentLogs.slice(0, 14).map((l) => l.text) }, null, 1)}`; };
+      const when = (test, label, ms = 90000) => waitForCondition(async () => { const o = await order(); return test(o) ? o : null; }, ms, 60, label).catch(async (err) => { throw new Error(await told(err.message)); });
+      const jobOf = (o, kind) => o.jobs.find((j) => j.kind === kind);
+      const startQueue = async (name, nos) => {
+        await useOwn(name);
+        await toBg({ type: 'QUEUE_ACTION', action: { type: 'clear' } });
+        await bringToFront(cdp, 'ozel=1');
+        const r = await toTab({ type: 'QUEUE_START', cases: nos.map((no) => ({ h: H[no], q: 0 })), queries: [q1] });
+        assert.ok(r && r.ok && !r.queued, JSON.stringify(r).slice(0, 300));
+        await waitForCondition(async () => { const q = await queueOf(); const st = await getTabState(tab); return q && q.cases[0].status === 'running' && st && st.runStatus === 'RUNNING' && st.progress && st.progress.total > 0; }, 60000, 60, 'the first case under way').catch(async (err) => { throw new Error(await told(err.message)); });
+      };
+      const queueEnds = () => waitForCondition(async () => { const q = await queueOf(); return q && q.state === 'done' ? q : null; }, 150000, 200, 'the queue is done').catch(async (err) => { throw new Error(await told(err.message)); });
+      /** “Gizle” of a page of Kâtip, up to the question about the cases in the queue; gives what it asks. */
+      const askToHide = async (nos) => {
+        await hidden.run(`(() => { window.__sonuc = null; UyapDownloader.startHideWork('hide', ${JSON.stringify(nos.map((no) => ({ h: H[no], key: '1', no, court: COURT, type: 'Hukuk Dava Dosyası', opened: '' })))}, ${JSON.stringify(nos.map(titleOf))}).then((r) => { window.__sonuc = { r }; }, (e) => { window.__sonuc = { error: e.message }; }); return true; })()`);
+        return waitForCondition(() => hidden.run(`(() => { const d = document.querySelector('dialog.in-download[open]'); return d ? { title: d.querySelector('h2').textContent, items: [...d.querySelectorAll('li')].map((x) => x.textContent), text: [...d.querySelectorAll('p')].map((x) => x.textContent).join(' '), buttons: [...d.querySelectorAll('button')].map((b) => b.textContent), focus: document.activeElement.textContent } : null; })()`), 10000, 60, 'the question about the queue')
+          .catch(async (err) => { throw new Error(await told(`${err.message} ${JSON.stringify(await hidden.run('window.__sonuc'))}`)); });
+      };
+      const choose = async (answer) => {
+        await hidden.run(`document.querySelector('dialog.in-download[open] [data-answer="${answer}"]').click(); true`);
+        return waitForCondition(() => hidden.run('window.__sonuc'), 15000, 60, 'what became of the answer');
+      };
+      const portalAsks = async () => { const o = await when((x) => jobOf(x, 'hide') && jobOf(x, 'hide').state === 'user', 'the portal’s question', 120000); return { o, job: (await toBg({ type: 'HIDE_JOB_GET' })).job }; };
+      const agree = async (job) => {
+        assert.equal((await toBg({ type: 'HIDE_JOB_CONSENT', yes: true, jobAt: job.at })).consent, 'yes');
+        await when((o) => !jobOf(o, 'hide') && o.done.some((d) => d.kind === 'hide'), 'the hiding is over');
+      };
+      const settings = { skipCompleted: true, delayMs: 2500, maxConcurrency: 1, pageRefresh: false, convertMode: 'none' };
+      await toTab({ type: 'UPDATE_SETTINGS', settings });
+
+      // a) A case that waits in the queue: nothing is done until the user has chosen; “Önce indir, sonra gizle”
+      await startQueue('OzelA', ['2023/101', '2023/103', '2023/107']);
+      const one = await askToHide(['2023/103']);
+      assert.deepEqual(one, {
+        title: 'Gizlenecek davanın indirilmesi bitmedi', items: [], focus: 'Vazgeç',
+        text: `${titleOf('2023/103')} dava kuyruğunda bekliyor. Gizlenen dava portal sorgularında listelenmeyebileceği için sonradan indirilemeyebilir.`,
+        buttons: ['Vazgeç', 'Kuyruktan çıkar ve gizle', 'Önce indir, sonra gizle']
+      });
+      assert.equal(jobOf(await order(), 'hide'), undefined);
+      assert.deepEqual(await choose('no'), { r: false });
+      assert.equal(jobOf(await order(), 'hide'), undefined, '“Vazgeç”: nothing waits');
+      await askToHide(['2023/103']);
+      assert.deepEqual(await choose('after'), { r: 'queued' });
+      assert.deepEqual([jobOf(await order(), 'hide').after, jobOf(await order(), 'queue').state], [[H['2023/103']], 'running']);
+      const first = await portalAsks();
+      const qThen = await queueOf();
+      assert.equal(qThen.cases[1].status, 'done', `downloaded before the portal’s question: ${JSON.stringify(qThen.cases)}`);
+      assert.equal(qThen.cases[2].status === 'done', false, 'the queue gave way with a case left');
+      // The queue waits for the answer: two minutes, and every text says so
+      assert.equal(first.job.consentMs, 120000);
+      const left = jobOf(first.o, 'hide').until - Date.now();
+      assert.ok(left > 90000 && left <= 120000, String(left));
+      await waitForCondition(() => jp(`(() => { const b = document.querySelector('.job[data-kind="hide"] [data-act="ask"]'); if (b) b.click(); return Boolean(b); })()`), 10000, 60, 'the question is offered on the İşler page');
+      const step = await waitForCondition(() => jp(`[...document.querySelectorAll('dialog.katip-hide[open] p')].map((p) => p.textContent).find((t) => t.includes('yanıt vermezseniz')) || ''`), 10000, 60, 'the portal’s question on the İşler page');
+      assert.match(step, /Vazgeçerseniz ya da 2 dakika içinde yanıt vermezseniz/);
+      await jp(`document.querySelector('dialog.katip-hide[open] .actions .btn-secondary').click(); true`);
+      await when((o) => !jobOf(o, 'hide') && o.done.some((d) => d.kind === 'hide'), 'the hiding is over');
+      const qA = await queueEnds();
+      assert.deepEqual(qA.cases.map((c) => [c.status, Boolean(c.hiddenByUser)]), [['done', false], ['done', false], ['done', false]], 'what was downloaded stays so');
+      assert.deepEqual(await inPage('__mockHiddenList()'), ['2023/103']);
+      assert.equal((await docsIn('OzelA', '2023/103')).length, 3);
+
+      // b) The case under way and one that waits: “Kuyruktan çıkar ve gizle”; the queue goes on with the rest
+      await startQueue('OzelB', ['2023/101', '2023/107', '2023/109']);
+      const two = await askToHide(['2023/101', '2023/109']);
+      assert.deepEqual([two.title, two.items], ['Gizlenecek 2 davanın indirilmesi bitmedi', [`${titleOf('2023/101')}Şu anda indiriliyor.`, `${titleOf('2023/109')}Dava kuyruğunda bekliyor.`]]);
+      assert.deepEqual(await choose('drop'), { r: 'queued' });
+      assert.deepEqual((await queueOf()).cases.map((c) => c.status === 'skipped'), [true, false, true]);
+      await agree((await portalAsks()).job);
+      const qB = await queueEnds();
+      // (The portal lists 2023/101 twice in that court: Kâtip does not hide it, and the queue does not say it was hidden.)
+      assert.deepEqual(qB.cases.map((c) => [c.status, Boolean(c.hiddenByUser), c.error]), [['skipped', false, ''], ['done', false, ''], ['skipped', true, '']], await told('the queue after the hiding'));
+      assert.ok((await docsIn('OzelB', '2023/107')).length > 0);
+      assert.equal((await docsIn('OzelB', '2023/109')).length, 0);
+      const queuePage = await openPage(`src/queue/queue.html?tabId=${tab}`);
+      const badges = await waitForCondition(async () => { const b = await queuePage.run(`[...document.querySelectorAll('.queue-item .badge')].map((x) => x.textContent)`); return b && b.length === 3 ? b : null; }, 15000, 100, 'the queue on its page');
+      assert.deepEqual(badges, ['Atlandı', 'Tamamlandı', 'Gizlendi, atlandı']);
+      await cdp.send('Target.closeTarget', { targetId: queuePage.targetId }).catch(() => {});
+
+      // c) The session ends while the queue gives way: the work whose turn comes finds the login page. Neither is
+      //    begun or lost; after the login the user is asked once, “Sonra” is not asked again, and the İşler page
+      //    goes on with both.
+      const notice = (expr) => inPage(`(() => { const r = document.querySelector('[data-katip-takip]')?.shadowRoot; return r ? (${expr}) : null; })()`);
+      const question = (label) => waitForCondition(() => notice(`{ title: r.querySelector('.title').textContent, text: r.querySelector('.text').textContent, buttons: [...r.querySelectorAll('button')].map((b) => b.textContent) }`), 30000, 100, label).catch(async (err) => { throw new Error(await told(err.message)); });
+      await startQueue('OzelC', ['2023/107']);
+      await inPage('__mockLogout()');
+      const read = await toBg({ type: 'HIDE_JOB_START', kind: 'read', items: [] });
+      assert.ok(read.queued, JSON.stringify(read));
+      const stood = await when((o) => o.jobs.length === 2 && o.jobs.every((j) => j.held === 'session'), 'the line stopped');
+      assert.deepEqual([stood.turn, jobOf(stood, 'queue').state, jobOf(stood, 'hiddenList').state], ['', 'yielded', 'waiting']);
+      const record = await session(`katip_yenile_surdur_${tab}`);
+      assert.ok(record && record.lean && !JSON.stringify(record).includes('MOCK_DOC'), 'nothing of the list is kept while nobody may come back');
+      await waitForCondition(() => jp(`[...document.querySelectorAll('.job')].filter((c) => c.querySelector('.job-state').textContent === 'Sıra durdu' && c.querySelector('[data-act="release"]')).length === 2`), 10000, 100, 'told on the İşler page');
+      await sleep(1500);
+      assert.equal((await order()).turn, '', 'nothing is tried on the login page');
+      await inPage(`sessionStorage.removeItem('mockOut'); location.reload(); true`);
+      const asks = await question('the question after the login');
+      assert.deepEqual(asks, { title: 'Kâtip: iş sırası', text: 'UYAP oturumu sona erdiği için iş sırası durdu: 2 iş bekliyor. Sürdürülsün mü?', buttons: ['Sonra', 'Sürdür'] });
+      await notice(`r.querySelector('button[data-id="later"]').click()`);
+      await waitForCondition(async () => (await order()).jobs.every((j) => j.told), 5000, 60, 'left for later');
+      await inPage('location.reload(); true');
+      await waitForCondition(() => inPage(`Boolean(document.getElementById('a_12573'))`), 15000, 100, 'the page again');
+      await sleep(3500);
+      assert.equal(await notice('true'), null, 'not asked again');
+      assert.equal((await order()).turn, '', 'nothing by itself');
+      await jp(`document.querySelector('.job[data-kind="hiddenList"] [data-act="release"]').click(); true`);
+      const qC = await queueEnds();
+      assert.deepEqual(qC.cases.map((c) => c.status), ['done']);
+      const oC = await order();
+      assert.deepEqual(oC.done.slice(0, 2).map((j) => [j.kind, j.state]), [['queue', 'done'], ['hiddenList', 'done']], await told('after the line went on'));
+      assert.deepEqual((await docsIn('OzelC', '2023/107')), (await docsIn('OzelB', '2023/107')), 'the same documents');
+
+      // d) A download that had given way, and its tab leaves the portal: nothing of it is lost
+      await toBg({ type: 'QUEUE_ACTION', action: { type: 'clear' } });
+      await useOwn('OzelD');
+      const dl = await toTab({ type: 'START_BATCH', caseHash: H['2023/107'], query: q1, settings });
+      assert.ok(dl && dl.ok, JSON.stringify(dl).slice(0, 300));
+      await when((o) => jobOf(o, 'download') && jobOf(o, 'download').state === 'running' && jobOf(o, 'download').progress.total > 0, 'the download under way');
+      // (A query led by a page of Kâtip: a work of the background would go on in another UYAP tab, when there is one.)
+      const query = await toTab({ type: 'HEARINGS_STEP', action: 'open', ticket: 'ozel-bilet' });
+      assert.ok(query.queued, JSON.stringify(query).slice(0, 300));
+      await when((o) => jobOf(o, 'download') && jobOf(o, 'download').state === 'yielded', 'the download gave way');
+      await cdp.send('Page.navigate', { url: 'data:text/html,baska%20site' }, page);
+      const away = await when((o) => jobOf(o, 'download') && jobOf(o, 'download').held === 'left', 'the tab left the portal');
+      assert.equal(jobOf(away, 'download').state, 'yielded');
+      await when((o) => jobOf(o, 'hearings') && jobOf(o, 'hearings').held === 'left' && !o.turn, 'the query stays in the line as well');
+      assert.equal((await toBg({ type: 'WORK_CANCEL', id: 'ozel-bilet' })).ok, true);
+      await cdp.send('Page.navigate', { url: portalUrl }, page);
+      const back = await question('the question when the tab is on the portal again');
+      assert.match(back.text, /^UYAP sekmesi portaldan ayrıldığı için iş sırası durdu: 1 iş bekliyor\. Sürdürülsün mü\?$/);
+      assert.notEqual(jobOf(await order(), 'download').state, 'running', 'not by itself');
+      await notice(`r.querySelector('button[data-id="go"]').click()`);
+      // The page refresh setting is off: told before every long work, here as well
+      await waitForCondition(() => notice(`(() => { const b = [...r.querySelectorAll('button')].find((x) => x.textContent === 'Devam et'); if (b) b.click(); return Boolean(b); })()`), 10000, 60, 'the warning before a long work').catch(async (err) => { throw new Error(await told(err.message)); });
+      await when((o) => !o.jobs.length && o.done.some((d) => d.kind === 'download' && d.state === 'done'), 'the download is complete', 150000);
+      assert.deepEqual((await docsIn('OzelD', '2023/107')), (await docsIn('OzelB', '2023/107')), 'the same documents, each once');
+      const text = JSON.stringify(await order());
+      assert.ok(!/Asliye|2023\/1/.test(text), `no name of a case is kept: ${text}`);
+      for (const id of [jobs.targetId, folder.targetId, hidden.targetId, info.targetId]) await cdp.send('Target.closeTarget', { targetId: id }).catch(() => {});
+      console.log('   ok: A case in the queue is hidden after its download or taken out of it; the line stops with the session and with the tab, loses nothing, and goes on once the user says so.');
     }
 
     // =========================================================================
@@ -5311,7 +5942,7 @@ async function runE2E() {
       await cdp.evalInSession(swSession, `chrome.storage.session.set({ katip_dava_listesi_satirlari: ${JSON.stringify(caseRows)} }).then(() => true)`);
       const watchNow = () => cdp.evalInSession(swSession, `chrome.storage.local.get('katip_dava_takibi_v2').then((s) => (s.katip_dava_takibi_v2 ? UyapDownloader.secureStore.unpackWatchList(s.katip_dava_takibi_v2) : null))`);
       const runOf = () => cdp.evalInSession(swSession, `chrome.storage.session.get('katip_takip_denetimi').then((s) => s.katip_takip_denetimi || null)`);
-      const lines = (re) => cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.map((l) => l.text).filter((t) => ${re}.test(t)))`);
+      const lines = (re) => cdp.evalInSession(swSession, `readLog().then((r) => r.lines.map((l) => l.text).filter((t) => ${re}.test(t)))`);
       await send({ type: 'WATCH_ACTION', action: { type: 'clear' } });
       await send({ type: 'WATCH_ACTION', action: { type: 'add', cases: ['2023/101', '2023/103', '2023/107'].map((no) => ({ h: H[no], q: 0, no })), queries: [q1], every: 1 } });
       let w = await waitForCondition(async () => { const x = await watchNow(); return x && x.cases.length === 3 ? x : null; }, 10000, 200, 'cases watched');
@@ -5368,15 +5999,25 @@ async function runE2E() {
       assert.equal(dlg.yes, true);
       const asked = () => inPortal(`Boolean(document.querySelector('.bootbox.bootbox-confirm'))`);
       assert.equal(await asked(), true, 'the portal’s question is open meanwhile');
-      // While cases are being hidden, the works that would lead the portal page elsewhere are refused
-      // with the reason (2.0.1); what only reads the tab's state is answered as always
+      // While cases are being hidden, the works that would lead the portal page elsewhere wait for it in
+      // the line; what only reads the tab's state is answered as always
       const gzTab = (await jobOf()).portalTabId;
       assert.equal(typeof gzTab, 'number');
+      const lineNow = () => page(`chrome.storage.session.get('katip_is_sirasi').then((s) => s.katip_is_sirasi.jobs.filter((j) => j.state === 'waiting').map((j) => j.kind))`);
+      const waitsForHiding = async (tab, type) => {
+        const r = await page(`chrome.tabs.sendMessage(${tab}, { type: '${type}' })`);
+        assert.equal(r && r.ok, true, `${type}: ${JSON.stringify(r)}`);
+        assert.match(r.queued && r.queued.text, / sıraya alındı: Dava dosyası gizleme bitince başlayacak\.$/, `${type}: ${JSON.stringify(r)}`);
+        assert.equal((await page(`chrome.runtime.sendMessage({ type: 'WORK_CANCEL', id: ${JSON.stringify(r.queued.id)} })`)).ok, true, type);
+      };
       for (const type of ['START_BATCH', 'QUEUE_START', 'SCAN_ALL_PAGES', 'READ_CASE_LIST', 'WATCH_CHECK']) {
-        const refused = await page(`chrome.tabs.sendMessage(${gzTab}, { type: '${type}' })`);
-        assert.equal(refused && refused.ok, false, `${type}: ${JSON.stringify(refused)}`);
-        assert.match(refused.error, /^Dava dosyası gizleme işlemi sürüyor\. .*gizleme bittikten sonra yapılabilir\.$/, `${type}: ${refused.error}`);
+        await waitsForHiding(gzTab, type);
       }
+      // The same work a second time does not wait beside the first one
+      const listAsked = await page(`chrome.tabs.sendMessage(${gzTab}, { type: 'WATCH_CHECK', list: 'only', types: ['1'] })`);
+      assert.match(listAsked.queued.text, /^Dava listesinin okunması sıraya alındı: Dava dosyası gizleme bitince başlayacak\.$/);
+      const listTwice = await page(`chrome.tabs.sendMessage(${gzTab}, { type: 'WATCH_CHECK', list: 'only', types: ['1'] })`);
+      assert.deepEqual([listTwice.ok, listTwice.error], [false, 'Dava listesinin okunması zaten sırada; yeniden eklenmedi.']);
       // …in whichever UYAP tab they are asked for: the hiding is known to the background, not to that page
       const { targetId: gzOtherId } = await cdp.send('Target.createTarget', { url: `${baseUrl}?portal=1&multi=1&esas=1&gzOther=1` });
       const gzOtherTab = await waitForCondition(async () => {
@@ -5388,15 +6029,15 @@ async function runE2E() {
       }, 30000, 300, 'a second UYAP tab');
       assert.notEqual(gzOtherTab, gzTab);
       for (const type of ['START_BATCH', 'QUEUE_START', 'QUEUE_RESUME', 'WATCH_CHECK']) {
-        const refused = await page(`chrome.tabs.sendMessage(${gzOtherTab}, { type: '${type}' })`);
-        assert.equal(refused && refused.ok, false, `other tab, ${type}: ${JSON.stringify(refused)}`);
-        assert.match(refused.error, /^Dava dosyası gizleme işlemi sürüyor\. .*gizleme bittikten sonra yapılabilir\.$/, `other tab, ${type}: ${refused.error}`);
+        await waitsForHiding(gzOtherTab, type);
       }
       await cdp.send('Target.closeTarget', { targetId: gzOtherId }).catch(() => {});
       assert.equal(await page(`chrome.storage.session.get('katip_gizleme_isi').then((r) => r.katip_gizleme_isi && r.katip_gizleme_isi.tabId)`), gzTab, 'the work stays in its own tab');
       const readOnly = await page(`chrome.tabs.sendMessage(${gzTab}, { type: 'PORTAL_SESSION' })`);
       assert.equal(readOnly && readOnly.ok, true, JSON.stringify(readOnly));
-      assert.equal(await asked(), true, 'the refused works did not take the portal’s question away');
+      assert.equal(await asked(), true, 'the waiting works did not take the portal’s question away');
+      assert.deepEqual(await lineNow(), ['list'], 'the reading of the list waits');
+      assert.equal(await runOf(), null, 'it has not begun');
       assert.equal((await jobOf()).job.state, 'running', 'the hiding goes on');
       await sleep(1500);
       assert.ok(!(await inPortal(`__mockHiddenList()`)).includes('2023/107'), 'not hidden before the user agrees');
@@ -5405,6 +6046,14 @@ async function runE2E() {
         .catch(async (err) => { throw new Error(`${err.message}\n${JSON.stringify(await jobOf())}`); });
       assert.deepEqual(hideJob.results.map((r) => [r.no, r.outcome]), [['2023/107', 'done'], ['2023/109', 'done']], JSON.stringify(hideJob));
       assert.equal(hideJob.consent, 'yes');
+      // The list that waited is read by itself once the hiding is over
+      await waitForCondition(async () => !(await lineNow()).length, 20000, 100, 'the turn of the list');
+      await waitForCondition(async () => { const l = await cdp.evalInSession(swSession, `chrome.storage.session.get('katip_is_sirasi').then((s) => s.katip_is_sirasi.done.find((j) => j.kind === 'list') || null)`); return l && l.state === 'done'; }, 90000, 300, 'the list read after the hiding');
+      // (The rows this scenario works with, without the two cases just hidden)
+      const hidDisk = await cdp.evalInSession(swSession, `folderStore.personalGet('son:dava-listesi').then((v) => secureStore.open(v)).then((v) => JSON.stringify(v))`);
+      assert.ok(!hidDisk.includes('2023/107') && !hidDisk.includes('2023/109'), 'a case hidden through Kâtip is not on the disk any more');
+      const rowsLeft = { ...caseRows, byType: { 1: { ...caseRows.byType[1], rows: rows.filter((r) => !['2023/107', '2023/109'].includes(r.no)) } } };
+      await cdp.evalInSession(swSession, `chrome.storage.session.set({ katip_dava_listesi_satirlari: ${JSON.stringify(rowsLeft)} }).then(() => true)`);
       assert.equal(await inPortal(`window.__mockConfirms`), 2, 'the portal asked once for each case');
       assert.deepEqual((await inPortal(`__mockHiddenList()`)).sort(), ['2023/101', '2023/107', '2023/109']);
       assert.equal(await watchNow(), null, 'the hidden watched case left the watch');
@@ -5478,6 +6127,29 @@ async function runE2E() {
       const hideRowsNow = await hp(`[...document.querySelectorAll('#hideRows tr')].map((tr) => [tr.children[1].textContent, tr.children[3].textContent])`);
       assert.ok(hideRowsNow.every(([kind]) => kind !== 'Danıştay'), JSON.stringify(hideRowsNow));
       assert.ok(!hideRowsNow.some(([, no]) => no === '2023/107'), 'a case hidden through Kâtip left the list');
+      // Filtered and sorted in the page itself; Enter in the search box does not load the page again
+      // (One more row while that is looked at: another yargı türü, court and kind)
+      const setRows = (value) => cdp.evalInSession(swSession, `chrome.storage.session.set({ katip_dava_listesi_satirlari: ${JSON.stringify(value)} }).then(() => true)`);
+      await setRows({ ...rowsLeft, byType: { ...rowsLeft.byType, 2: { ...rowsLeft.byType[1], rows: [{ ...rowsLeft.byType[1].rows[0], h: 'e'.repeat(64), no: '2022/44', court: 'Örnek 3. İcra Dairesi', type: 'İcra Dosyası' }] } } });
+      await waitForCondition(() => hp(`document.getElementById('hideRows').textContent.includes('2022/44')`), 10000, 100, 'the added row');
+      const filtered = JSON.parse(await hp(`(() => {
+        const $ = (id) => document.getElementById(id); const nos = () => [...document.querySelectorAll('#hideRows tr')].map((tr) => tr.children[3].textContent);
+        const set = (id, v) => { $(id).value = v; $(id).dispatchEvent(new Event('input', { bubbles: true })); };
+        const all = nos(); const court = $('hideCourt').options[1].value; set('hideCourt', court);
+        const courts = [...new Set([...document.querySelectorAll('#hideRows tr')].map((tr) => tr.children[2].textContent))]; const fewer = nos();
+        const types = [...$('hideType').options].slice(1).map((o) => o.value).sort(); const own = [...new Set([...document.querySelectorAll('#hideRows tr')].map((tr) => tr.children[4].textContent))].sort();
+        set('hideCourt', ''); document.querySelector('#hideTable [data-sort="no"]').click(); const up = nos(); document.querySelector('#hideTable [data-sort="no"]').click(); const down = nos();
+        const sent = $('hideFilters').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        return JSON.stringify({ all, court, courts, fewer: fewer.length, types, own, up, down, sent });
+      })()`));
+      assert.deepEqual([filtered.courts, filtered.types, filtered.sent], [[filtered.court], filtered.own, false], JSON.stringify(filtered).slice(0, 900));
+      assert.ok(filtered.fewer > 0 && filtered.fewer < filtered.all.length, JSON.stringify(filtered));
+      assert.notDeepEqual(filtered.up, filtered.all);
+      const noOrder = (list) => list.map((n) => n.split('/').map(Number)).map(([y, n]) => y * 1e7 + n);
+      assert.deepEqual(noOrder(filtered.up), noOrder(filtered.all).sort((a, b) => a - b));
+      assert.deepEqual(noOrder(filtered.down), noOrder(filtered.all).sort((a, b) => b - a));
+      await setRows(rowsLeft);
+      await waitForCondition(() => hp(`!document.getElementById('hideRows').textContent.includes('2022/44')`), 10000, 100, 'the added row gone');
       // The list of Dosya Gizleme has no Dosya Türü: 2023/101 is in it twice in the same court with the
       // same opening date (the user is listed in two roles). Which row is the case cannot be told, so
       // none is pressed and the page says why; the portal is asked nothing.
@@ -5511,7 +6183,61 @@ async function runE2E() {
       await waitForCondition(() => hp(`document.getElementById('statusBox').textContent.includes('${toHide} - ') && /: gizlendi\\./.test(document.getElementById('statusBox').textContent)`), 10000, 200, 'told on the page (hiding)');
       await waitForCondition(() => hp(`![...document.querySelectorAll('#hideRows tr')].some((tr) => tr.children[3].textContent === '${toHide}')`), 10000, 200, 'the hidden case left the list on the page');
 
-      await inPortal(`sessionStorage.removeItem('mockHidden'); sessionStorage.removeItem('mockGone'); true`);
+      // f) The list of hidden cases is closed until it is asked for, also when it was read before.
+      await hp(`location.reload(), true`).catch(() => {});
+      await sleep(500);
+      const toggle = await waitForCondition(() => hp(`(() => { const t = document.getElementById('tableToggle'); return t && !t.hidden ? { text: t.textContent, closed: document.getElementById('tableBox').hidden } : null; })()`), 15000, 200, 'the list kept, closed').catch(async () => {
+        // Hiding a case lets the list read before go: read again, then the page is loaded anew
+        await hp(`document.getElementById('readBtn').click(); true`);
+        await waitForCondition(() => hp(`!document.getElementById('tableBox').hidden`), 90000, 300, 'hidden cases read again');
+        await hp(`location.reload(), true`).catch(() => {});
+        await sleep(500);
+        return waitForCondition(() => hp(`(() => { const t = document.getElementById('tableToggle'); return t && !t.hidden ? { text: t.textContent, closed: document.getElementById('tableBox').hidden } : null; })()`), 15000, 200, 'the list kept, closed');
+      });
+      assert.deepEqual(toggle, { text: 'Listeyi göster (2)', closed: true });
+      await hp(`document.getElementById('tableToggle').click(); true`);
+      assert.equal(await hp(`!document.getElementById('tableBox').hidden && document.querySelectorAll('#rows tr').length === 2`), true);
+
+      // g) The work on the İşler page: the portal's question waits there too, and the work is cancelled
+      // from there; the open question is answered “İptal”, no case is touched, the first window tells it.
+      const { targetId: gzJobsId } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/jobs/jobs.html` });
+      const { sessionId: gzJobs } = await cdp.send('Target.attachToTarget', { targetId: gzJobsId, flatten: true });
+      const jp = (expr) => cdp.evalInSession(gzJobs, expr);
+      await waitForCondition(() => jp(`Boolean(document.querySelector('[data-section="active"] .work-empty'))`), 10000, 100, 'no work on the İşler page');
+      const hiddenBefore = (await inPortal(`__mockHiddenList()`)).sort();
+      await pick(hiddenBefore);
+      await hp(`document.getElementById('unhideBtn').click(); true`);
+      const jobCard = await waitForCondition(() => jp(`(() => { const c = document.querySelector('[data-section="active"] .job[data-kind="unhide"][data-state="user"]'); const t = document.querySelector('.toast[data-tone="warn"]'); return c && t ? { state: c.querySelector('.job-state').textContent, acts: [...c.querySelectorAll('[data-act]')].map((b) => b.textContent), toast: t.textContent } : null; })()`), 90000, 300, 'the question told on the İşler page')
+        .catch(async (err) => { throw new Error(`${err.message}\n${await jp(`document.getElementById('jobSections').textContent`)}\n${JSON.stringify(await jobOf())}`); });
+      assert.match(jobCard.state, /^Onayınız bekleniyor · [45]:\d\d$/);
+      assert.deepEqual(jobCard.acts, ['Soruyu göster', 'Dosya gizliliğini aç', 'İptal et…']);
+      assert.match(jobCard.toast, /Gizliliği kaldırma: portalın sorusu onayınızı bekliyor\..*sonra “İptal” sayılır\./);
+      await jp(`document.querySelector('.job[data-kind="unhide"] [data-act="stop"]').click(); true`);
+      await waitForCondition(() => jp(`document.querySelector('dialog.work-dialog[open] h2')?.textContent === 'Gizliliği kaldırma iptal edilsin mi?'`), 5000, 50, 'the question before cancelling');
+      assert.equal((await jobOf()).job.state, 'running');
+      await jp(`document.querySelector('dialog.work-dialog [data-answer="yes"]').click(); true`);
+      const cancelled = await waitForCondition(async () => { const j = await jobOf(); return j.job && j.job.state !== 'running' ? j.job : null; }, 30000, 200, 'the work cancelled');
+      assert.deepEqual(cancelled.results.map((r) => r.outcome), ['cancelled', 'cancelled'], JSON.stringify(cancelled));
+      await waitForCondition(async () => !(await asked()), 10000, 200, 'the portal’s question answered “İptal” (cancelled)');
+      assert.deepEqual((await inPortal(`__mockHiddenList()`)).sort(), hiddenBefore, 'no case was touched');
+      await waitForCondition(() => hp(`document.querySelector('dialog.katip-hide[open] .end')?.textContent.startsWith('İşlem iptal edildi')`), 10000, 200, 'the window tells it was cancelled');
+      await hp(`(() => { document.querySelector('dialog.katip-hide[open] .actions .btn-quiet').click(); return true; })()`);
+      await waitForCondition(() => jp(`document.querySelector('[data-section="ended"] .job[data-kind="unhide"] .job-state')?.textContent === 'Durduruldu' && !document.querySelector('.toast')`), 10000, 200, 'the ended work on the İşler page, its card gone');
+
+      // h) The UYAP tab goes to another site in the middle of the work: the work ends at once, so that its
+      // record does not refuse the other works until its time limit.
+      // (The page opens the button again once it has done with the cancelled work; a closed one takes no press.)
+      await waitForCondition(() => hp(`!document.getElementById('unhideBtn').disabled`), 15000, 100, 'the button open again');
+      await hp(`document.getElementById('unhideBtn').click(); true`);
+      await waitForCondition(async () => { const j = await jobOf(); return j.job && j.job.state === 'running' && j.job.question ? j.job : null; }, 90000, 300, 'the portal’s question once more');
+      await cdp.send('Page.navigate', { url: 'about:blank' }, gzPage).catch(() => {});
+      const gone = await waitForCondition(async () => { const j = await jobOf(); return j.job && j.job.state !== 'running' ? j.job : null; }, 15000, 200, 'the work ended as the tab left the portal');
+      assert.deepEqual([gone.state, gone.error], ['failed', 'UYAP sekmesi portaldan ayrıldı.']);
+      const order = await cdp.evalInSession(swSession, `chrome.storage.session.get('katip_is_sirasi').then((s) => s.katip_is_sirasi)`);
+      assert.ok(order.jobs.every((j) => j.source !== 'hide') && order.done[0].kind === 'unhide', JSON.stringify(order));
+      assert.ok(!/Asliye|2023\/1/.test(JSON.stringify(order)), `no name of a case in the order of works: ${JSON.stringify(order)}`);
+      await cdp.send('Target.closeTarget', { targetId: gzJobsId }).catch(() => {});
+
       await cdp.evalInSession(swSession, `chrome.storage.session.remove(['katip_dava_listesi_satirlari', 'katip_gizli_dosyalar', 'katip_takipten_cikanlar', 'katip_gizleme_isi']).then(() => true)`);
       for (const id of [gzWatchId, gzHiddenId, gzInfo.targetId]) await cdp.send('Target.closeTarget', { targetId: id }).catch(() => {});
       console.log('   ok: Cases neither their query nor their esas no finds leave the watch, never told as hidden; cases are hidden (on the watch page and on the Dosya gizliliği page) and shown again with one consent to the portal’s question shown on the page; turned down or not answered in time, nothing is done and the window says so.');
@@ -6060,7 +6786,7 @@ async function runE2E() {
       await slotsWhen((x) => Object.keys(x).length === 0, 'every addition taken away');
       // Only this tab: those the earlier scenarios left open have the mock's plain pages, without the
       // portal's frame, and rightly tell the places they lack once the additions are turned on
-      const toldMissingItems = await cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => l.tab === ${kxTab} && l.text.startsWith('Kâtip öğesi gösterilmedi')).map((l) => l.text))`);
+      const toldMissingItems = await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => l.tab === ${kxTab} && l.text.startsWith('Kâtip öğesi gösterilmedi')).map((l) => l.text))`);
       assert.deepEqual(toldMissingItems, [], 'every place found on pages built as the portal’s');
       await cdp.send('Target.closeTarget', { targetId: kxTarget.targetId }).catch(() => {});
       console.log('   ok: Kâtip’s additions only where chosen and each once; list, Evrak tab, Notlar tab, hearings, home and hiding pages work through Kâtip’s own pages; a watched case of an earlier build gets its name.');
@@ -6175,6 +6901,85 @@ async function runE2E() {
         assert.doesNotMatch(keyless.text, /eski parolalar/);
         await cdp.send('Target.closeTarget', { targetId: offId }).catch(() => {});
       }
+      // The folders taken together: kept inside the download location, and their permissions given again at once
+      {
+        const openPage = async (file, script = '') => {
+          const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+          const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+          await cdp.send('Page.enable', {}, sessionId);
+          if (script) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: script }, sessionId);
+          await cdp.send('Page.navigate', { url: `chrome-extension://${extId}/${file}` }, sessionId);
+          return { ev: (x) => cdp.evalInSession(sessionId, x), close: () => cdp.send('Target.closeTarget', { targetId }).catch(() => {}) };
+        };
+        const until = (p, x, label) => waitForCondition(() => p.ev(x).catch(() => false), 15000, 150, label);
+        await cdp.evalInSession(adv, `(async () => { const s = UyapDownloader.folderStore; await s.clearFolderRecord('root'); await s.clearFolderRecord('etkinlik-kaydi'); return true; })()`);
+        // Without a chosen download location nothing can be kept inside it, and the page tells why
+        const bk = await openPage('src/backup/backup.html#otomatik');
+        await until(bk, `document.getElementById('keepBtn').disabled && !document.getElementById('keepNote').hidden`, 'keeping inside needs a chosen folder');
+        await cdp.evalInSession(adv, `navigator.storage.getDirectory().then((o) => o.getDirectoryHandle('KlasorIzni', { create: true })).then((handle) => UyapDownloader.folderStore.saveFolderRecord('root', { handle })).then(() => true)`);
+        await bk.ev(`location.reload(), true`);
+        await until(bk, `!document.getElementById('keepBtn').disabled && document.getElementById('keepNote').hidden`, 'keeping inside offered');
+        await bk.ev(`document.getElementById('keepBtn').click(), true`);
+        await until(bk, `document.getElementById('folderName').textContent === 'KlasorIzni › _katip › yedek'`, 'the backup kept inside');
+        await bk.close();
+        // The activity log: written from its start, and not once more when the button is pressed again
+        const logLines = () => cdp.evalInSession(adv, `(async () => {
+          let d = await navigator.storage.getDirectory();
+          for (const n of ['KlasorIzni', '_katip', 'etkinlik-kaydi']) d = await d.getDirectoryHandle(n);
+          const lines = [];
+          for await (const [name, h] of d.entries()) if (name.endsWith('.tsnlog')) lines.push(...(await (await h.getFile()).text()).split('\\n').filter(Boolean).map((l) => { const r = JSON.parse(l); return r.z + ':' + r.n; }));
+          return { count: lines.length, unique: new Set(lines).size, first: lines.some((l) => l.endsWith(':0')) };
+        })()`).catch(() => null);
+        await until({ ev: (x) => cdp.evalInSession(adv, x) }, `(document.dispatchEvent(new Event('visibilitychange')), !document.getElementById('logFolderKeep').disabled)`, 'keeping the log inside offered');
+        const press = async (n) => {
+          await cdp.evalInSession(adv, `document.getElementById('logFolderKeep').click(), true`);
+          await sleep(1500);
+          await waitForCondition(() => cdp.evalInSession(adv, `/KlasorIzni › _katip › etkinlik-kaydi.*Kayıt klasöre yazılıyor/.test(document.getElementById('logFolderState').textContent)`), 15000, 200, `the log kept inside (${n})`);
+          const l = await logLines();
+          assert.ok(l && l.count > 20 && l.first, JSON.stringify(l));
+          assert.equal(l.count, l.unique, `each record once (${n}): ${JSON.stringify(l)}`);
+        };
+        await press(1);
+        await press(2);
+        // Deleted in the file manager, then asked for again: the copy is written from its start
+        await cdp.evalInSession(adv, `navigator.storage.getDirectory().then((o) => o.getDirectoryHandle('KlasorIzni')).then((d) => d.removeEntry('_katip', { recursive: true })).then(() => true)`);
+        await press(3);
+        assert.equal(await cdp.evalInSession(adv, `(async () => { let d = await navigator.storage.getDirectory(); for (const n of ['KlasorIzni', '_katip', 'etkinlik-kaydi']) d = await d.getDirectoryHandle(n); return d.getFileHandle('katip-etkinlik-bicimi.txt').then(() => true, () => false); })()`), true, 'with the text of the format');
+        // Chrome was closed: every permission is gone; one answer gives them all
+        const gone = `window.__ok = false; window.__asked = 0;
+          FileSystemHandle.prototype.queryPermission = async () => (window.__ok ? 'granted' : 'prompt');
+          FileSystemHandle.prototype.requestPermission = async () => { window.__asked += 1; window.__ok = true; return 'granted'; };`;
+        const fp = await openPage('src/folder/folder.html?renew=1', gone);
+        await until(fp, `!document.getElementById('renewBtn').hidden`, 'renewing offered');
+        const rows = () => fp.ev(`[...document.querySelectorAll('#placeList li')].slice(0, 4).map((li) => li.querySelector('.place-name').textContent + '|' + li.querySelector('.place-folder').firstChild.textContent + '|' + li.querySelector('.badge').textContent)`);
+        // The backup is off: its folder is remembered, not written to
+        assert.deepEqual(await rows(), ['İndirme yeri|KlasorIzni|İzin yenilenmeli', 'Otomatik yedek|KlasorIzni › _katip › yedek|Kullanılmıyor', 'Etkinlik kaydı|KlasorIzni › _katip › etkinlik-kaydi|İzin yenilenmeli', 'Hatırlatıcı kaydı|—|Seçilmedi']);
+        assert.match(await fp.ev(`document.getElementById('permissionText').textContent`), /\(İndirme yeri, Etkinlik kaydı\)\. İzin yenilenmeden indirme başlatılmaz/);
+        assert.equal(await fp.ev(`document.activeElement.id`), 'renewBtn');
+        await fp.ev(`document.getElementById('renewBtn').click(), true`);
+        await until(fp, `document.getElementById('renewBtn').hidden && /^Klasör izinleri yenilendi\\. İndirme/.test(document.getElementById('statusText').textContent)`, 'renewed');
+        assert.equal(await fp.ev(`window.__asked`), 1, 'one question');
+        assert.deepEqual((await rows()).map((r) => r.split('|')[2]), ['İzin var', 'Kullanılmıyor', 'İzin var', 'Seçilmedi']);
+        await fp.close();
+        // The popup: one line for all of them
+        const pp = await openPage('src/popup/popup.html', gone);
+        await until(pp, `!document.getElementById('foldersNotice').hidden`, 'the popup tells it');
+        assert.equal(await pp.ev(`document.getElementById('foldersNoticeText').textContent`), 'Klasöre yazma izni yenilenmeli: İndirme yeri, Etkinlik kaydı.');
+        assert.equal(await pp.ev(`document.getElementById('activityNotice').hidden && document.getElementById('backupNotice').hidden`), true, 'not told twice');
+        await pp.ev(`document.getElementById('foldersNoticeBtn').click(), true`);
+        await until(pp, `document.getElementById('foldersNotice').hidden`, 'the line goes');
+        assert.equal(await pp.ev(`window.__asked`), 1);
+        await pp.close();
+        // The reminders' separate log
+        const rm = await openPage('src/reminders/reminders.html#ayarlar');
+        await until(rm, `!document.getElementById('fileKeepBtn').disabled && document.getElementById('fileState').textContent.length > 0`, 'reminders page');
+        await rm.ev(`document.getElementById('fileKeepBtn').click(), true`);
+        await until(rm, `/“KlasorIzni › _katip › hatirlatici-kaydi” klasöründeki/.test(document.getElementById('fileState').textContent)`, 'the reminders’ log kept inside');
+        await rm.close();
+        await send({ type: 'ACTIVITY_FOLDER', on: false });
+        await cdp.evalInSession(adv, `(async () => { const s = UyapDownloader.folderStore; for (const k of ['root', 'yedek', 'etkinlik-kaydi', 'hatirlatici-kaydi']) await s.clearFolderRecord(k); await (await navigator.storage.getDirectory()).removeEntry('KlasorIzni', { recursive: true }); return true; })()`);
+        console.log('   ok: Folders kept inside the download location; every permission given again with one question.');
+      }
       // Forgotten: a new segment; the old one opened with the old password and moved back with one confirmation
       const forgot = await send({ type: 'PASSWORD_FORGOT', password: 'senaryo-parola-2', again: 'senaryo-parola-2' });
       assert.equal(forgot.segment.ks, 2);
@@ -6198,13 +7003,20 @@ async function runE2E() {
       assert.deepEqual(diag.text.split('\n').filter((l) => /Örnek|Mahkemesi|\d{4}\/\d+/.test(l)), [], 'no case in the diagnostics');
       // Reset, the log kept: the agreement goes, the log and its password stay
       const before = (await send({ type: 'ACTIVITY_INFO' })).chains.find((c) => c.current).count;
+      await cdp.evalInSession(swSession, `Promise.all([writeLastReading('son:durusmalar', { x: 1 }), saveKnownDocs('${'c'.repeat(64)}', ['d1']), appendLog([{ ts: Date.now(), text: 'x' }])]).then(() => true)`);
+      const personalKeys = () => cdp.evalInSession(swSession, `folderStore.personalKeys('')`);
+      { const k = await personalKeys(); for (const p of ['isl:', 'islem-kaydi', 'kar:', 'kar-dizin', 'son:']) assert.ok(k.some((x) => x.startsWith(p)), `${p} is there before the reset: ${k.map((x) => x.slice(0, 12))}`); }
       assert.equal((await send({ type: 'RESET_ALL', confirm: 'yanlış', deleteLog: false })).ok, false, 'only with “sıfırla”');
+      // Lines told while it is under way are not left behind
+      await cdp.evalInSession(swSession, `(() => { globalThis.__lines = setInterval(() => { appendLog([{ ts: Date.now(), text: 'sıfırlama sürerken', c: '2024/999 - Örnek' }]).catch(() => {}); }, 5); return true; })()`);
       assert.equal((await send({ type: 'RESET_ALL', confirm: 'sıfırla', deleteLog: false })).ok, true);
       await sleep(1500);
       const left = await cdp.evalInSession(swSession, `chrome.storage.local.get(null).then((s) => Object.keys(s))`);
       assert.deepEqual(left, ['katip_etkinlik_v1']);
       assert.ok((await cdp.evalInSession(swSession, `UyapDownloader.folderStore.activityCount('${z}')`)) > before, 'the reset written into the kept log');
       assert.equal(await cdp.evalInSession(swSession, `UyapDownloader.folderStore.personalEntries('not:').then((e) => e.length)`), 0, 'notes gone');
+      await cdp.evalInSession(swSession, `(clearInterval(globalThis.__lines), true)`);
+      assert.deepEqual(await personalKeys(), [], 'the log of the works, the comparison lists and the last readings gone');
       // The agreement is asked again, both questions unanswered
       const agreementTab = await waitForCondition(async () => (await cdp.send('Target.getTargets')).targetInfos.find((t) => t.type === 'page' && t.url.includes('agreement/agreement.html') && t.targetId !== agreementTarget.targetId), 10000, 200, 'agreement opened');
       const ag = (await cdp.send('Target.attachToTarget', { targetId: agreementTab.targetId, flatten: true })).sessionId;
@@ -6233,7 +7045,7 @@ async function runE2E() {
 
     // Every screen of the mock portal holds what it should: only the tab of scenario 5 (open all the
     // while, so its line may come again) told a part as missing.
-    const toldMissing = await cdp.evalInSession(swSession, `UyapDownloader.sessionLog.read(chrome.storage.session).then((r) => r.lines.filter((l) => l.tab !== ${badDomTabId} && l.text.startsWith('UYAP sayfası beklenen yapıda değil')).map((l) => l.tab + ': ' + l.text))`);
+    const toldMissing = await cdp.evalInSession(swSession, `readLog().then((r) => r.lines.filter((l) => l.tab !== ${badDomTabId} && l.text.startsWith('UYAP sayfası beklenen yapıda değil')).map((l) => l.tab + ': ' + l.text))`);
     assert.deepEqual(toldMissing, []);
 
     const extErrors = cdp.exceptions

@@ -2,6 +2,56 @@
 
 Bu dosyada her sürümdeki önemli değişiklikler listelenir. Sürüm numaraları [anlamsal sürümleme](https://semver.org/lang/tr/) kurallarına uyar.
 
+## 2.1.0 – 2026-12-25
+
+### Eklenenler
+
+#### Aynı anda birden çok iş
+
+- İş sırası: bir iş sürerken istenen başka iş artık reddedilmez, sıraya alınır ve sırası gelince kendiliğinden başlar. Hangi UYAP sekmesinde istenirse istensin aynı anda tek iş yürür
+- Süren indirme, bekleyen kısa işe (duruşma sorgusu, dava listesi, gizleme, eşitleme için dava açma, evrak listesinin okunması) iki evrak arasında yer verir ve iş bitince kaldığı evraktan sürer. Dava kuyruğu ve takip denetimi iki dava arasında da yer verir. Duraklatılmış indirme UYAP sekmesini bekleyen kısa işe bırakır, sonra yine duraklatılmış olarak bekler. Ara verirken UYAP sayfası, sayfa yenileme ayarı kapalıyken de yenilenir
+- **İşler** sayfası: süren, bekleyen, biten ve durdurulan işler ile son 20 bildirim. Süren iş her Kâtip sayfasının menüsündeki şeritte ve eklenti penceresinde de görünür; işler buradan duraklatılır, sürdürülür, durdurulur ya da sıradan çıkarılır
+- İşi durdurmadan önce onay istenir; onay penceresinde ne kadarının bittiği yazar. Gizleme işi iptal edilebilir
+- UYAP oturumu sona erince, UYAP sekmesi portaldan ayrılınca ya da kapanınca iş sırası durur, bekleyen iş kaybolmaz; yeniden girişten sonra tek soruyla ya da **Sırayı sürdür** düğmesiyle sürdürülür
+- Kuyruk sürerken seçilen davalar kuyruğun sonuna eklenir
+- Gizlenmek istenen dava indirme kuyruğundaysa ya da indiriliyorsa sorulur: önce indirilip sonra gizlenir ya da kuyruktan çıkarılıp gizlenir
+
+#### Saklama ve klasörler
+
+- **İndirme yeri** sayfasında Kâtip’in yazdığı bütün klasörler izin durumlarıyla listelenir; **Klasör izinlerini yenile** hepsinin iznini birlikte ister. Chrome 122 ve sonrasında **Her ziyarette izin ver** seçilirse izin kalıcı olur. İzin yenilenince bekleyen yedek ve kayıtlar kendiliğinden yazılır
+- **İndirme yerinin içinde tut**: otomatik yedek, etkinlik kaydının kopyası ve hatırlatıcı kaydı için ayrı klasör seçmek yerine indirme yerinin içindeki `_katip` klasörü kullanılabilir. Bu durumda yedek, evraklarla aynı diskte durur. Önceki seçimler değişmez, dosya taşınmaz; `_katip` eşitlemede ve ZIP’te dışarıda kalır
+- Son okunan duruşmalar şifreli saklanır; **Yeni duruşma var mı, denetle** gelecek duruşmaları yeniden sorgular ve yeni olanları işaretler
+- Son alınan dava listesi Chrome kapanınca silinmez; tabloda gösterilen davalar e-tablo, CSV ya da metin olarak kaydedilebilir
+
+#### Tablolar ve güncelleme
+
+- **Dosya gizliliği** sayfasındaki iki tablo aranır, süzülür ve sıralanır; “Tümünü seç” yalnızca görünen satırları alır, süzgeç nedeniyle görünmeyen seçili dava sayısı yazar
+- Süzgeçler birbirine bağlıdır: üstte seçilen değer, ötekilerin seçeneklerini daraltır; seçeneklerin yanında dava sayısı yazar. Dava dizininde evrak türleri seçilen esasa göre daralır
+- Yeni sürüm kartında güncellemenin adımları, süren iş uyarısı ve **Önce yedek al** düğmesi vardır. İlk kurulumda, kayıtlar görünmüyorsa Kâtip’in başka bir klasörden yüklenmiş olabileceği yazar
+
+### Değişenler
+
+- İşlem kaydı Chrome kapanınca silinmez: bu bilgisayarda şifreli, 30 gün ve en çok 20 MB tutulur; sınır dolunca en eski satırlar silinir. Sayfa son satırlarla açılır, metin dosyasına bütün satırlar yazılır
+- Sonuçlar, sayfanın neresinde olunursa olsun pencerenin üstünde kartla gösterilir. Başarı ve bilgi kartları birkaç saniyede kapanır, uyarı ve hatalar kalır; süren bir durumu anlatan kart, durum geçince kapanır
+- Gizleme onayı, bekleyen başka iş varsa 5 yerine 2 dakika beklenir; pencerede geçerli süre yazar
+- Son indirmeden bu yana yeni evrakları bulan listeler dava başına ayrı kayıtta tutulur; çok sayıda dava takip edildiğinde saklama hızlanır. Önceki sürümün kayıtları doğrulanarak taşınır
+- Sayfa yenileme ayarının açıklaması, ayar kapalıyken de yapılan sayfa geçişlerini anlatır
+- Yeni evrak sayısı yalnızca açık sayfadan biliniyorsa “yaklaşık” diye yazılır
+- Kullanıcı sözleşmesi 2.2 oldu; güncellemeden sonra sözleşme yeniden onaylanır. Değişen maddeler: 6.7 (ayar kapalıyken de yapılan sayfa geçişleri ve ara verme), 6.9 (kalıcı tutulan işlem kaydı, son duruşmalar ve son dava listesi; indirme yerinin içinde tutulan yedek), 6.10 (onay süresi) ve 20.2
+- Gizlilik politikası güncellendi: iş sırası, kalıcı tutulan işlem kaydı, duruşmalar ve dava listesi, ara vermede tutulan bilgiler, `_katip` klasörü
+
+### Düzeltilenler
+
+- UYAP oturumu sona erdikten sonra portalın evrak yerine gönderdiği “Zaman Aşımı” sayfası tanınmıyor, her evrak dakikalarca yeniden denenip başarısız sayılıyordu. Bu sayfa ve portalın giriş sayfası artık oturum sonu sayılır, indirme hemen duraklar
+- “Kaydet” menüsüyle indirmede klasörde zaten bulunan evrak başarısız sayılıyordu; o satıra ait olduğu kesinse artık “zaten kayıtlı” sayılır. Aynı addaki boş (yarım kalmış) dosya kayıtlı sayılmaz
+- UYAP sekmesi portaldan ayrıldığında süren gizleme işi açık kalıyordu; artık kapanır, kuyruk duraklar ve dönüşte sorulur
+- Eşitleme sayfasında seçilen klasör bütün davalar için tek kayıtta tutuluyordu: iki eşitleme sayfası ya da iki UYAP sekmesi birlikte kullanıldığında bir davanın eksik evrakları öteki davanın klasörüne yazılabiliyordu. Her klasör artık ayrı kayıtta tutulur
+- **Eşitle** ile dava açılırken aynı anda gelen istekler ve geç gelen yanıtlar sonucu bozabiliyordu
+- **Ayarlar** sayfası indirme yerini ilk açılışta göstermiyordu
+- Oturum bitip sayfa açık kaldığında yan menüde “Portalda oturum açık” yazıyordu
+- Onaylanmayan gizleme “Bitti” görünüyordu; artık “İşlem yapılmadı” yazar
+- Duruşmalar tablosunda sözcükler ortasından bölünüyordu
+
 ## 2.0.1 – 2026-12-24
 
 ### Düzeltilenler

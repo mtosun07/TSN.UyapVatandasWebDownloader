@@ -10,7 +10,9 @@
  *  - access refused: "http://…/AVUKATWeb/exec returned Http.status:403 …". Seen once, with the
  *    session over (after a new login the same documents came). Whether it can also be about one
  *    document is not known: the download pauses at the first one, and the user may go on without it.
- * Only the session message stops the download (the user has to log in again). Any other page is a
+ *  - the portal's login page itself, without that cell (ERROR_PAGE.LOGIN_PAGE_TEXTS);
+ *  - its page titled “… | Zaman Aşımı”, without that cell either (ERROR_PAGE.TIMEOUT_TITLE).
+ * Only these session answers stop the download (the user has to log in again). Any other page is a
  * problem with that one document ("document" for the messages above, "unknown" for messages not seen
  * yet); the document is reported as failed and the download goes on. A page whose content could not
  * be read is "unreadable".
@@ -90,6 +92,9 @@
     const message = ERROR_PAGE.MESSAGE_CELL.test(String(html)) ? text : '';
     const low = text.toLocaleLowerCase('tr-TR');
     if (ERROR_PAGE.SESSION_MESSAGES.some((re) => re.test(low))) return { kind: KIND.SESSION, message };
+    // Asked for again as an unreadable page, the end of the session would be found minutes later
+    if (!message && ERROR_PAGE.LOGIN_PAGE.test(String(html)) && ERROR_PAGE.LOGIN_PAGE_TEXTS.some((re) => re.test(plainText(html).toLocaleLowerCase('tr-TR')))) return { kind: KIND.SESSION, message: '' };
+    if (!message && ERROR_PAGE.LOGIN_PAGE.test(String(html)) && ERROR_PAGE.TIMEOUT_TITLE.test(String(html).toLocaleLowerCase('tr-TR'))) return { kind: KIND.SESSION, message: '' };
     if (ERROR_PAGE.DENIED_MESSAGES.some((re) => re.test(text.toLowerCase()))) return { kind: KIND.DENIED, message };
     if (ERROR_PAGE.STORAGE_MESSAGES.some((re) => re.test(low))) return { kind: KIND.STORAGE, message };
     if (ERROR_PAGE.DOCUMENT_MESSAGES.some((re) => re.test(low))) return { kind: KIND.DOCUMENT, message };

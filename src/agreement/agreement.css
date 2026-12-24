@@ -216,3 +216,17 @@
 [hidden] {
   display: none !important;
 }
+
+/* Shown when nothing tells of an earlier use */
+.first-use {
+  margin-bottom: var(--s4);
+}
+
+.first-use p {
+  margin: 0;
+}
+
+.first-use ul {
+  margin: var(--s1) 0;
+  padding-left: var(--s5);
+}
