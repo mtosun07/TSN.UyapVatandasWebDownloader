@@ -52,6 +52,11 @@
   max-width: 340px;
 }
 
+/* The panels of the sections are not next to the panel of the filters in the document, so .panel + .panel misses them */
+#sections {
+  margin-top: var(--s4);
+}
+
 .rem-section .panel-head h3 {
   display: flex;
   align-items: center;

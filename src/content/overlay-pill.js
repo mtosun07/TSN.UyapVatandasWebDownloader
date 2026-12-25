@@ -53,7 +53,7 @@
             border: 1px solid var(--line); border-top: 3px solid var(--manila-band);
             border-radius: 0 var(--card-radius) var(--card-radius) var(--card-radius);
             box-shadow: var(--shadow);
-            padding: 10px 12px 12px; font-size: 12.5px; line-height: 1.45;
+            padding: 10px 12px 12px; font-size: 13px; line-height: 1.45;
           }
           .header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
           .title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; }
@@ -77,16 +77,16 @@
           .fill.paused { background: repeating-linear-gradient(135deg, var(--warn-ink) 0 5px, var(--warn-line) 5px 9px); }
           .counts { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; color: var(--ink-2); font-size: 12px; }
           .counts b { font-family: var(--figure); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
-          .case { margin: 0 0 6px; color: var(--ink-2); font-size: 11.5px; line-height: 1.35; overflow-wrap: anywhere; }
+          .case { margin: 0 0 6px; color: var(--ink-2); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
           .case[hidden] { display: none; }
           .current {
-            margin-top: 4px; color: var(--ink-3); font-size: 11.5px;
+            margin-top: 4px; color: var(--ink-3); font-size: 12px;
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
           }
           .hint {
             display: none; margin-top: 8px; padding: 6px 8px; border: 1px solid var(--warn-line);
             border-left: 3px solid var(--warn-ink); border-radius: 4px; background: var(--warn-bg);
-            color: var(--ink); font-size: 11.5px;
+            color: var(--ink); font-size: 12px;
           }
           .actions { display: flex; gap: 6px; margin-top: 10px; }
           .btn {

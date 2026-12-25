@@ -6,6 +6,15 @@
   overflow-wrap: anywhere;
 }
 
+.settings + .text,
+summary + .text {
+  margin-top: var(--s2);
+}
+
+h3 + .text {
+  margin-top: var(--s1);
+}
+
 .sub-title {
   margin: 0 0 var(--s2);
   font: 600 var(--fs-md)/1.3 var(--font-heading);

@@ -28,7 +28,7 @@
 <p align="center">
   <img src="docs/acilir-pencere.png" width="360" alt="Eklenti penceresi: açık dava dosyası, evrak sayıları ve Tümünü indir düğmesi">
   &nbsp;&nbsp;
-  <img src="docs/indirme-suruyor.png" width="360" alt="Eklenti penceresi: indirme sürüyor, 37 dosyadan 15’i indirildi">
+  <img src="docs/indirme-suruyor.png" width="360" alt="Eklenti penceresi: indirme sürüyor, 37 dosyadan 16’sı indirildi">
 </p>
 
 > **Resmî bir uygulama değildir.** Kâtip; T.C. Adalet Bakanlığı, UYAP, e-Devlet veya herhangi bir kamu kurumuyla bağlantılı değildir ve bu kurumlarca onaylanmamıştır. “UYAP” adı yalnızca eklentinin çalıştığı hizmeti belirtmek için geçer. Kâtip, kamu yararı amacıyla, ücretsiz ve bağımsız olarak geliştirilmiştir.

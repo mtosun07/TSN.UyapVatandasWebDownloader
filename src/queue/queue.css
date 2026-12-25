@@ -2,7 +2,7 @@
 
 .split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr) 340px;
   gap: var(--s5);
   align-items: start;
 }
@@ -86,7 +86,8 @@
 
 .text {
   margin: 0 0 var(--s3);
-  max-width: 75ch;
+  max-width: var(--measure);
+  line-height: 1.6;
 }
 
 .muted {
@@ -462,7 +463,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--s1) var(--s4);
-  margin-top: var(--s1);
 }
 
 .kind-list .check {
@@ -493,7 +493,7 @@
 
 .rows-table th,
 .rows-table td {
-  padding: 6px 8px;
+  padding: 6px;
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;

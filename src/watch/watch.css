@@ -28,7 +28,8 @@
 
 .text {
   margin: 0 0 var(--s3);
-  max-width: 75ch;
+  max-width: var(--measure);
+  line-height: 1.6;
 }
 
 ul.text {
@@ -165,6 +166,19 @@ ul.text {
   gap: var(--s1) var(--s4);
 }
 
+.types-list + .text,
+.table-wrap + .text {
+  margin-top: var(--s2);
+}
+
+legend:not(.field-label) + .types-list {
+  margin-top: var(--s1);
+}
+
+#listNote {
+  margin-bottom: var(--s3);
+}
+
 .types-list .check {
   margin: 0;
 }
@@ -282,7 +296,7 @@ section.sub-card .sub-title {
 
 .rows-table th,
 .rows-table td {
-  padding: 6px 8px;
+  padding: 6px;
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;

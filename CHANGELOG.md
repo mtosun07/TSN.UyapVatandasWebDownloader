@@ -2,6 +2,16 @@
 
 Bu dosyada her sürümdeki önemli değişiklikler listelenir. Sürüm numaraları [anlamsal sürümleme](https://semver.org/lang/tr/) kurallarına uyar.
 
+## 2.1.1 – 2026-12-25
+
+### Düzeltilenler
+
+- Yazılar sıkışık görünüyordu: kesirli yazı boylarında harfler birbirine fazla yakın çiziliyordu. Bütün sayfalarda, eklenti penceresinde ve portaldaki Kâtip bildiriminde yazı boyları tam piksele çevrildi
+- Kullanıcı sözleşmesi, gizlilik politikası, değişiklik günlüğü ve lisans metni, sayfasının dörtte üçünde satır atlıyordu; artık çerçevesini doldurur, daha büyük yazılır ve satır arası daha geniştir
+- Sayfa açıklamaları ve yönergeler dar sayfalarda çerçeveyi doldurur, geniş sayfalarda daha geç satır atlar
+- **Hatırlatıcılar** sayfasında liste, üstündeki süzgeçlere yapışık duruyordu
+- **Dava takibi**, **Dava dosyasının birleşik PDF’i** ve **Ayarlar** sayfalarında uyarı ve açıklamalar üstlerindeki ya da altlarındaki tabloya, kutulara ve alanlara yapışık duruyordu
+
 ## 2.1.0 – 2026-12-25
 
 ### Eklenenler

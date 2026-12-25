@@ -10,7 +10,8 @@
 
 .text {
   margin: var(--s3) 0 0;
-  max-width: 75ch;
+  max-width: var(--measure);
+  line-height: 1.6;
 }
 
 .summary-line {

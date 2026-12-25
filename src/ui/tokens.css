@@ -58,10 +58,13 @@
   --font-heading: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --font-figure: Bahnschrift, "DIN Alternate", "DIN 2014", "Roboto Condensed", "Arial Narrow", var(--font-text);
 
-  /* Modular scale (≈1.2) */
-  --fs-xs: 11.5px;
-  --fs-sm: 12.5px;
-  --fs-md: 13.5px;
+  /* The longest line of running text. It fills the narrow pages, so that no text wraps short of its own frame; only wide pages are held */
+  --measure: 104ch;
+
+  /* Modular scale (≈1.2). Whole pixels only: Windows draws the letters of 13.5px at 14px but spaces them for 13.5px, and the text looks squeezed */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
   --fs-lg: 16px;
   --fs-xl: 20px;
   --fs-2xl: 28px;
@@ -333,7 +336,7 @@ select {
   border-left-width: 4px;
   border-radius: 4px;
   font-size: var(--fs-sm);
-  line-height: 1.45;
+  line-height: 1.55;
 }
 
 .notice[data-tone="error"] {

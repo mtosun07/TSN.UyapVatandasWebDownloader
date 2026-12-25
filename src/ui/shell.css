@@ -165,8 +165,9 @@
 
 .page-head .lead {
   margin: 6px 0 0;
-  max-width: 72ch;
+  max-width: var(--measure);
   color: var(--ink-2);
+  line-height: 1.6;
 }
 
 .page-head .actions {
@@ -259,7 +260,7 @@
   border-radius: 3px;
   background: var(--paper-2);
   font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 0.92em;
+  font-size: calc(1em - 1px);
 }
 
 /* A row of buttons under a panel's text. */
@@ -566,6 +567,11 @@
   overflow-x: auto;
 }
 
+/* The name of a group stands off its choices as a field’s name does off its field */
+legend.field-label {
+  margin-bottom: var(--s1);
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -687,7 +693,7 @@ th[aria-sort="descending"] .sort::after { content: "▼"; }
 
 .empty-state p {
   margin: 0;
-  max-width: 64ch;
+  max-width: var(--measure);
 }
 
 .spinner {
@@ -777,7 +783,7 @@ th[aria-sort="descending"] .sort::after { content: "▼"; }
 }
 
 :root[data-design="defter"] .side-group {
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -836,7 +842,7 @@ th[aria-sort="descending"] .sort::after { content: "▼"; }
 }
 
 :root[data-design="defter"] .data-table th {
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
@@ -874,8 +880,8 @@ th[aria-sort="descending"] .sort::after { content: "▼"; }
   border: 1px solid var(--line);
   border-radius: var(--r-tab);
   background: var(--paper);
-  font-size: 14.5px;
-  line-height: 1.65;
+  font-size: 16px;
+  line-height: 1.7;
 }
 
 .doc-sheet h1 {
@@ -886,28 +892,26 @@ th[aria-sort="descending"] .sort::after { content: "▼"; }
 
 .doc-sheet h2 {
   margin: var(--s6) 0 var(--s2);
-  font: 600 var(--fs-lg)/1.35 var(--font-heading);
+  font: 600 19px/1.35 var(--font-heading);
 }
 
 .doc-sheet h3 {
   margin: var(--s4) 0 var(--s2);
-  font: 600 15px/1.35 var(--font-heading);
+  font: 600 17px/1.35 var(--font-heading);
 }
 
 .doc-sheet p {
-  margin: 0 0 var(--s3);
-  max-width: 72ch;
+  margin: 0 0 var(--s4);
 }
 
 .doc-sheet ul,
 .doc-sheet ol {
-  margin: 0 0 var(--s3);
+  margin: 0 0 var(--s4);
   padding-left: var(--s6);
-  max-width: 70ch;
 }
 
 .doc-sheet li {
-  margin-bottom: var(--s1);
+  margin-bottom: var(--s2);
 }
 
 .doc-sheet blockquote {
@@ -940,8 +944,8 @@ th[aria-sort="descending"] .sort::after { content: "▼"; }
 
 .doc-sheet .md-table table {
   border-collapse: collapse;
-  font-size: var(--fs-sm);
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.55;
 }
 
 .doc-sheet .md-table th,
@@ -960,7 +964,7 @@ th[aria-sort="descending"] .sort::after { content: "▼"; }
   margin: 0;
   white-space: pre-wrap;
   font-family: inherit;
-  font-size: 14px;
+  font-size: inherit;
 }
 
 :root[data-design="defter"] .doc-sheet {
